@@ -86,15 +86,15 @@ public class ModelClientConfig {
 
     @JsonIgnore
     @EqualsAndHashCode.Exclude
-    private boolean maxRetriesExplicit;
+    private boolean isMaxRetriesExplicit;
 
     @JsonIgnore
     @EqualsAndHashCode.Exclude
-    private boolean retryOnRateLimitExplicit;
+    private boolean isRetryOnRateLimitExplicit;
 
     @JsonIgnore
     @EqualsAndHashCode.Exclude
-    private boolean retryOnTemporaryExplicit;
+    private boolean isRetryOnTemporaryExplicit;
 
     @JsonProperty("retry_on_rate_limit")
     private boolean isRetryOnRateLimit = true;
@@ -126,7 +126,7 @@ public class ModelClientConfig {
         this.timeout = validatePositiveTimeout(timeout);
         this.isTimeoutExplicit = isNonDefaultLegacyTimeout(timeout);
         this.maxRetries = validateMaxRetries(maxRetries);
-        this.maxRetriesExplicit = true;
+        this.isMaxRetriesExplicit = true;
         this.verifySsl = verifySsl;
         this.sslCert = sslCert;
         this.customHeaders = customHeaders;
@@ -257,7 +257,7 @@ public class ModelClientConfig {
     @JsonProperty("max_retries")
     public void setMaxRetries(int maxRetries) {
         this.maxRetries = validateMaxRetries(maxRetries);
-        this.maxRetriesExplicit = true;
+        this.isMaxRetriesExplicit = true;
     }
 
     /**
@@ -267,12 +267,12 @@ public class ModelClientConfig {
      */
     @JsonIgnore
     public boolean isMaxRetriesExplicit() {
-        return maxRetriesExplicit;
+        return isMaxRetriesExplicit;
     }
 
     public void setRetryOnRateLimit(boolean isRetryOnRateLimit) {
         this.isRetryOnRateLimit = isRetryOnRateLimit;
-        this.retryOnRateLimitExplicit = true;
+        this.isRetryOnRateLimitExplicit = true;
     }
 
     /**
@@ -282,12 +282,12 @@ public class ModelClientConfig {
      */
     @JsonIgnore
     public boolean isRetryOnRateLimitExplicit() {
-        return retryOnRateLimitExplicit;
+        return isRetryOnRateLimitExplicit;
     }
 
     public void setRetryOnTemporary(boolean isRetryOnTemporary) {
         this.isRetryOnTemporary = isRetryOnTemporary;
-        this.retryOnTemporaryExplicit = true;
+        this.isRetryOnTemporaryExplicit = true;
     }
 
     /**
@@ -297,7 +297,7 @@ public class ModelClientConfig {
      */
     @JsonIgnore
     public boolean isRetryOnTemporaryExplicit() {
-        return retryOnTemporaryExplicit;
+        return isRetryOnTemporaryExplicit;
     }
 
     /**
@@ -418,9 +418,9 @@ public class ModelClientConfig {
         private Double connectTimeoutSeconds;
         private Double streamIdleSeconds;
         private boolean isTimeoutExplicit;
-        private boolean maxRetriesExplicit;
-        private boolean retryOnRateLimitExplicit;
-        private boolean retryOnTemporaryExplicit;
+        private boolean isMaxRetriesExplicit;
+        private boolean isRetryOnRateLimitExplicit;
+        private boolean isRetryOnTemporaryExplicit;
         private int maxRetries = 2;
         private boolean isRetryOnRateLimit = true;
         private boolean isRetryOnTemporary = true;
@@ -497,7 +497,7 @@ public class ModelClientConfig {
          */
         public ModelClientConfigBuilder maxRetries(int maxRetries) {
             this.maxRetries = validateMaxRetries(maxRetries);
-            this.maxRetriesExplicit = true;
+            this.isMaxRetriesExplicit = true;
             return this;
         }
 
@@ -510,7 +510,7 @@ public class ModelClientConfig {
          */
         public ModelClientConfigBuilder retryOnRateLimit(boolean isRetryOnRateLimit) {
             this.isRetryOnRateLimit = isRetryOnRateLimit;
-            this.retryOnRateLimitExplicit = true;
+            this.isRetryOnRateLimitExplicit = true;
             return this;
         }
 
@@ -523,7 +523,7 @@ public class ModelClientConfig {
          */
         public ModelClientConfigBuilder retryOnTemporary(boolean isRetryOnTemporary) {
             this.isRetryOnTemporary = isRetryOnTemporary;
-            this.retryOnTemporaryExplicit = true;
+            this.isRetryOnTemporaryExplicit = true;
             return this;
         }
 
@@ -579,11 +579,11 @@ public class ModelClientConfig {
                     : validateStreamIdleSeconds(streamIdleSeconds);
             config.isTimeoutExplicit = isTimeoutExplicit;
             config.maxRetries = validateMaxRetries(maxRetries);
-            config.maxRetriesExplicit = maxRetriesExplicit;
+            config.isMaxRetriesExplicit = isMaxRetriesExplicit;
             config.isRetryOnRateLimit = isRetryOnRateLimit;
             config.isRetryOnTemporary = isRetryOnTemporary;
-            config.retryOnRateLimitExplicit = retryOnRateLimitExplicit;
-            config.retryOnTemporaryExplicit = retryOnTemporaryExplicit;
+            config.isRetryOnRateLimitExplicit = isRetryOnRateLimitExplicit;
+            config.isRetryOnTemporaryExplicit = isRetryOnTemporaryExplicit;
             config.verifySsl = verifySsl;
             config.sslCert = sslCert;
             config.customHeaders = customHeaders == null ? null : new LinkedHashMap<>(customHeaders);

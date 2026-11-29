@@ -18,9 +18,11 @@ import java.util.function.DoublePredicate;
  * <ul>
  * <li>connect: {@code connectTimeoutSeconds} field, then system property
  * {@code openjiuwen.llm.http.connect-timeout-seconds}, then default 10s.</li>
- * <li>stream idle: per-call override, then {@code streamIdleSeconds} field, then default 600s.</li>
- * <li>response-header wait: explicit legacy {@code timeout} field, then the configured stream
- * idle value (never the per-call override).</li>
+ * <li>stream idle: per-call override, then {@code streamIdleSeconds} field, then system property
+ * {@code openjiuwen.llm.http.stream-idle-seconds}, then default 600s.</li>
+ * <li>response-header wait: explicit legacy {@code timeout} field, then system property
+ * {@code openjiuwen.llm.http.timeout-seconds}, then the configured stream idle value
+ * (never the per-call override).</li>
  * </ul>
  *
  * @since 2026-10-09

@@ -43,11 +43,11 @@ public final class ModelCallRetryPolicy {
      */
     public static ModelCallRetryPolicy from(ModelClientConfig config) {
         int maxRetries = explicitInt(config, "max_retries", config.getMaxRetries(), systemRetries());
-        boolean retryOnRateLimit = explicitBoolean(config, "retry_on_rate_limit",
+        boolean isRetryOnRateLimit = explicitBoolean(config, "retry_on_rate_limit",
                 config.isRetryOnRateLimit(), systemSwitch("openjiuwen.llm.retry.on-rate-limit", true));
-        boolean retryOnTemporary = explicitBoolean(config, "retry_on_temporary",
+        boolean isRetryOnTemporary = explicitBoolean(config, "retry_on_temporary",
                 config.isRetryOnTemporary(), systemSwitch("openjiuwen.llm.retry.on-temporary", true));
-        return new ModelCallRetryPolicy(maxRetries, retryOnRateLimit, retryOnTemporary);
+        return new ModelCallRetryPolicy(maxRetries, isRetryOnRateLimit, isRetryOnTemporary);
     }
 
     private static int explicitInt(ModelClientConfig config, String key, int configured, int fallback) {
@@ -66,18 +66,18 @@ public final class ModelCallRetryPolicy {
         }
     }
 
-    private static boolean explicitBoolean(ModelClientConfig config, String key, boolean configured,
-            boolean fallback) {
-        if ((key.equals("retry_on_rate_limit") && config.isRetryOnRateLimitExplicit())
-                || (key.equals("retry_on_temporary") && config.isRetryOnTemporaryExplicit())) {
-            return configured;
+    private static boolean explicitBoolean(ModelClientConfig config, String key, boolean isConfigured,
+            boolean defaultValue) {
+        if (("retry_on_rate_limit".equals(key) && config.isRetryOnRateLimitExplicit())
+                || ("retry_on_temporary".equals(key) && config.isRetryOnTemporaryExplicit())) {
+            return isConfigured;
         }
         Object value = config.getExtraFields().get(key);
         if (value == null) {
-            return fallback;
+            return defaultValue;
         }
-        if (value instanceof Boolean flag) {
-            return flag;
+        if (value instanceof Boolean isEnabled) {
+            return isEnabled;
         }
         return "true".equalsIgnoreCase(value.toString());
     }
