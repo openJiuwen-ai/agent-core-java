@@ -10,6 +10,7 @@ import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.prompt.PromptTemplate;
+import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.memory.graph.extraction.prompts.entity_extraction.ExtractionPromptLanguageCn;
 import com.openjiuwen.memory.graph.extraction.prompts.entity_extraction.ExtractionPromptLanguageEn;
 
@@ -112,8 +113,8 @@ public final class TemplateManager {
                 }
                 String content = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
                 prompts.put(name, PromptTemplate.builder().name(name).content(loadPrContent(content)).build());
-            } catch (IOException ignored) {
-                // ignored
+            } catch (IOException exception) {
+                Loggers.MEMORY.warn("Failed to load prompt template {}: {}", name, exception.getMessage());
             }
         }
     }
