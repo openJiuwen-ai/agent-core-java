@@ -37,16 +37,18 @@ public class SecurityRail extends AgentRail {
             Pattern.compile("`.*`")
     );
 
-    private final List<String> immutableFiles;
-    private final List<String> highImpactPrefixes;
+    private final List<Pattern> immutableFilePatterns;
+    private final List<Pattern> highImpactPrefixPatterns;
 
     public SecurityRail() {
         this(List.of(), List.of());
     }
 
     public SecurityRail(List<String> immutableFiles, List<String> highImpactPrefixes) {
-        this.immutableFiles = immutableFiles == null ? List.of() : new ArrayList<>(immutableFiles);
-        this.highImpactPrefixes = highImpactPrefixes == null ? List.of() : new ArrayList<>(highImpactPrefixes);
+        this.immutableFilePatterns = compileFnmatchPatterns(
+                immutableFiles == null ? List.of() : immutableFiles);
+        this.highImpactPrefixPatterns = compileFnmatchPatterns(
+                highImpactPrefixes == null ? List.of() : highImpactPrefixes);
     }
 
     @Override
@@ -59,13 +61,13 @@ public class SecurityRail extends AgentRail {
         if (filePath.isBlank()) {
             return;
         }
-        if (matchesAny(filePath, immutableFiles)) {
+        if (matchesAnyPattern(filePath, immutableFilePatterns)) {
             LOGGER.warning("Blocked write to immutable file: " + filePath);
             rejectTool(context, inputs, "File '" + filePath + "' is immutable and must not be modified. "
                     + "Choose a different approach.");
             return;
         }
-        if (matchesAny(filePath, highImpactPrefixes)) {
+        if (matchesAnyPattern(filePath, highImpactPrefixPatterns)) {
             context.getExtra().put("high_impact", true);
             LOGGER.info("High-impact edit flagged: " + filePath);
         }
@@ -92,10 +94,21 @@ public class SecurityRail extends AgentRail {
         }
     }
 
-    private static boolean matchesAny(String path, List<String> patterns) {
-        String normalizedPath = normalizePath(path);
+    private static List<Pattern> compileFnmatchPatterns(List<String> patterns) {
+        if (patterns.isEmpty()) {
+            return List.of();
+        }
+        List<Pattern> compiled = new ArrayList<>(patterns.size());
         for (String pattern : patterns) {
-            if (Pattern.compile(fnmatchRegex(normalizePath(pattern))).matcher(normalizedPath).matches()) {
+            compiled.add(Pattern.compile(fnmatchRegex(normalizePath(pattern))));
+        }
+        return List.copyOf(compiled);
+    }
+
+    private static boolean matchesAnyPattern(String path, List<Pattern> patterns) {
+        String normalizedPath = normalizePath(path);
+        for (Pattern pattern : patterns) {
+            if (pattern.matcher(normalizedPath).matches()) {
                 return true;
             }
         }
