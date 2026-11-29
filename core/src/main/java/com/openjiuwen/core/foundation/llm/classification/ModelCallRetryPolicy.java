@@ -67,14 +67,14 @@ public final class ModelCallRetryPolicy {
     }
 
     private static boolean explicitBoolean(ModelClientConfig config, String key, boolean isConfigured,
-            boolean defaultValue) {
+            boolean isDefaultEnabled) {
         if (("retry_on_rate_limit".equals(key) && config.isRetryOnRateLimitExplicit())
                 || ("retry_on_temporary".equals(key) && config.isRetryOnTemporaryExplicit())) {
             return isConfigured;
         }
         Object value = config.getExtraFields().get(key);
         if (value == null) {
-            return defaultValue;
+            return isDefaultEnabled;
         }
         if (value instanceof Boolean isEnabled) {
             return isEnabled;
@@ -100,10 +100,10 @@ public final class ModelCallRetryPolicy {
         return 2;
     }
 
-    private static boolean systemSwitch(String name, boolean defaultValue) {
+    private static boolean systemSwitch(String name, boolean isDefaultEnabled) {
         String property = System.getProperty(name);
         if (property == null || property.isBlank()) {
-            return defaultValue;
+            return isDefaultEnabled;
         }
         if ("true".equalsIgnoreCase(property.trim())) {
             return true;
@@ -111,8 +111,8 @@ public final class ModelCallRetryPolicy {
         if ("false".equalsIgnoreCase(property.trim())) {
             return false;
         }
-        Loggers.LLM.warning("Invalid {} value, falling back to default {}", name, defaultValue);
-        return defaultValue;
+        Loggers.LLM.warning("Invalid {} value, falling back to default {}", name, isDefaultEnabled);
+        return isDefaultEnabled;
     }
 
     /**
