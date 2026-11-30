@@ -386,8 +386,11 @@ public class OpenAiCompatibleModelClient extends BaseModelClient {
      */
     private double resolveStreamIdleSeconds(double timeoutSeconds) {
         Double configured = modelClientConfig.getStreamIdleSeconds();
+        if (configured != null && isPositive(configured)) {
+            return configured;
+        }
         if (configured != null) {
-            return isPositive(configured) ? configured : timeoutSeconds;
+            return timeoutSeconds;
         }
         String raw = System.getProperty(STREAM_IDLE_SECONDS_PROPERTY);
         if (raw == null || raw.isBlank()) {
