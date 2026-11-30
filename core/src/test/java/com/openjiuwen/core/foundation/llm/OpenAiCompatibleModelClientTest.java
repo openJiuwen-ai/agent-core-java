@@ -35,6 +35,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -94,6 +99,159 @@ class OpenAiCompatibleModelClientTest {
 
         applyCallTimeout.invoke(null, call, 2.5f);
         assertEquals(TimeUnit.MILLISECONDS.toNanos(2500), call.timeout().timeoutNanos());
+    }
+
+    @Test
+    void explicitStreamIdleControlsReadTimeoutWithoutChangingWriteTimeout() throws Exception {
+        String previous = System.getProperty("openjiuwen.llm.http.stream-idle-seconds");
+        try {
+            System.setProperty("openjiuwen.llm.http.stream-idle-seconds", "120");
+            ModelClientConfig config = clientConfigBuilder().timeout(60).streamIdleSeconds(300.0D).build();
+
+            OkHttpClient httpClient = httpClient(config);
+
+            assertEquals(300_000, httpClient.readTimeoutMillis());
+            assertEquals(60_000, httpClient.writeTimeoutMillis());
+            assertEquals(0, httpClient.callTimeoutMillis());
+        } finally {
+            restoreStreamIdleProperty(previous);
+        }
+    }
+
+    @Test
+    void jvmStreamIdleControlsReadTimeoutOnlyWhenFieldIsOmitted() throws Exception {
+        String previous = System.getProperty("openjiuwen.llm.http.stream-idle-seconds");
+        try {
+            System.setProperty("openjiuwen.llm.http.stream-idle-seconds", "120");
+
+            OkHttpClient httpClient = httpClient(clientConfigBuilder().timeout(60).build());
+
+            assertEquals(120_000, httpClient.readTimeoutMillis());
+            assertEquals(60_000, httpClient.writeTimeoutMillis());
+        } finally {
+            restoreStreamIdleProperty(previous);
+        }
+    }
+
+    @Test
+    void invalidJvmStreamIdleFallsBackToLegacyTimeout() throws Exception {
+        String previous = System.getProperty("openjiuwen.llm.http.stream-idle-seconds");
+        try {
+            System.setProperty("openjiuwen.llm.http.stream-idle-seconds", "NaN");
+
+            OkHttpClient httpClient = httpClient(clientConfigBuilder().timeout(60).build());
+
+            assertEquals(60_000, httpClient.readTimeoutMillis());
+            assertEquals(60_000, httpClient.writeTimeoutMillis());
+        } finally {
+            restoreStreamIdleProperty(previous);
+        }
+    }
+
+    @Test
+    void invalidExplicitStreamIdleFallsBackToLegacyTimeout() throws Exception {
+        ModelClientConfig config = clientConfigBuilder().timeout(60).streamIdleSeconds(Double.NaN).build();
+
+        OkHttpClient httpClient = httpClient(config);
+
+        assertEquals(60_000, httpClient.readTimeoutMillis());
+        assertEquals(60_000, httpClient.writeTimeoutMillis());
+    }
+
+    @Test
+    void nonPositiveJvmStreamIdleFallsBackToLegacyTimeout() throws Exception {
+        String previous = System.getProperty("openjiuwen.llm.http.stream-idle-seconds");
+        try {
+            System.setProperty("openjiuwen.llm.http.stream-idle-seconds", "0");
+
+            OkHttpClient httpClient = httpClient(clientConfigBuilder().timeout(60).build());
+
+            assertEquals(60_000, httpClient.readTimeoutMillis());
+        } finally {
+            restoreStreamIdleProperty(previous);
+        }
+    }
+
+    @Test
+    void streamWaitsForDelayedChunkUsingConfiguredIdleTimeout() throws Exception {
+        ExecutorService sender = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(1), runnable -> {
+                    Thread thread = java.util.concurrent.Executors.defaultThreadFactory().newThread(runnable);
+                    thread.setName("stream-idle-test-sender");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream output = exchange.getResponseBody()) {
+                output.write(contentChunk("first").getBytes(StandardCharsets.UTF_8));
+                output.flush();
+                Future<?> delayed = sender.submit(() -> {
+                    try {
+                        Thread.sleep(1500L);
+                    } catch (InterruptedException exception) {
+                        throw new IllegalStateException("Delayed chunk sender interrupted", exception);
+                    }
+                });
+                try {
+                    delayed.get();
+                } catch (InterruptedException exception) {
+                    throw new IllegalStateException("Interrupted while waiting to send delayed chunk", exception);
+                } catch (ExecutionException exception) {
+                    throw new IOException("Delayed chunk sender failed", exception);
+                }
+                output.write(("data: [DONE]" + System.lineSeparator() + System.lineSeparator())
+                        .getBytes(StandardCharsets.UTF_8));
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            ModelClientConfig config = ModelClientConfig.builder().clientProvider("OpenAI").apiKey("sk-test")
+                    .apiBase("http://127.0.0.1:" + server.getAddress().getPort() + "/v1")
+                    .timeout(1).streamIdleSeconds(3.0D).build();
+            Model model = new Model(config, ModelRequestConfig.builder().modelName("test-model").build());
+
+            Iterator<AssistantMessageChunk> stream = model.stream(List.of(new UserMessage("hello")), null,
+                    null, null, null, null, null, null, null, null);
+
+            assertTrue(stream.hasNext());
+            assertEquals("first", stream.next().getContentAsString());
+            assertTrue(!stream.hasNext());
+        } finally {
+            server.stop(0);
+            sender.shutdown();
+            assertTrue(sender.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static ModelClientConfig.Builder clientConfigBuilder() {
+        return ModelClientConfig.builder().clientProvider("OpenAI").apiKey("sk-test")
+                .apiBase("http://127.0.0.1:1/v1");
+    }
+
+    private static OkHttpClient httpClient(ModelClientConfig config) throws Exception {
+        OpenAiCompatibleModelClient client = new OpenAiCompatibleModelClient(
+                ModelRequestConfig.builder().modelName("test-model").build(), config);
+        Field httpClientField = OpenAiCompatibleModelClient.class.getDeclaredField("httpClient");
+        httpClientField.setAccessible(true);
+        return assertInstanceOf(OkHttpClient.class, httpClientField.get(client));
+    }
+
+    private static void restoreStreamIdleProperty(String previous) {
+        if (previous == null) {
+            System.clearProperty("openjiuwen.llm.http.stream-idle-seconds");
+        } else {
+            System.setProperty("openjiuwen.llm.http.stream-idle-seconds", previous);
+        }
+    }
+
+    private static String contentChunk(String content) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + content
+                + "\"},\"finish_reason\":null}]}" + System.lineSeparator() + System.lineSeparator();
     }
 
     @Test

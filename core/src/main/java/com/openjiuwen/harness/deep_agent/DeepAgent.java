@@ -417,6 +417,8 @@ public class DeepAgent implements AutoCloseable {
                     .clientId(string(firstPresent(backendMap, new String[]{"client_id", "clientId"})))
                     .clientProvider(provider).apiKey(apiKey).apiBase(apiBase)
                     .timeout(doubleOrDefault(firstPresent(backendMap, new String[]{"timeout"}), 60.0))
+                    .streamIdleSeconds(doubleValue(
+                            firstPresent(backendMap, new String[]{"stream_idle_seconds", "streamIdleSeconds"})))
                     .maxRetries(intOrDefault(firstPresent(backendMap, new String[]{"max_retries", "maxRetries"}), 3))
                     .verifySsl(
                             booleanOrDefault(firstPresent(backendMap, new String[]{"verify_ssl", "verifySsl"}), true))
@@ -668,6 +670,8 @@ public class DeepAgent implements AutoCloseable {
                 .clientId(string(firstPresent(backendMap, new String[]{"client_id", "clientId"})))
                 .clientProvider(provider).apiKey(apiKey).apiBase(apiBase)
                 .timeout(doubleOrDefault(firstPresent(backendMap, new String[]{"timeout"}), 60.0))
+                .streamIdleSeconds(doubleValue(
+                        firstPresent(backendMap, new String[]{"stream_idle_seconds", "streamIdleSeconds"})))
                 .maxRetries(intOrDefault(firstPresent(backendMap, new String[]{"max_retries", "maxRetries"}), 3))
                 .verifySsl(
                         booleanOrDefault(firstPresent(backendMap, new String[]{"verify_ssl", "verifySsl"}), true))

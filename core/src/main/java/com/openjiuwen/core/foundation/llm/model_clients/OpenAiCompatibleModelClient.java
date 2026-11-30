@@ -95,6 +95,8 @@ public class OpenAiCompatibleModelClient extends BaseModelClient {
     private static final String CONNECT_TIMEOUT_SECONDS_PROPERTY = "openjiuwen.llm.http.connect-timeout-seconds";
     private static final long DEFAULT_CONNECT_TIMEOUT_SECONDS = 10L;
 
+    private static final String STREAM_IDLE_SECONDS_PROPERTY = "openjiuwen.llm.http.stream-idle-seconds";
+
     private final OkHttpClient httpClient;
     private final ModelCircuitBreaker circuitBreaker = new ModelCircuitBreaker();
 
@@ -313,12 +315,13 @@ public class OpenAiCompatibleModelClient extends BaseModelClient {
      * Explicitly raises per-host concurrency and shortens keep-alive so multi-session DeepAgent
      * load is not capped by OkHttp defaults (maxRequestsPerHost=5, keepAlive=5min).
      *
-     * @param timeoutSeconds timeout applied to connect/read/write
+     * @param timeoutSeconds timeout applied to write and connection limits
      * @return configured {@link OkHttpClient}
      * @since 0.1.7
      */
     private OkHttpClient buildOkHttpClient(double timeoutSeconds) {
-        Duration readWriteTimeout = resolveTimeout(timeoutSeconds);
+        Duration readTimeout = resolveTimeout(resolveStreamIdleSeconds(timeoutSeconds));
+        Duration writeTimeout = resolveTimeout(timeoutSeconds);
         Duration connectTimeout = resolveConnectTimeout(timeoutSeconds);
         Dispatcher dispatcher = new Dispatcher();
         dispatcher.setMaxRequests(resolvePositiveInt(MAX_REQUESTS_PROPERTY, DEFAULT_MAX_REQUESTS));
@@ -328,7 +331,7 @@ public class OpenAiCompatibleModelClient extends BaseModelClient {
                 resolvePositiveInt(MAX_IDLE_CONNECTIONS_PROPERTY, DEFAULT_MAX_IDLE_CONNECTIONS),
                 resolvePositiveLong(KEEP_ALIVE_SECONDS_PROPERTY, DEFAULT_KEEP_ALIVE_SECONDS), TimeUnit.SECONDS);
         OkHttpClient.Builder builder = new OkHttpClient.Builder().connectTimeout(connectTimeout)
-                .readTimeout(readWriteTimeout).writeTimeout(readWriteTimeout).dispatcher(dispatcher)
+                .readTimeout(readTimeout).writeTimeout(writeTimeout).dispatcher(dispatcher)
                 .connectionPool(connectionPool);
         OkHttpProxySupport.configureFromEnvironment(builder, modelClientConfig.getApiBase());
         SslUtils.configureOkHttpClientSsl(builder, modelClientConfig.getApiBase(), modelClientConfig.isVerifySsl(),
@@ -372,6 +375,37 @@ public class OpenAiCompatibleModelClient extends BaseModelClient {
             resolvePositiveLong(CONNECT_TIMEOUT_SECONDS_PROPERTY, DEFAULT_CONNECT_TIMEOUT_SECONDS);
         long seconds = Math.max(1L, Math.min(configuredCap, Math.round(Math.max(1.0, timeoutSeconds))));
         return Duration.ofSeconds(seconds);
+    }
+
+    /**
+     * Resolve the maximum idle window between streamed response data segments.
+     *
+     * @param timeoutSeconds legacy timeout used when no stream idle value is configured
+     * @return effective stream idle seconds
+     * @since 0.1.16
+     */
+    private double resolveStreamIdleSeconds(double timeoutSeconds) {
+        Double configured = modelClientConfig.getStreamIdleSeconds();
+        if (configured != null) {
+            return isPositive(configured) ? configured : timeoutSeconds;
+        }
+        String raw = System.getProperty(STREAM_IDLE_SECONDS_PROPERTY);
+        if (raw == null || raw.isBlank()) {
+            return timeoutSeconds;
+        }
+        try {
+            double parsed = Double.parseDouble(raw.trim());
+            if (isPositive(parsed)) {
+                return parsed;
+            }
+        } catch (NumberFormatException exception) {
+            return timeoutSeconds;
+        }
+        return timeoutSeconds;
+    }
+
+    private static boolean isPositive(double seconds) {
+        return Double.isFinite(seconds) && seconds > 0.0D;
     }
 
     /**
