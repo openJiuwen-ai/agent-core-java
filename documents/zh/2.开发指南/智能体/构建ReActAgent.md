@@ -111,7 +111,7 @@ private static RestfulApi createWeatherTool() {
 ```
 
 > **说明**
-> 框架为 `http://localhost:8000/weather` 内置了模拟实现，该地址不可访问时返回固定的天气数据，本示例不依赖真实的天气服务。`inputParams`按 JSON Schema 格式描述插件入参，大模型据此填写`location`和`date`。
+> 框架为 `http://localhost:8000/weather` 内置了模拟实现（`RestfulApi` 的 `localWeatherFixtureResponse`：主机为 `localhost` 或 `127.0.0.1`、端口为 `8000`、路径为 `/weather` 时，连接失败或返回 404 就返回固定的天气数据），本示例不依赖真实的天气服务。`inputParams`按 JSON Schema 格式描述插件入参，大模型据此填写`location`和`date`。
 
 # 创建ReActAgent
 
@@ -224,7 +224,7 @@ ReActAgent 最终输出结果：{output=杭州今天的天气情况如下：
 ```
 
 > **说明**
-> 运行时输出的`SLF4J(W)`、`ConnectorPoolManager`信息为日志提示，不影响结果。`output`是大模型根据插件返回的数据生成的回答，内容随模型而不同；`晴`、`18℃ ~ 26℃`来自框架内置的模拟天气数据。
+> 运行时输出的`SLF4J(W)`、`ConnectorPoolManager`信息为日志提示，不影响结果。`output`是大模型根据插件返回的数据生成的回答，内容随模型而不同；天气状况和气温取自框架内置的模拟数据（`晴`、`18℃ - 26℃`）。
 
 # 动态模型请求头
 
