@@ -61,6 +61,9 @@ public final class ToolMetadataRegistry {
         registerBuiltinProvider(new ExitWorktreePromptToolProviders.ExitWorktreeMetadataProvider());
         registerBuiltinProvider(new SearchToolsMetadataProvider());
         registerBuiltinProvider(new LoadToolsMetadataProvider());
+        registerBuiltinProvider(new PaidSearchMetadataProvider());
+        registerBuiltinProvider(new FreeSearchMetadataProvider());
+        registerBuiltinProvider(new FetchWebpageMetadataProvider());
     }
 
     private ToolMetadataRegistry() {
