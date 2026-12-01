@@ -61,9 +61,12 @@ public final class Rails {
                 RuntimeException preparationFailure = null;
                 try {
                     operation.beforeAttempt();
-                } catch (RuntimeException exception) {
+                } catch (Exception exception) {
+                    if (!(exception instanceof RuntimeException runtimeException)) {
+                        throw exception;
+                    }
                     // 保留前置回调提前结束的机会，再按原有流程处理准备异常。
-                    preparationFailure = exception;
+                    preparationFailure = runtimeException;
                 }
                 if (before != null) {
                     context.fire(before);

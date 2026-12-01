@@ -11,11 +11,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Focused tests for rail decorator support.
@@ -120,8 +122,9 @@ class RailsTest {
         );
     }
 
-    @Test
-    void retryPreparationFailureReachesExceptionCallbackAfterBeforeCallback() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retryPreparationFailureReachesExceptionCallbackAfterBeforeCallback(boolean asyncPreparation) {
         RecordingContext context = new RecordingContext();
         AtomicReference<Exception> retryException = new AtomicReference<>();
         context.onException = () -> {
@@ -131,7 +134,8 @@ class RailsTest {
                 retryException.set(context.getException());
             }
         };
-        RuntimeException failure = new IllegalStateException("retry preparation failed");
+        IllegalStateException preparationFailure = new IllegalStateException("retry preparation failed");
+        RuntimeException failure = asyncPreparation ? new CompletionException(preparationFailure) : preparationFailure;
 
         assertThatThrownBy(() -> runModelOperation(context, new Rails.RailedOperation() {
             @Override

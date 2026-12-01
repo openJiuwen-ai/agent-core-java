@@ -131,7 +131,10 @@ class ReActAgentTest {
             @Override
             public Iterator<AssistantMessageChunk> stream(List<BaseMessage> messages, ModelInvokeOptions options) {
                 AssistantMessage response = respond.apply(messages);
-                return List.of(AssistantMessageChunk.builder().content(response.getContentAsString()).build()).iterator();
+                AssistantMessageChunk chunk = AssistantMessageChunk.builder()
+                        .content(response.getContentAsString())
+                        .build();
+                return List.of(chunk).iterator();
             }
         });
         String id = "rail-retry-" + streaming + "-" + edit;
