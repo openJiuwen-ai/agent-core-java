@@ -132,6 +132,7 @@ public final class MinimalTeamDemo {
     private static List<MessageInfo> waitForReply(TeamMonitor monitor) throws InterruptedException {
         long deadline = System.currentTimeMillis() + WAIT_SECONDS * 1000;
         while (System.currentTimeMillis() < deadline) {
+            // 参数依次是收件人、发件人
             List<MessageInfo> replies = monitor.getMessages(LEADER, RESEARCHER);
             if (!replies.isEmpty()) {
                 return replies;

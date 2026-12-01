@@ -129,6 +129,7 @@ private static void printStream(Iterator<Object> stream) {
 private static List<MessageInfo> waitForReply(TeamMonitor monitor) throws InterruptedException {
     long deadline = System.currentTimeMillis() + WAIT_SECONDS * 1000;
     while (System.currentTimeMillis() < deadline) {
+        // 参数依次是收件人、发件人
         List<MessageInfo> replies = monitor.getMessages(LEADER, RESEARCHER);
         if (!replies.isEmpty()) {
             return replies;
@@ -244,6 +245,8 @@ TeamAgentSpec postgresql = TeamAgentSpec.builder().name("demo_team")
 | `answer` | 本轮的最终结果，`payload.output` 是回答 |
 | `llm_usage` | token 用量 |
 | `controller_output` | 控制器的内部状态 |
+| `model_retry` | 模型调用失败后的重试，`payload` 含 `retry_count`、`max_retries`、`delay_ms`、`message` |
+| `external_tool_call_required` | 工具调用等待外部确认，`payload.external_tool_calls` 是待确认的工具调用 |
 
 > **说明**
 > 流里只有 Leader 的片段，Teammate 的输出不进这个流；流在 Leader 本轮结束时关闭。
