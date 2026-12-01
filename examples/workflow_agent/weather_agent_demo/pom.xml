@@ -47,6 +47,11 @@
             <artifactId>agent-core-java</artifactId>
             <version>${agent-core.version}</version>
         </dependency>
+        <!-- core 仅带 slf4j-api，日志实现需示例自带 -->
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+        </dependency>
     </dependencies>
 
     <build>

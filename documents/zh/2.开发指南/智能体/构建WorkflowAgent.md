@@ -52,11 +52,15 @@ JDK 版本应为 JDK 17 或更高版本。Maven 版本建议 3.9+。此外，还
         <artifactId>agent-core-java</artifactId>
         <version>${agent-core.version}</version>
     </dependency>
+    <dependency>
+        <groupId>ch.qos.logback</groupId>
+        <artifactId>logback-classic</artifactId>
+    </dependency>
 </dependencies>
 ```
 
 > **说明**
-> `agent-core-java` 是 openJiuwen 的 Java SDK，`0.1.17` 是 Maven 中央仓库的已发布版本。`dependencyManagement` 中导入的是 SDK 的 BOM，用来统一管理 SDK 依赖的第三方库版本。
+> `agent-core-java` 是 openJiuwen 的 Java SDK，`0.1.17` 是 Maven 中央仓库的已发布版本。`dependencyManagement` 中导入的是 SDK 的 BOM，用来统一管理 SDK 依赖的第三方库版本。SDK 只依赖 `slf4j-api`，不带日志实现，另加 `logback-classic` 作为日志实现，版本同样由 BOM 管理；示例工程用 `src/main/resources/logback.xml` 将日志级别设为 `INFO`。
 
 # 创建Workflow流程
 
@@ -377,4 +381,4 @@ public static void main(String[] args) {
 ```
 
 > **说明**
-> 运行时输出的`SLF4J(W)`、`ConnectorPoolManager`信息为日志提示，不影响结果。`location`为大模型将"上海"改写成的英文地名，使用其他模型时可能不同。
+> 运行时输出的框架`INFO`日志、`ConnectorPoolManager`信息为日志提示，不影响结果。`location`为大模型将"上海"改写成的英文地名，使用其他模型时可能不同。
