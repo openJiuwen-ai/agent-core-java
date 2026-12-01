@@ -7,19 +7,36 @@ package com.openjiuwen.harness.tools;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 
 /**
  * Local filesystem tool helpers and lightweight tool facades.
@@ -224,8 +241,24 @@ public final class FilesystemTools {
 
     /**
      * Mirrors Python's read_file tool in {@code openjiuwen/harness/tools/filesystem.py}.
+     *
+     * <p>Image files follow Python's {@code ReadFileTool._read_image}: the tool result
+     * text carries metadata only, while the image travels in {@code data.multimodal} as
+     * a {@code data:image/...;base64} URI that {@code ReActAgent} injects into the next
+     * model request (see {@code AbilityManager.buildToolMessageContent} for the
+     * no-duplicate contract).</p>
      */
     public static class ReadFileTool extends AbstractHarnessTool {
+        /** Extensions dispatched to the image branch; mirrors Python's _IMAGE_EXTENSIONS. */
+        private static final Set<String> IMAGE_EXTENSIONS = Set.of(
+                "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff");
+
+        /** Tier-1 cap on the longest edge, matching Python's 1536x1536 thumbnail. */
+        private static final int MAX_IMAGE_DIMENSION = 1536;
+
+        /** Token budget for the base64 payload; mirrors Python's MAX_TOKENS = 25_000. */
+        private static final int MAX_IMAGE_TOKENS = 25_000;
+
         private final String workspaceRoot;
         private final boolean enableImageMultimodal;
 
@@ -246,8 +279,182 @@ public final class FilesystemTools {
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
             Path path = resolveWorkspacePath(workspaceRoot, requiredString(inputs, "file_path"));
+            String extension = fileExtension(path);
+            if (IMAGE_EXTENSIONS.contains(extension)) {
+                return readImage(path, extension);
+            }
             String content = Files.readString(path, StandardCharsets.UTF_8);
             return ToolOutput.success(Map.of("file_path", path.toString(), "content", content));
+        }
+
+        /**
+         * Mirrors Python's {@code ReadFileTool._read_image}: shrink within the token
+         * budget, then return metadata plus a {@code data.multimodal} item for
+         * {@code ReActAgent} to inject. The image bytes never enter the tool text.
+         *
+         * @param path image file path inside the workspace
+         * @param extension lower-case file extension used to choose the output format
+         * @return a successful tool output carrying metadata and the multimodal item,
+         *     or a failure output when image reading is disabled
+         * @throws IOException when the file cannot be read or re-encoded
+         */
+        private Object readImage(Path path, String extension) throws IOException {
+            if (!enableImageMultimodal) {
+                return ToolOutput.failure("Image reading is disabled in this deployment; cannot read '"
+                        + path.getFileName() + "'.");
+            }
+            byte[] raw = Files.readAllBytes(path);
+            BufferedImage source = ImageIO.read(new ByteArrayInputStream(raw));
+            if (source == null) {
+                return ToolOutput.failure("Unsupported or corrupted image file: " + path.getFileName());
+            }
+            // Tier 1：只做尺寸归一化。重编码没有变小就保留原始字节，避免二次有损和体积膨胀。
+            EncodedImage encoded = encodeImage(source, MAX_IMAGE_DIMENSION,
+                    "png".equals(extension) ? "png" : "jpeg", 0.75f);
+            if (encoded.bytes().length >= raw.length) {
+                encoded = new EncodedImage(raw, sourceFormat(extension));
+            }
+            // Tier 2/3：仍超预算才继续压缩，且只有压进预算才采纳（对齐 Python 的降级条件）。
+            if (estimateImageTokens(encoded.bytes()) > MAX_IMAGE_TOKENS) {
+                EncodedImage compressed = encodeImage(source, 800, "jpeg", 0.4f);
+                if (estimateImageTokens(compressed.bytes()) <= MAX_IMAGE_TOKENS) {
+                    encoded = compressed;
+                } else {
+                    encoded = encodeImage(source, 400, "jpeg", 0.2f);
+                }
+            }
+
+            String mimeType = "image/" + encoded.formatName();
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("type", "image");
+            item.put("source", "read_file");
+            item.put("source_path", path.toString());
+            item.put("mime_type", mimeType);
+            item.put("data_url", "data:" + mimeType + ";base64,"
+                    + Base64.getEncoder().encodeToString(encoded.bytes()));
+
+            String content = String.join("\n",
+                    "Image file read: " + path,
+                    "format: " + encoded.formatName(),
+                    "size_bytes: " + raw.length,
+                    "transmitted_size_bytes: " + encoded.bytes().length,
+                    "dimensions: " + source.getWidth() + "x" + source.getHeight(),
+                    "Image bytes are attached as multimodal input and omitted from this tool result.");
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("file_path", path.toString());
+            data.put("content", content);
+            data.put("multimodal", List.of(item));
+            return ToolOutput.success(data);
+        }
+
+        private static long estimateImageTokens(byte[] bytes) {
+            // 对齐 Python 的 _estimate_base64_tokens：先算精确 base64 长度（3 字节 -> 4 字符），再按 8 字符约 1 token 估算。
+            long encodedLength = ((long) bytes.length + 2) / 3 * 4;
+            return Math.max(1, encodedLength / 8);
+        }
+
+        private static EncodedImage encodeImage(BufferedImage source, int maxDimension, String format,
+                float quality) throws IOException {
+            BufferedImage scaled = scaleToFit(source, maxDimension);
+            boolean isPng = "png".equals(format);
+            BufferedImage output = isPng ? scaled : toRgb(scaled);
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            if (isPng) {
+                ImageIO.write(output, "png", buffer);
+            } else {
+                writeJpeg(output, buffer, quality);
+            }
+            return new EncodedImage(buffer.toByteArray(), format);
+        }
+
+        private static BufferedImage scaleToFit(BufferedImage source, int maxDimension) {
+            int longest = Math.max(source.getWidth(), source.getHeight());
+            if (longest <= maxDimension) {
+                return source;
+            }
+            double ratio = (double) maxDimension / (double) longest;
+            int width = Math.max(1, (int) Math.round(source.getWidth() * ratio));
+            int height = Math.max(1, (int) Math.round(source.getHeight() * ratio));
+            // 保留源图 alpha，PNG 分支才能维持透明；JPEG 分支在 encodeImage 里再转 RGB。
+            int type = source.getColorModel().hasAlpha()
+                    ? BufferedImage.TYPE_INT_ARGB
+                    : BufferedImage.TYPE_INT_RGB;
+            BufferedImage scaled = new BufferedImage(width, height, type);
+            Graphics2D graphics = scaled.createGraphics();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                        RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                graphics.drawImage(source, 0, 0, width, height, null);
+            } finally {
+                graphics.dispose();
+            }
+            return scaled;
+        }
+
+        private static BufferedImage toRgb(BufferedImage source) {
+            if (source.getType() == BufferedImage.TYPE_INT_RGB) {
+                return source;
+            }
+            BufferedImage rgb = new BufferedImage(source.getWidth(), source.getHeight(),
+                    BufferedImage.TYPE_INT_RGB);
+            Graphics2D graphics = rgb.createGraphics();
+            try {
+                graphics.drawImage(source, 0, 0, null);
+            } finally {
+                graphics.dispose();
+            }
+            return rgb;
+        }
+
+        private static void writeJpeg(BufferedImage image, OutputStream output, float quality) throws IOException {
+            Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
+            if (!writers.hasNext()) {
+                throw new NoSuchElementException("No JPEG writer available");
+            }
+            ImageWriter writer = writers.next();
+            try (ImageOutputStream stream = ImageIO.createImageOutputStream(output)) {
+                writer.setOutput(stream);
+                ImageWriteParam params = writer.getDefaultWriteParam();
+                params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                params.setCompressionQuality(quality);
+                writer.write(null, new IIOImage(image, null, null), params);
+            } finally {
+                writer.dispose();
+            }
+        }
+
+        /**
+         * Maps a file extension to the format name used in {@code mime_type} when the
+         * original bytes are transmitted unchanged. Python takes this from the detected
+         * {@code img.format}; Java has no WebP writer, so the extension is the fallback.
+         *
+         * @param extension lower-case file extension of the source image
+         * @return the format name reported in {@code mime_type}
+         */
+        private static String sourceFormat(String extension) {
+            return switch (extension) {
+                case "png" -> "png";
+                case "jpg", "jpeg" -> "jpeg";
+                case "tif", "tiff" -> "tiff";
+                default -> extension;
+            };
+        }
+
+        private static String fileExtension(Path path) {
+            Path fileName = path.getFileName();
+            if (fileName == null) {
+                return "";
+            }
+            String name = fileName.toString();
+            int dot = name.lastIndexOf('.');
+            // No extension, hidden file (.gitignore), or trailing dot yields no extension.
+            if (dot <= 0 || dot == name.length() - 1) {
+                return "";
+            }
+            return name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        }
+
+        private record EncodedImage(byte[] bytes, String formatName) {
         }
     }
 
