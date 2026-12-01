@@ -2,7 +2,7 @@
 
 这个目录演示如何真实调用 `DeepAgent`，并提供一个**统一入口** `DeepAgentExamples`，通过命令行参数选择运行不同的示例。日志同时输出到控制台和当前工程下的 `logs/deep-agent-examples.log`。
 
-> 版本说明：本示例依赖 `agent-core-java 0.1.17`（或更高版本）。运行前请先在 `agent-core-java` 仓库根目录执行 `mvn install -DskipTests` 把 jar 装入本地 Maven 仓库。
+> 版本说明：本示例依赖 `agent-core-java 0.1.17`，Maven 从中央仓库下载，不需要先构建本仓库。
 
 ## 目录结构
 
@@ -73,10 +73,6 @@ $env:REDIS_PORT = "6379"
 ### 方式一：Maven exec（推荐开发期使用）
 
 ```powershell
-# 先确保 agent-core-java 已 install 到本地仓库
-cd D:\path\to\agent-core-java
-mvn install -DskipTests
-
 # 进入示例工程运行
 cd examples\deep_agent
 mvn -q -DskipTests exec:java "-Dexec.args=template"
