@@ -21,7 +21,7 @@ AgentTeams 是一个多智能体协作框架，通过 Leader（负责人）和 T
 
 ## 快速开始
 
-下面的代码摘自示例类 `MinimalTeamDemo`，该类位于 Maven 工程 `examples/agent_teams/minimal_team_demo/` 中，工程依赖的是 Maven 中央仓库上的 `com.openjiuwen:agent-core-java:0.1.18`。团队由 `team_leader` 和 `researcher` 两个成员组成，全部在当前进程内运行：第一轮把问题分派给 `researcher`，`researcher` 的回答通过 `send_message` 写入团队存储；等 `team_leader` 空闲后，第二轮让它转述这条回答。运行示例需要 JDK 17 或更高版本、Maven 3.9+，以及一个可以访问的 OpenAI 兼容大模型服务。
+下面的代码摘自示例类 `MinimalTeamDemo`，该类位于 Maven 工程 `examples/agent_teams/minimal_team_demo/` 中，工程依赖的是 Maven 中央仓库上的 `com.openjiuwen:agent-core-java:0.1.18`。团队由 `team_leader` 和 `researcher` 两个成员组成，全部在当前进程内运行：第一轮让 `team_leader` 用 `send_message` 把问题发给 `researcher`，`researcher` 的回答也通过 `send_message` 写入团队存储；等 `team_leader` 空闲后，第二轮让它转述这条回答。运行示例需要 JDK 17 或更高版本、Maven 3.9+，以及一个可以访问的 OpenAI 兼容大模型服务。
 
 ```java
 import com.openjiuwen.agentteams.LeaderTeammateAgentTeam;
@@ -77,8 +77,8 @@ public static void main(String[] args) throws InterruptedException {
     Runner.start();
     try {
         // 第一轮只分派：流在 team_leader 本轮结束时关闭，这时 researcher 通常还没回复
-        printStream(team.stream(Map.of("query", "请让 researcher 用两句话说明什么是多智能体协作，"
-                + "并让它把回答用 send_message 汇报给你。把任务分派出去即可，不用等它回复。"), SESSION));
+        printStream(team.stream(Map.of("query", "请用 send_message 让 researcher 用两句话说明什么是多智能体协作，"
+                + "并让它把回答也用 send_message 汇报给你。消息发出即可，不用等它回复。"), SESSION));
 
         // researcher 的回复只进团队存储，用 TeamMonitor 轮询（团队存储在第一次 stream() 时才创建）
         TeamMonitor monitor = TeamMonitor.createMonitor(team.agent());
@@ -174,26 +174,18 @@ private static void waitUntilIdle(TeamMonitor monitor) throws InterruptedExcepti
 
 ```
 [team_leader] 调用工具 list_members，参数：{}
-[team_leader] 调用工具 create_task，参数：{"tasks":[{"title": "用两句话说明什么是多智能体协作", "content": "请用两句话（严格两句话，不要更多）说明什么是多智能体协作。\n\n要求：\n1. 语言简洁准确，面向不熟悉该领域的读者。\n2. 回答完成…
-[team_leader] 调用工具 send_message，参数：{"to":"researcher","content":"你好，有一个新任务已分派给你（task_id: cad20bc0-9768-4991-be54-461513d808c8）：\n\n「用两句话说明什么是多智能体协作」\n\n要点：…
-[team_leader] 最终回答：我先看一下当前是否已有团队。团队里已有 `researcher` 成员，我直接给它分派任务。任务已分派完毕，未等待回复。
+[team_leader] 调用工具 send_message，参数：{"to":"researcher","content":"请用两句话说明什么是多智能体协作，并用 send_message 把你的回答汇报给我。","summary":"请解释多智能体协作并回报"}
+[team_leader] 最终回答：我先查看当前团队成员，确认 researcher 是否存在。已发送消息给 researcher，要求它用两句话说明什么是多智能体协作，并用 send_message 汇报给我。
 
-**执行情况：**
-- 团队已存在，成员 `researcher`（状态 unstarted）
-- 已创建任务 `cad20bc0-9768-4991-be54-461513d808c8`，标题「用两句话说明什么是多智能体协作」，assignee 指定为 `researcher`
-- 已通过 `send_message` 通知 researcher，说明任务要点：严格两句话、完成后用 `send_message` 把原文汇报给 leader
+按你的要求，我没有等待它回复。注意：researcher 当前状态是 `unstarted`（尚未启动），所以它可能不会立即处理这条消息，需要等它启动后才会看到并回复。
+[researcher] 多智能体协作是指由多个具备独立角色与能力的智能体（Agent）通过任务分工、消息通信与共享上下文，共同完成单个智能体难以胜任的复杂目标的一种工作方式。其核心在于“分工—通信—协同—汇总”：团队领导负责任务拆解与派发，成员各自执行并回报结果，最终由领导整合产出，从而提升效率、可靠性与可扩展性。
+[team_leader] 最终回答：researcher 刚才回报的两句话原文如下：
 
-按你的要求，这里就停在“分派出去”这一步，没有阻塞等待它的回复。它后续的汇报会进入团队消息流；需要我之后帮你查看或汇总的话，告诉我即可。
-[researcher] 多智能体协作是指由多个具有独立目标和能力的智能体，通过相互通信、任务分工与信息共享，共同完成单个智能体难以完成的复杂任务的过程。它借助协商、协调与合作机制，让各智能体在动态环境中优势互补、并行行动，从而提升整体效率与可靠性。
-[team_leader] 最终回答：researcher 在 2026-12-01 12:20:59 发来的消息原文如下（原样转述，未作改动）：
-
-> 多智能体协作是指由多个具有独立目标和能力的智能体，通过相互通信、任务分工与信息共享，共同完成单个智能体难以完成的复杂任务的过程。它借助协商、协调与合作机制，让各智能体在动态环境中优势互补、并行行动，从而提升整体效率与可靠性。
-
-消息标识：`message_id=c147021e-bf9d-4d75-9a7f-d2286a0e837c`，来自 researcher。以上即为完整内容，无其他文字。
+> 多智能体协作是指由多个具备独立角色与能力的智能体（Agent）通过任务分工、消息通信与共享上下文，共同完成单个智能体难以胜任的复杂目标的一种工作方式。其核心在于“分工—通信—协同—汇总”：团队领导负责任务拆解与派发，成员各自执行并回报结果，最终由领导整合产出，从而提升效率、可靠性与可扩展性。
 ```
 
 > **说明**
-> 运行时输出的`SLF4J(W)`信息为日志提示，不影响结果。前 3 行是 `team_leader` 第一轮调用的工具，第 4 行起是它第一轮的最终回答，`[researcher]` 开头的行是 `researcher` 的回复，最后是 `team_leader` 第二轮的转述。回答内容随模型而不同，任务 ID、消息 ID 每次运行都不一样；工具参数超过 120 个字符时截断显示，Teammate 调用的工具不打印。
+> 运行时输出的`SLF4J(W)`信息为日志提示，不影响结果。前 2 行是 `team_leader` 第一轮调用的工具，第 3 行起是它第一轮的最终回答，`[researcher]` 开头的行是 `researcher` 的回复，最后是 `team_leader` 第二轮的转述。回答内容随模型和每次调用而不同；工具参数超过 120 个字符时截断显示，Teammate 调用的工具不打印。
 
 ### 存储配置（SQLite / PostgreSQL）
 
@@ -329,7 +321,7 @@ AgentTeams 内置健康检查机制：
 
 ## 注意事项
 
-1. **Runner 生命周期**: 直接调用 `LeaderTeammateAgentTeam.stream(...)` 不需要 `Runner.start()`，快速开始的示例没有调用它；经 `Runner.runAgentTeamStreaming(...)` 运行的团队在 `Runner.start()` 和 `Runner.stop()` 之间运行
+1. **Runner 生命周期**: 所有 TeamAgent 实例必须在 `Runner.start()` 和 `Runner.stop()` 之间运行
 
 2. **工作目录与工作空间**: 框架在 `~/.openjiuwen/.agent_teams/<团队名>/` 下创建团队工作空间；Teammate 自带的 Bash、文件读写工具在 JVM 的当前工作目录下执行，应从固定目录运行，并在成员的 `description` 里写明它的职责
 

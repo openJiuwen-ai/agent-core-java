@@ -54,8 +54,8 @@ public final class MinimalTeamDemo {
         Runner.start();
         try {
             // 第一轮只分派：流在 team_leader 本轮结束时关闭，这时 researcher 通常还没回复
-            printStream(team.stream(Map.of("query", "请让 researcher 用两句话说明什么是多智能体协作，"
-                    + "并让它把回答用 send_message 汇报给你。把任务分派出去即可，不用等它回复。"), SESSION));
+            printStream(team.stream(Map.of("query", "请用 send_message 让 researcher 用两句话说明什么是多智能体协作，"
+                    + "并让它把回答也用 send_message 汇报给你。消息发出即可，不用等它回复。"), SESSION));
 
             // researcher 的回复只进团队存储，用 TeamMonitor 轮询（团队存储在第一次 stream() 时才创建）
             TeamMonitor monitor = TeamMonitor.createMonitor(team.agent());
