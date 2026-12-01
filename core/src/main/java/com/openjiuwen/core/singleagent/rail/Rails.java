@@ -4,12 +4,14 @@
 
 package com.openjiuwen.core.singleagent.rail;
 
+import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.runner.callback.AbortError;
 import com.openjiuwen.core.session.interaction.AgentInterrupt;
 
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 
 /**
  * Utility holder for rail event metadata.
@@ -61,12 +63,10 @@ public final class Rails {
                 RuntimeException preparationFailure = null;
                 try {
                     operation.beforeAttempt();
-                } catch (Exception exception) {
-                    if (!(exception instanceof RuntimeException runtimeException)) {
-                        throw exception;
-                    }
+                } catch (CompletionException | BaseError | AgentInterrupt | IllegalArgumentException
+                        | IllegalStateException exception) {
                     // 保留前置回调提前结束的机会，再按原有流程处理准备异常。
-                    preparationFailure = runtimeException;
+                    preparationFailure = exception;
                 }
                 if (before != null) {
                     context.fire(before);
@@ -157,7 +157,7 @@ public final class Rails {
 
         /**
          * 在前置回调之前准备本次尝试的输入。
-         * 当前唯一触发点为运行模型。这回在before_model_call之前重建上下文
+         * 这里在before_model_call之前重建上下文
          */
         default void beforeAttempt() {
         }
