@@ -27,8 +27,7 @@ import java.util.function.Consumer;
  * @since 0.1.7
  */
 public class StreamWriterManager {
-    private static final long DEFAULT_FRAME_TIMEOUT = TimeoutConstants.BLOCKING_QUEUE_MS;
-
+    private final long defaultFrameTimeoutMs;
     private final StreamEmitter streamEmitter;
     private final List<StreamMode> defaultModes;
 
@@ -50,6 +49,7 @@ public class StreamWriterManager {
         if (streamEmitter == null) {
             throw new IllegalArgumentException("streamEmitter is null");
         }
+        this.defaultFrameTimeoutMs = TimeoutConstants.blockingQueueMs();
         this.streamEmitter = streamEmitter;
         this.defaultModes =
             modes != null ? modes : Arrays.asList(StreamMode.OUTPUT, StreamMode.TRACE, StreamMode.CUSTOM);
@@ -110,8 +110,8 @@ public class StreamWriterManager {
      * @since 0.1.7
      */
     public void streamOutput(long firstFrameTimeoutMs, long timeoutMs, boolean needClose, Consumer<Object> consumer) {
-        long effectiveFirstFrameTimeoutMs = firstFrameTimeoutMs > 0 ? firstFrameTimeoutMs : DEFAULT_FRAME_TIMEOUT;
-        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_FRAME_TIMEOUT;
+        long effectiveFirstFrameTimeoutMs = firstFrameTimeoutMs > 0 ? firstFrameTimeoutMs : defaultFrameTimeoutMs;
+        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : defaultFrameTimeoutMs;
         boolean isFirstFrame = true;
         while (true) {
             Object data;
@@ -149,7 +149,7 @@ public class StreamWriterManager {
      * @since 0.1.7
      */
     public void streamOutput(Consumer<Object> consumer) {
-        streamOutput(DEFAULT_FRAME_TIMEOUT, DEFAULT_FRAME_TIMEOUT, true, consumer);
+        streamOutput(defaultFrameTimeoutMs, defaultFrameTimeoutMs, true, consumer);
     }
 
     /**
@@ -159,7 +159,17 @@ public class StreamWriterManager {
      * @since 0.1.7
      */
     public Iterator<Object> streamIterator() {
-        return streamIterator(DEFAULT_FRAME_TIMEOUT, DEFAULT_FRAME_TIMEOUT, true);
+        return streamIterator(defaultFrameTimeoutMs, defaultFrameTimeoutMs, true);
+    }
+
+    /**
+     * Frame interval captured from {@link TimeoutConstants#blockingQueueMs()} when this manager
+     * was created. Waits reuse this value and do not read the startup property again.
+     *
+     * @return the default frame timeout in milliseconds
+     */
+    long frameTimeoutMillis() {
+        return defaultFrameTimeoutMs;
     }
 
     /**
@@ -172,8 +182,8 @@ public class StreamWriterManager {
      * @since 0.1.7
      */
     public Iterator<Object> streamIterator(long firstFrameTimeoutMs, long timeoutMs, boolean needClose) {
-        long effectiveFirstFrameTimeoutMs = firstFrameTimeoutMs > 0 ? firstFrameTimeoutMs : DEFAULT_FRAME_TIMEOUT;
-        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_FRAME_TIMEOUT;
+        long effectiveFirstFrameTimeoutMs = firstFrameTimeoutMs > 0 ? firstFrameTimeoutMs : defaultFrameTimeoutMs;
+        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : defaultFrameTimeoutMs;
         return new Iterator<>() {
             private boolean firstFrame = true;
             private boolean done = false;

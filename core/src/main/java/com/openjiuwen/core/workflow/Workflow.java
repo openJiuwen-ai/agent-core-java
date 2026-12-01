@@ -1641,7 +1641,7 @@ public class Workflow {
         if (remainingExecutionMs < 0) {
             // No execution deadline: fall back to the framework default so the receive
             // never blocks forever (and timeout errors report the value actually waited).
-            return configuredTimeoutMs > 0 ? configuredTimeoutMs : TimeoutConstants.BLOCKING_QUEUE_MS;
+            return configuredTimeoutMs > 0 ? configuredTimeoutMs : TimeoutConstants.blockingQueueMs();
         }
         long cappedExecutionMs = Math.max(1L, remainingExecutionMs);
         if (configuredTimeoutMs <= 0) {

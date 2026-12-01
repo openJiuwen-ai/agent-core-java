@@ -27,7 +27,7 @@ import java.math.RoundingMode;
  */
 public final class TimeoutConstants {
     /**
-     * System property key for overriding {@link #BLOCKING_QUEUE_MS}.
+     * System property key for overriding {@link #blockingQueueMs()}.
      *
      * @since 0.1.15
      */
@@ -55,7 +55,7 @@ public final class TimeoutConstants {
     public static final String PROP_PROCESS_JOIN_MS = "openjiuwen.timeout.process-join-ms";
 
     /**
-     * Built-in default for {@link #BLOCKING_QUEUE_MS} (60 seconds), used when the
+     * Built-in default for {@link #blockingQueueMs()} (60 seconds), used when the
      * system property is absent or invalid.
      *
      * @since 0.1.15
@@ -87,16 +87,34 @@ public final class TimeoutConstants {
     public static final long DEFAULT_PROCESS_JOIN_MS = 600_000L;
 
     /**
-     * Effective blocking-queue poll timeout in milliseconds. Measures how long a
-     * queue may stay idle (no new data) before the caller breaks out, rather than
-     * total duration. Used by {@code StreamProcessor} main-loop / iterator poll
-     * and {@code TaskManager} queue poll. Defaults to {@link #DEFAULT_BLOCKING_QUEUE_MS};
-     * override with {@code -Dopenjiuwen.timeout.blocking-queue-ms=...}.
+     * Effective blocking-queue poll timeout in milliseconds.
+     * <p>
+     * Measures how long a queue may stay idle (no new data) before the caller breaks out,
+     * rather than total duration. The value is read once from
+     * {@code -Dopenjiuwen.timeout.blocking-queue-ms} on first initialization and then reused;
+     * wait paths must not read the startup property again. When the setting is absent or
+     * invalid, the result is {@link #DEFAULT_BLOCKING_QUEUE_MS} (60 seconds).
+     * </p>
      *
+     * @return the initialized timeout in milliseconds
      * @since 0.1.15
      */
-    public static final long BLOCKING_QUEUE_MS = resolveLong(
-            PROP_BLOCKING_QUEUE_MS, DEFAULT_BLOCKING_QUEUE_MS);
+    public static long blockingQueueMs() {
+        return BlockingQueueTimeout.VALUE;
+    }
+
+    /**
+     * Holds the blocking-queue timeout away from {@link TimeoutConstants} class initialization.
+     * The nested class loads on the first {@link #blockingQueueMs()} call, so a startup
+     * {@code -Dopenjiuwen.timeout.blocking-queue-ms} applied after this outer class loads
+     * is still visible.
+     */
+    private static final class BlockingQueueTimeout {
+        private static final long VALUE = resolveLong(PROP_BLOCKING_QUEUE_MS, DEFAULT_BLOCKING_QUEUE_MS);
+
+        private BlockingQueueTimeout() {
+        }
+    }
 
     /**
      * Effective Future.get / CountDownLatch total-wait timeout in milliseconds.
@@ -150,7 +168,7 @@ public final class TimeoutConstants {
      * @return the resolved value
      * @since 0.1.15
      */
-    private static long resolveLong(String key, long defaultValue) {
+    static long resolveLong(String key, long defaultValue) {
         String raw = System.getProperty(key);
         if (raw == null || raw.isBlank()) {
             return defaultValue;

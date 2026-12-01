@@ -37,14 +37,14 @@ public class AsyncStreamQueue {
     /**
      * DEFAULT_RECEIVE_TIMEOUT_MS.
      * <p>
-     * Non-positive caller values no longer mean "block forever": {@link #receive(long)}
-     * always falls back to this timeout when the caller does not supply a positive one.
-     * Defaults to {@link TimeoutConstants#BLOCKING_QUEUE_MS} and can be overridden via
-     * {@code -Dopenjiuwen.timeout.blocking-queue-ms=...}.
+     * Non-positive caller values no longer mean "block forever". Each queue copies
+     * {@link TimeoutConstants#blockingQueueMs()} at construction, so
+     * {@code -Dopenjiuwen.timeout.blocking-queue-ms} is applied then. This constant stays
+     * at the built-in 60 seconds used when that startup setting is absent.
      *
      * @since 0.1.7
      */
-    public static final long DEFAULT_RECEIVE_TIMEOUT_MS = TimeoutConstants.BLOCKING_QUEUE_MS;
+    public static final long DEFAULT_RECEIVE_TIMEOUT_MS = TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS;
 
     /**
      * DEFAULT_CLOSE_TIMEOUT_MS.
@@ -73,6 +73,7 @@ public class AsyncStreamQueue {
     public static final long DEFAULT_CRITICAL_SEND_TOTAL_TIMEOUT_MS = 60_000L;
 
     private final BlockingQueue<Object> streamQueue;
+    private final long defaultReceiveTimeoutMs;
 
     /**
      * AtomicBoolean.
@@ -91,6 +92,7 @@ public class AsyncStreamQueue {
         if (maxSize < 0) {
             throw new IllegalArgumentException("maxSize must be >= 0");
         }
+        this.defaultReceiveTimeoutMs = TimeoutConstants.blockingQueueMs();
         this.streamQueue = maxSize > 0 ? new LinkedBlockingQueue<>(maxSize) : new LinkedBlockingQueue<>();
     }
 
@@ -257,8 +259,8 @@ public class AsyncStreamQueue {
     /**
      * Receive data from the queue.
      * <p>
-     * Non-positive {@code timeoutMs} falls back to {@link #DEFAULT_RECEIVE_TIMEOUT_MS}
-     * instead of blocking forever, so a consumer can never hang on a producer that
+     * Non-positive {@code timeoutMs} falls back to the timeout captured when this queue
+     * was constructed, instead of blocking forever, so a consumer can never hang on a producer that
      * died without closing the stream. Callers treat {@code null} as a timeout.
      *
      * @param timeoutMs timeout in milliseconds; non-positive values use the default timeout
@@ -270,7 +272,7 @@ public class AsyncStreamQueue {
             throw new IllegalStateException("StreamQueue is already isClosed");
         }
 
-        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_RECEIVE_TIMEOUT_MS;
+        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : defaultReceiveTimeoutMs;
         try {
             return streamQueue.poll(effectiveTimeoutMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
@@ -287,7 +289,16 @@ public class AsyncStreamQueue {
      * @since 0.1.7
      */
     public Object receive() {
-        return receive(DEFAULT_RECEIVE_TIMEOUT_MS);
+        return receive(defaultReceiveTimeoutMs);
+    }
+
+    /**
+     * Timeout copied from {@link TimeoutConstants#blockingQueueMs()} at construction.
+     *
+     * @return the receive timeout in milliseconds
+     */
+    long receiveTimeoutMillis() {
+        return defaultReceiveTimeoutMs;
     }
 
     /**

@@ -446,7 +446,7 @@ public class TaskManager {
                             .multiply(BigDecimal.valueOf(1000))
                             .setScale(0, RoundingMode.HALF_UP)
                             .longValue()
-                    : TimeoutConstants.BLOCKING_QUEUE_MS;
+                    : TimeoutConstants.blockingQueueMs();
                     next = queue.poll(pollMs, TimeUnit.MILLISECONDS);
                     if (next == null) {
                         // asCompleted queue poll timed out. Falls back to the framework default
