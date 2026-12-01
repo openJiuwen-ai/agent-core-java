@@ -181,11 +181,11 @@ development.
 
 | Feature | Description | Development Guide |
 |------|------|---------|
-| Workflow | Create a `Workflow` instance, register components, establish connections, and execute through `invoke(...)` / `stream(...)` | [documents/zh/2.开发指南/工作流/构建工作流.md](documents/zh/2.开发指南/工作流/构建工作流.md) |
-| WorkflowAgent | Orchestrate a workflow with pre-built components, and create and run a `WorkflowAgent` | [documents/zh/2.开发指南/智能体/构建WorkflowAgent.md](documents/zh/2.开发指南/智能体/构建WorkflowAgent.md) |
 | ReActAgent | Create prompts, use the plugin module, and create and run a `ReActAgent` | [documents/zh/2.开发指南/智能体/构建ReActAgent.md](documents/zh/2.开发指南/智能体/构建ReActAgent.md) |
 | DeepAgent | Extend `ReActAgent` with workspace, Rails, Skill, Tool, and permission interruption | [documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md](documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md) |
 | AgentTeams | Build a multi-agent collaborative team in the Leader-Teammate mode | [documents/zh/2.开发指南/智能体团队/AgentTeams.md](documents/zh/2.开发指南/智能体团队/AgentTeams.md) |
+| Workflow | Create a `Workflow` instance, register components, establish connections, and execute through `invoke(...)` / `stream(...)` | [documents/zh/2.开发指南/工作流/构建工作流.md](documents/zh/2.开发指南/工作流/构建工作流.md) |
+| WorkflowAgent | Orchestrate a workflow with pre-built components, and create and run a `WorkflowAgent` | [documents/zh/2.开发指南/智能体/构建WorkflowAgent.md](documents/zh/2.开发指南/智能体/构建WorkflowAgent.md) |
 
 ## Contributing
 

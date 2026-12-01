@@ -145,11 +145,11 @@ agent-core-java/
 
 | 特性 | 说明 | 开发文档 |
 |------|------|---------|
-| 工作流 | 创建 `Workflow` 实例、注册组件、建立连接，通过 `invoke(...)` / `stream(...)` 执行 | [documents/zh/2.开发指南/工作流/构建工作流.md](documents/zh/2.开发指南/工作流/构建工作流.md) |
-| WorkflowAgent | 用预置组件编排工作流，创建并执行 `WorkflowAgent` | [documents/zh/2.开发指南/智能体/构建WorkflowAgent.md](documents/zh/2.开发指南/智能体/构建WorkflowAgent.md) |
 | ReActAgent | 创建提示词、使用插件，构建并执行 `ReActAgent` | [documents/zh/2.开发指南/智能体/构建ReActAgent.md](documents/zh/2.开发指南/智能体/构建ReActAgent.md) |
 | DeepAgent | 在 `ReActAgent` 之上扩展工作区、Rails、Skill、Tool 和权限中断 | [documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md](documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md) |
 | AgentTeams | 按 Leader-Teammate 模式构建多智能体协作团队 | [documents/zh/2.开发指南/智能体团队/AgentTeams.md](documents/zh/2.开发指南/智能体团队/AgentTeams.md) |
+| 工作流 | 创建 `Workflow` 实例、注册组件、建立连接，通过 `invoke(...)` / `stream(...)` 执行 | [documents/zh/2.开发指南/工作流/构建工作流.md](documents/zh/2.开发指南/工作流/构建工作流.md) |
+| WorkflowAgent | 用预置组件编排工作流，创建并执行 `WorkflowAgent` | [documents/zh/2.开发指南/智能体/构建WorkflowAgent.md](documents/zh/2.开发指南/智能体/构建WorkflowAgent.md) |
 
 ## 参与贡献
 
