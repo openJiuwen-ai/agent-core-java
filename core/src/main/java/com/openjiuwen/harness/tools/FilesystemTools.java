@@ -37,8 +37,10 @@ import java.util.stream.Stream;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.ImageOutputStream;
 
 /**
@@ -315,30 +317,48 @@ public final class FilesystemTools {
                 return ToolOutput.failure("Image file is empty: " + path);
             }
             BufferedImage source = null;
-            try {
-                source = ImageIO.read(new ByteArrayInputStream(raw));
+            String detectedFormat = null;
+            try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(raw))) {
+                if (input != null) {
+                    Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+                    if (readers.hasNext()) {
+                        ImageReader reader = readers.next();
+                        try {
+                            reader.setInput(input, true, true);
+                            detectedFormat = normalizeFormatName(reader.getFormatName());
+                            source = reader.read(0);
+                        } finally {
+                            reader.dispose();
+                        }
+                    }
+                }
             } catch (IOException | RuntimeException exception) {
                 // 对齐 Python：解码失败只记录调试日志，仍退回原始字节，不判整个工具调用失败。
                 LOGGER.debug("Failed to parse image metadata ({}): {}", path, exception.toString());
+                source = null;
+                detectedFormat = null;
             }
-            // 默认按原始字节传输，mime 用扩展名推断（如 JDK 无 WebP 解码器时的 webp）。
-            EncodedImage encoded = new EncodedImage(raw, sourceFormat(extension));
+            // 解码成功以真实格式为准，失败才按扩展名兜底（如 JDK 无 WebP 解码器时的 webp）。
+            String imageType = detectedFormat != null ? detectedFormat : sourceFormat(extension);
+            EncodedImage encoded = new EncodedImage(raw, imageType);
             String dimensions = null;
             if (source != null) {
                 dimensions = source.getWidth() + "x" + source.getHeight();
-                // Tier 1：只做尺寸归一化。重编码没有变小就保留原始字节，避免二次有损和体积膨胀。
-                encoded = encodeImage(source, MAX_IMAGE_DIMENSION,
-                        "png".equals(extension) ? "png" : "jpeg", 0.75f);
-                if (encoded.bytes().length >= raw.length) {
-                    encoded = new EncodedImage(raw, sourceFormat(extension));
+                // Tier 1：按解码出的真实格式做尺寸归一化。重编码没有变小就保留原始字节，避免二次有损和体积膨胀。
+                EncodedImage tier1 = tryEncodeImage(source, MAX_IMAGE_DIMENSION, imageType, 0.75f);
+                if (tier1 != null && tier1.bytes().length < raw.length) {
+                    encoded = tier1;
                 }
                 // Tier 2/3：仍超预算才继续压缩，且只有压进预算才采纳（对齐 Python 的降级条件）。
                 if (estimateImageTokens(encoded.bytes()) > MAX_IMAGE_TOKENS) {
-                    EncodedImage compressed = encodeImage(source, 800, "jpeg", 0.4f);
-                    if (estimateImageTokens(compressed.bytes()) <= MAX_IMAGE_TOKENS) {
+                    EncodedImage compressed = tryEncodeImage(source, 800, "jpeg", 0.4f);
+                    if (compressed != null && estimateImageTokens(compressed.bytes()) <= MAX_IMAGE_TOKENS) {
                         encoded = compressed;
                     } else {
-                        encoded = encodeImage(source, 400, "jpeg", 0.2f);
+                        EncodedImage fallback = tryEncodeImage(source, 400, "jpeg", 0.2f);
+                        if (fallback != null) {
+                            encoded = fallback;
+                        }
                     }
                 }
             }
@@ -384,16 +404,32 @@ public final class FilesystemTools {
             return Math.max(1, encodedLength / 8);
         }
 
+        /**
+         * Encodes a copy in the given format, returning {@code null} when no writer is
+         * available or the encoder rejects the image so callers can keep the raw bytes.
+         */
+        private static EncodedImage tryEncodeImage(BufferedImage source, int maxDimension, String format,
+                float quality) {
+            try {
+                return encodeImage(source, maxDimension, format, quality);
+            } catch (IOException | RuntimeException exception) {
+                // 对齐 Python：重编码失败只记录调试日志，继续使用原始字节。
+                LOGGER.debug("Failed to encode image as {}: {}", format, exception.toString());
+                return null;
+            }
+        }
+
         private static EncodedImage encodeImage(BufferedImage source, int maxDimension, String format,
                 float quality) throws IOException {
             BufferedImage scaled = scaleToFit(source, maxDimension);
-            boolean isPng = "png".equals(format);
-            BufferedImage output = isPng ? scaled : toRgb(scaled);
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            if (isPng) {
-                ImageIO.write(output, "png", buffer);
-            } else {
-                writeJpeg(output, buffer, quality);
+            // JPEG 需要转 RGB 并显式控制质量；其他格式按解码出的真实格式写回（如 png/gif/bmp/tiff）。
+            if ("jpeg".equals(format) || "jpg".equals(format)) {
+                writeJpeg(toRgb(scaled), buffer, quality);
+                return new EncodedImage(buffer.toByteArray(), "jpeg");
+            }
+            if (!ImageIO.write(scaled, format, buffer)) {
+                return null;
             }
             return new EncodedImage(buffer.toByteArray(), format);
         }
@@ -456,8 +492,8 @@ public final class FilesystemTools {
 
         /**
          * Maps a file extension to the format name used in {@code mime_type} when the
-         * original bytes are transmitted unchanged. Python takes this from the detected
-         * {@code img.format}; Java has no WebP writer, so the extension is the fallback.
+         * bytes cannot be decoded. When decoding succeeds the format detected from the
+         * stream takes precedence, mirroring Python's {@code img.format}.
          *
          * @param extension lower-case file extension of the source image
          * @return the format name reported in {@code mime_type}
@@ -469,6 +505,21 @@ public final class FilesystemTools {
                 case "tif", "tiff" -> "tiff";
                 default -> extension;
             };
+        }
+
+        /**
+         * Normalizes a decoder-reported format name to the lower-case token used in
+         * {@code mime_type}; ImageIO may report names such as {@code JPEG}.
+         *
+         * @param formatName format name returned by the decoder, possibly {@code null}
+         * @return the normalized format name, or {@code null} when it is unknown
+         */
+        private static String normalizeFormatName(String formatName) {
+            String normalized = formatName == null ? "" : formatName.toLowerCase(Locale.ROOT);
+            if (normalized.isEmpty()) {
+                return null;
+            }
+            return "jpg".equals(normalized) ? "jpeg" : normalized;
         }
 
         private static String fileExtension(Path path) {
