@@ -47,6 +47,12 @@ public final class Rails {
                              RailedOperation operation) {
         int attempt = 0;
         while (true) {
+            if (attempt > 0 && context.hasForceFinishRequest()) {
+                context.consumeRetryRequest();
+                context.setException(null);
+                ForceFinishRequest request = context.consumeForceFinish();
+                return request == null ? null : request.getResult();
+            }
             RuntimeException exceptionToRaise = null;
             boolean cancelled = false;
             boolean isFromOperation = false;
@@ -54,6 +60,13 @@ public final class Rails {
                 context.consumeRetryRequest();
                 context.setRetryAttempt(attempt);
                 context.setException(null);
+                RuntimeException preparationFailure = null;
+                try {
+                    operation.beforeAttempt();
+                } catch (RuntimeException exception) {
+                    // 保留前置回调提前结束的机会，再按原有流程处理准备异常。
+                    preparationFailure = exception;
+                }
                 if (before != null) {
                     context.fire(before);
                 }
@@ -62,6 +75,9 @@ public final class Rails {
                     return request == null ? null : request.getResult();
                 }
                 isFromOperation = true;
+                if (preparationFailure != null) {
+                    throw preparationFailure;
+                }
                 return operation.execute();
             } catch (CancellationException exception) {
                 clearModelRequestHeaders(context, before);
@@ -133,6 +149,13 @@ public final class Rails {
     @FunctionalInterface
     public interface RailedOperation {
         Object execute();
+
+        /**
+         * 在前置回调之前准备本次尝试的输入。
+         * 当前唯一触发点为运行模型。这回在before_model_call之前重建上下文
+         */
+        default void beforeAttempt() {
+        }
 
         /**
          * Called after the exception event declines another retry and before the original failure is rethrown.

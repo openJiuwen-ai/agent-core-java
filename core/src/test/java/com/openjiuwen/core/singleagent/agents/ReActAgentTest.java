@@ -42,6 +42,7 @@ import com.openjiuwen.core.singleagent.schema.AgentCard;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
@@ -104,6 +105,105 @@ class ReActAgentTest {
         } finally {
             agent.unregisterRail(rail).toCompletableFuture().join();
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,prepend", "true,prepend", "false,insert", "true,insert",
+            "false,replace", "true,replace", "false,in-place", "true,in-place",
+            "false,remove", "true,remove", "false,unchanged", "true,unchanged"})
+    void retryPreparesRecoveredRequestBeforeRailEdits(boolean streaming, String edit) {
+        List<List<String>> modelRequests = new ArrayList<>();
+        List<List<String>> beforeRequests = new ArrayList<>();
+        AtomicInteger modelCalls = new AtomicInteger();
+        java.util.function.Function<List<BaseMessage>, AssistantMessage> respond = messages -> {
+            modelRequests.add(messages.stream().map(BaseMessage::getContentAsString).toList());
+            if (modelCalls.getAndIncrement() == 0) {
+                throw new IllegalStateException("first attempt failed");
+            }
+            return new AssistantMessage("done");
+        };
+        Model model = new Model(new Model.ModelClient() {
+            @Override
+            public CompletionStage<AssistantMessage> invoke(List<BaseMessage> messages, ModelInvokeOptions options) {
+                return CompletableFuture.completedFuture(respond.apply(messages));
+            }
+
+            @Override
+            public Iterator<AssistantMessageChunk> stream(List<BaseMessage> messages, ModelInvokeOptions options) {
+                AssistantMessage response = respond.apply(messages);
+                return List.of(AssistantMessageChunk.builder().content(response.getContentAsString()).build()).iterator();
+            }
+        });
+        String id = "rail-retry-" + streaming + "-" + edit;
+        ReActAgent agent = configuredAgent(id, model);
+        RecordingModelContext modelContext = new RecordingModelContext(id);
+        modelContext.setMessages(List.of(new SystemMessage("old compact boundary"),
+                new UserMessage("initial history")), true);
+        AgentRail rail = new AgentRail() {
+            @Override
+            public void beforeModelCall(AgentCallbackContext context) {
+                ModelCallInputs inputs = assertInstanceOf(ModelCallInputs.class, context.getInputs());
+                beforeRequests.add(inputs.getMessages().stream().map(BaseMessage.class::cast)
+                        .map(BaseMessage::getContentAsString).toList());
+                String directive = "selected skill body " + context.getRetryAttempt();
+                switch (edit) {
+                    case "prepend" -> inputs.getMessages().add(0, new SystemMessage("selected skill body"));
+                    case "insert" -> inputs.getMessages().add(1, new BaseMessage("system", directive));
+                    case "replace" -> inputs.getMessages().set(0, new SystemMessage(directive));
+                    case "in-place" -> ((BaseMessage) inputs.getMessages().get(0)).setContent(directive);
+                    case "remove" -> inputs.getMessages().remove(0);
+                    case "unchanged" -> { }
+                    default -> throw new IllegalArgumentException("Unknown edit: " + edit);
+                }
+            }
+
+            @Override
+            public void onModelException(AgentCallbackContext context) {
+                if (context.getRetryAttempt() == 0) {
+                    modelContext.setMessages(List.of(new SystemMessage("new compact boundary"),
+                            new UserMessage("recovered history")), true);
+                    agent.addPromptBuilderSection("recovery", "recovery instructions", 90);
+                    context.requestRetry(0);
+                }
+            }
+        };
+        agent.registerRail(rail).toCompletableFuture().join();
+        try {
+            AgentCallbackContext context = new AgentCallbackContext(agent);
+            context.setSession(new MemorySession(id));
+            context.setContext(modelContext);
+            context.getExtra().put("_streaming", streaming);
+            agent.callModel(context, modelContext, List.of());
+
+            String rebuiltPrompt = agent.getPromptBuilder().build();
+            assertTrue(rebuiltPrompt.contains("recovery instructions"));
+            assertFalse(rebuiltPrompt.contains("selected skill body"));
+            assertEquals(List.of(
+                    List.of("System", "old compact boundary", "initial history"),
+                    List.of(rebuiltPrompt, "new compact boundary", "recovered history")), beforeRequests);
+            assertEquals(List.of(
+                    expectedEditedRequest(edit, "System", "old compact boundary", "initial history", 0),
+                    expectedEditedRequest(edit, rebuiltPrompt, "new compact boundary", "recovered history", 1)),
+                    modelRequests);
+            assertEquals(List.of("new compact boundary", "recovered history"), modelContext.getMessages().stream()
+                    .map(BaseMessage::getContentAsString).toList());
+        } finally {
+            agent.unregisterRail(rail).toCompletableFuture().join();
+            agent.close();
+        }
+    }
+
+    private static List<String> expectedEditedRequest(String edit, String prompt, String boundary, String history,
+            int attempt) {
+        String directive = "selected skill body " + attempt;
+        return switch (edit) {
+            case "prepend" -> List.of("selected skill body", prompt, boundary, history);
+            case "insert" -> List.of(prompt, directive, boundary, history);
+            case "replace", "in-place" -> List.of(directive, boundary, history);
+            case "remove" -> List.of(boundary, history);
+            case "unchanged" -> List.of(prompt, boundary, history);
+            default -> throw new IllegalArgumentException("Unknown edit: " + edit);
+        };
     }
 
     private static SessionModelContext processedContext(AtomicInteger preparations) {
