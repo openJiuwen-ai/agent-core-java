@@ -7,6 +7,9 @@ package com.openjiuwen.harness.tools;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
@@ -47,6 +50,7 @@ import javax.imageio.stream.ImageOutputStream;
  */
 public final class FilesystemTools {
     public static final int MAX_HISTORY_PER_FILE = 100;
+    private static final Logger LOGGER = LoggerFactory.getLogger(FilesystemTools.class);
     private static final Object HISTORY_LOCK = new Object();
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final TypeReference<LinkedHashMap<String, List<LinkedHashMap<String, Object>>>> HISTORY_TYPE =
@@ -292,32 +296,50 @@ public final class FilesystemTools {
          * budget, then return metadata plus a {@code data.multimodal} item for
          * {@code ReActAgent} to inject. The image bytes never enter the tool text.
          *
+         * <p>Decoding is best-effort, matching Python's Pillow fallback: when no decoder
+         * is available (for example JDK ImageIO ships no WebP plugin) or decoding fails,
+         * the raw file bytes are transmitted and the MIME type is inferred from the file
+         * extension instead of failing the whole tool call.</p>
+         *
          * @param path image file path inside the workspace
-         * @param extension lower-case file extension used to choose the output format
+         * @param extension lower-case file extension used as the format fallback
          * @return a successful tool output carrying metadata and the multimodal item;
          *     when native image multimodal is disabled the metadata is still returned
          *     with an empty multimodal list and a hint to use a vision tool
-         * @throws IOException when the file cannot be read or re-encoded
+         * @throws IOException when the file cannot be read
          */
         private Object readImage(Path path, String extension) throws IOException {
             byte[] raw = Files.readAllBytes(path);
-            BufferedImage source = ImageIO.read(new ByteArrayInputStream(raw));
-            if (source == null) {
-                return ToolOutput.failure("Unsupported or corrupted image file: " + path.getFileName());
+            if (raw.length == 0) {
+                // 对齐 Python：空文件才是真正的错误，解码失败一律退回原始字节。
+                return ToolOutput.failure("Image file is empty: " + path);
             }
-            // Tier 1：只做尺寸归一化。重编码没有变小就保留原始字节，避免二次有损和体积膨胀。
-            EncodedImage encoded = encodeImage(source, MAX_IMAGE_DIMENSION,
-                    "png".equals(extension) ? "png" : "jpeg", 0.75f);
-            if (encoded.bytes().length >= raw.length) {
-                encoded = new EncodedImage(raw, sourceFormat(extension));
+            BufferedImage source = null;
+            try {
+                source = ImageIO.read(new ByteArrayInputStream(raw));
+            } catch (IOException | RuntimeException exception) {
+                // 对齐 Python：解码失败只记录调试日志，仍退回原始字节，不判整个工具调用失败。
+                LOGGER.debug("Failed to parse image metadata ({}): {}", path, exception.toString());
             }
-            // Tier 2/3：仍超预算才继续压缩，且只有压进预算才采纳（对齐 Python 的降级条件）。
-            if (estimateImageTokens(encoded.bytes()) > MAX_IMAGE_TOKENS) {
-                EncodedImage compressed = encodeImage(source, 800, "jpeg", 0.4f);
-                if (estimateImageTokens(compressed.bytes()) <= MAX_IMAGE_TOKENS) {
-                    encoded = compressed;
-                } else {
-                    encoded = encodeImage(source, 400, "jpeg", 0.2f);
+            // 默认按原始字节传输，mime 用扩展名推断（如 JDK 无 WebP 解码器时的 webp）。
+            EncodedImage encoded = new EncodedImage(raw, sourceFormat(extension));
+            String dimensions = null;
+            if (source != null) {
+                dimensions = source.getWidth() + "x" + source.getHeight();
+                // Tier 1：只做尺寸归一化。重编码没有变小就保留原始字节，避免二次有损和体积膨胀。
+                encoded = encodeImage(source, MAX_IMAGE_DIMENSION,
+                        "png".equals(extension) ? "png" : "jpeg", 0.75f);
+                if (encoded.bytes().length >= raw.length) {
+                    encoded = new EncodedImage(raw, sourceFormat(extension));
+                }
+                // Tier 2/3：仍超预算才继续压缩，且只有压进预算才采纳（对齐 Python 的降级条件）。
+                if (estimateImageTokens(encoded.bytes()) > MAX_IMAGE_TOKENS) {
+                    EncodedImage compressed = encodeImage(source, 800, "jpeg", 0.4f);
+                    if (estimateImageTokens(compressed.bytes()) <= MAX_IMAGE_TOKENS) {
+                        encoded = compressed;
+                    } else {
+                        encoded = encodeImage(source, 400, "jpeg", 0.2f);
+                    }
                 }
             }
 
@@ -326,7 +348,9 @@ public final class FilesystemTools {
             parts.add("format: " + encoded.formatName());
             parts.add("size_bytes: " + raw.length);
             parts.add("transmitted_size_bytes: " + encoded.bytes().length);
-            parts.add("dimensions: " + source.getWidth() + "x" + source.getHeight());
+            if (dimensions != null) {
+                parts.add("dimensions: " + dimensions);
+            }
 
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("file_path", path.toString());
