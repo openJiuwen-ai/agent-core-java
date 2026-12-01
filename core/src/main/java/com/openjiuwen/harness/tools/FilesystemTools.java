@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -316,62 +317,107 @@ public final class FilesystemTools {
                 // 对齐 Python：空文件才是真正的错误，解码失败一律退回原始字节。
                 return ToolOutput.failure("Image file is empty: " + path);
             }
-            BufferedImage source = null;
-            String detectedFormat = null;
+            Optional<DecodedImage> decoded = decodeImage(raw, path);
+            // 解码成功以真实格式为准，失败才按扩展名兜底（如 JDK 无 WebP 解码器时的 webp）。
+            String imageType = decoded.map(DecodedImage::formatName).orElseGet(() -> sourceFormat(extension));
+            EncodedImage encoded = decoded.map(value -> shrinkImage(value.image(), raw, imageType))
+                    .orElseGet(() -> new EncodedImage(raw, imageType));
+            List<String> parts = imageMetadata(path, raw, encoded);
+            decoded.map(value -> value.image().getWidth() + "x" + value.image().getHeight())
+                    .ifPresent(dimensions -> parts.add("dimensions: " + dimensions));
+            return buildImageOutput(path, encoded, parts);
+        }
+
+        /**
+         * Decodes the first frame and reports the format detected from the byte stream,
+         * mirroring how Python prefers {@code PIL.Image.format} over the file extension.
+         *
+         * @param raw image bytes read from the workspace file
+         * @param path workspace path used for debug logging only
+         * @return the decoded image with its normalized format name, or an empty optional
+         *     when no decoder accepts the bytes or decoding fails
+         */
+        private static Optional<DecodedImage> decodeImage(byte[] raw, Path path) {
             try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(raw))) {
-                if (input != null) {
-                    Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
-                    if (readers.hasNext()) {
-                        ImageReader reader = readers.next();
-                        try {
-                            reader.setInput(input, true, true);
-                            detectedFormat = normalizeFormatName(reader.getFormatName());
-                            source = reader.read(0);
-                        } finally {
-                            reader.dispose();
-                        }
+                if (input == null) {
+                    return Optional.empty();
+                }
+                Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+                if (!readers.hasNext()) {
+                    return Optional.empty();
+                }
+                ImageReader reader = readers.next();
+                try {
+                    reader.setInput(input, true, true);
+                    Optional<String> formatName = normalizeFormatName(reader.getFormatName());
+                    if (formatName.isEmpty()) {
+                        return Optional.empty();
                     }
+                    return Optional.of(new DecodedImage(reader.read(0), formatName.get()));
+                } finally {
+                    reader.dispose();
                 }
             } catch (IOException | RuntimeException exception) {
                 // 对齐 Python：解码失败只记录调试日志，仍退回原始字节，不判整个工具调用失败。
                 LOGGER.debug("Failed to parse image metadata ({}): {}", path, exception.toString());
-                source = null;
-                detectedFormat = null;
+                return Optional.empty();
             }
-            // 解码成功以真实格式为准，失败才按扩展名兜底（如 JDK 无 WebP 解码器时的 webp）。
-            String imageType = detectedFormat != null ? detectedFormat : sourceFormat(extension);
-            EncodedImage encoded = new EncodedImage(raw, imageType);
-            String dimensions = null;
-            if (source != null) {
-                dimensions = source.getWidth() + "x" + source.getHeight();
-                // Tier 1：按解码出的真实格式做尺寸归一化。重编码没有变小就保留原始字节，避免二次有损和体积膨胀。
-                EncodedImage tier1 = tryEncodeImage(source, MAX_IMAGE_DIMENSION, imageType, 0.75f);
-                if (tier1 != null && tier1.bytes().length < raw.length) {
-                    encoded = tier1;
-                }
-                // Tier 2/3：仍超预算才继续压缩，且只有压进预算才采纳（对齐 Python 的降级条件）。
-                if (estimateImageTokens(encoded.bytes()) > MAX_IMAGE_TOKENS) {
-                    EncodedImage compressed = tryEncodeImage(source, 800, "jpeg", 0.4f);
-                    if (compressed != null && estimateImageTokens(compressed.bytes()) <= MAX_IMAGE_TOKENS) {
-                        encoded = compressed;
-                    } else {
-                        EncodedImage fallback = tryEncodeImage(source, 400, "jpeg", 0.2f);
-                        if (fallback != null) {
-                            encoded = fallback;
-                        }
-                    }
-                }
-            }
+        }
 
+        /**
+         * Shrinks the decoded image within the token budget, mirroring Python's Tier 1/2/3
+         * degradation: same-format resize first, then JPEG compression only while over budget.
+         *
+         * @param source decoded source image
+         * @param raw original file bytes kept when re-encoding does not make the payload smaller
+         * @param imageType decoded format name used for the Tier 1 re-encode
+         * @return the encoded payload, or the original bytes when no tier produces a smaller result
+         */
+        private static EncodedImage shrinkImage(BufferedImage source, byte[] raw, String imageType) {
+            EncodedImage encoded = new EncodedImage(raw, imageType);
+            // Tier 1：按解码出的真实格式做尺寸归一化。重编码没有变小就保留原始字节，避免二次有损和体积膨胀。
+            Optional<EncodedImage> tier1 = tryEncodeImage(source, MAX_IMAGE_DIMENSION, imageType, 0.75f);
+            if (tier1.isPresent() && tier1.get().bytes().length < raw.length) {
+                encoded = tier1.get();
+            }
+            if (estimateImageTokens(encoded.bytes()) <= MAX_IMAGE_TOKENS) {
+                return encoded;
+            }
+            // Tier 2/3：仍超预算才继续压缩，且只有压进预算才采纳（对齐 Python 的降级条件）。
+            Optional<EncodedImage> compressed = tryEncodeImage(source, 800, "jpeg", 0.4f);
+            if (compressed.isPresent() && estimateImageTokens(compressed.get().bytes()) <= MAX_IMAGE_TOKENS) {
+                return compressed.get();
+            }
+            return tryEncodeImage(source, 400, "jpeg", 0.2f).orElse(encoded);
+        }
+
+        /**
+         * Builds the metadata lines shared by the multimodal and disabled branches.
+         *
+         * @param path workspace path of the image file
+         * @param raw original file bytes
+         * @param encoded payload that will be transmitted
+         * @return mutable metadata lines in the same order as Python's {@code parts}
+         */
+        private static List<String> imageMetadata(Path path, byte[] raw, EncodedImage encoded) {
             List<String> parts = new ArrayList<>();
             parts.add("Image file read: " + path);
             parts.add("format: " + encoded.formatName());
             parts.add("size_bytes: " + raw.length);
             parts.add("transmitted_size_bytes: " + encoded.bytes().length);
-            if (dimensions != null) {
-                parts.add("dimensions: " + dimensions);
-            }
+            return parts;
+        }
 
+        /**
+         * Builds the tool output, honoring the native image multimodal switch.
+         *
+         * @param path workspace path of the image file
+         * @param encoded payload that will be transmitted
+         * @param parts metadata lines already collected for the content field
+         * @return a successful tool output with an empty multimodal list when disabled,
+         *     or with the {@code data:} URL item when enabled
+         */
+        private Object buildImageOutput(Path path, EncodedImage encoded, List<String> parts) {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("file_path", path.toString());
             if (!enableImageMultimodal) {
@@ -405,33 +451,50 @@ public final class FilesystemTools {
         }
 
         /**
-         * Encodes a copy in the given format, returning {@code null} when no writer is
-         * available or the encoder rejects the image so callers can keep the raw bytes.
+         * Encodes a resized copy of the decoded image in the given format, treating encoder
+         * failures as an absent result so callers keep the raw bytes (Python's fallback).
+         *
+         * @param source decoded source image
+         * @param maxDimension longest edge cap applied before encoding
+         * @param format target format name, for example {@code png} or {@code jpeg}
+         * @param quality JPEG compression quality, ignored by lossless formats
+         * @return the encoded image, or an empty optional when no writer is available or
+         *     the encoder rejects the image
          */
-        private static EncodedImage tryEncodeImage(BufferedImage source, int maxDimension, String format,
+        private static Optional<EncodedImage> tryEncodeImage(BufferedImage source, int maxDimension, String format,
                 float quality) {
             try {
                 return encodeImage(source, maxDimension, format, quality);
             } catch (IOException | RuntimeException exception) {
                 // 对齐 Python：重编码失败只记录调试日志，继续使用原始字节。
                 LOGGER.debug("Failed to encode image as {}: {}", format, exception.toString());
-                return null;
+                return Optional.empty();
             }
         }
 
-        private static EncodedImage encodeImage(BufferedImage source, int maxDimension, String format,
+        /**
+         * Encodes a resized copy in the given format.
+         *
+         * @param source decoded source image
+         * @param maxDimension longest edge cap applied before encoding
+         * @param format target format name, for example {@code png} or {@code jpeg}
+         * @param quality JPEG compression quality, ignored by lossless formats
+         * @return the encoded image, or an empty optional when ImageIO has no writer for the format
+         * @throws IOException when the encoder fails while writing the image
+         */
+        private static Optional<EncodedImage> encodeImage(BufferedImage source, int maxDimension, String format,
                 float quality) throws IOException {
             BufferedImage scaled = scaleToFit(source, maxDimension);
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             // JPEG 需要转 RGB 并显式控制质量；其他格式按解码出的真实格式写回（如 png/gif/bmp/tiff）。
             if ("jpeg".equals(format) || "jpg".equals(format)) {
                 writeJpeg(toRgb(scaled), buffer, quality);
-                return new EncodedImage(buffer.toByteArray(), "jpeg");
+                return Optional.of(new EncodedImage(buffer.toByteArray(), "jpeg"));
             }
             if (!ImageIO.write(scaled, format, buffer)) {
-                return null;
+                return Optional.empty();
             }
-            return new EncodedImage(buffer.toByteArray(), format);
+            return Optional.of(new EncodedImage(buffer.toByteArray(), format));
         }
 
         private static BufferedImage scaleToFit(BufferedImage source, int maxDimension) {
@@ -512,14 +575,14 @@ public final class FilesystemTools {
          * {@code mime_type}; ImageIO may report names such as {@code JPEG}.
          *
          * @param formatName format name returned by the decoder, possibly {@code null}
-         * @return the normalized format name, or {@code null} when it is unknown
+         * @return the normalized format name, or an empty optional when it is unknown
          */
-        private static String normalizeFormatName(String formatName) {
-            String normalized = formatName == null ? "" : formatName.toLowerCase(Locale.ROOT);
-            if (normalized.isEmpty()) {
-                return null;
+        private static Optional<String> normalizeFormatName(String formatName) {
+            if (formatName == null || formatName.isBlank()) {
+                return Optional.empty();
             }
-            return "jpg".equals(normalized) ? "jpeg" : normalized;
+            String normalized = formatName.toLowerCase(Locale.ROOT);
+            return Optional.of("jpg".equals(normalized) ? "jpeg" : normalized);
         }
 
         private static String fileExtension(Path path) {
@@ -534,6 +597,9 @@ public final class FilesystemTools {
                 return "";
             }
             return name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        }
+
+        private record DecodedImage(BufferedImage image, String formatName) {
         }
 
         private record EncodedImage(byte[] bytes, String formatName) {
