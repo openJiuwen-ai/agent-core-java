@@ -294,15 +294,12 @@ public final class FilesystemTools {
          *
          * @param path image file path inside the workspace
          * @param extension lower-case file extension used to choose the output format
-         * @return a successful tool output carrying metadata and the multimodal item,
-         *     or a failure output when image reading is disabled
+         * @return a successful tool output carrying metadata and the multimodal item;
+         *     when native image multimodal is disabled the metadata is still returned
+         *     with an empty multimodal list and a hint to use a vision tool
          * @throws IOException when the file cannot be read or re-encoded
          */
         private Object readImage(Path path, String extension) throws IOException {
-            if (!enableImageMultimodal) {
-                return ToolOutput.failure("Image reading is disabled in this deployment; cannot read '"
-                        + path.getFileName() + "'.");
-            }
             byte[] raw = Files.readAllBytes(path);
             BufferedImage source = ImageIO.read(new ByteArrayInputStream(raw));
             if (source == null) {
@@ -324,6 +321,25 @@ public final class FilesystemTools {
                 }
             }
 
+            List<String> parts = new ArrayList<>();
+            parts.add("Image file read: " + path);
+            parts.add("format: " + encoded.formatName());
+            parts.add("size_bytes: " + raw.length);
+            parts.add("transmitted_size_bytes: " + encoded.bytes().length);
+            parts.add("dimensions: " + source.getWidth() + "x" + source.getHeight());
+
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("file_path", path.toString());
+            if (!enableImageMultimodal) {
+                // 对齐 Python：多模态关闭仍返回成功，让模型拿到元数据并被引导改用视觉工具。
+                parts.add("Image bytes are not attached because read_file native image multimodal input is disabled.");
+                parts.add("If a vision tool is configured, call image_ocr or visual_question_answering "
+                        + "with this file path.");
+                data.put("content", String.join("\n", parts));
+                data.put("multimodal", List.of());
+                return ToolOutput.success(data);
+            }
+
             String mimeType = "image/" + encoded.formatName();
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("type", "image");
@@ -332,17 +348,8 @@ public final class FilesystemTools {
             item.put("mime_type", mimeType);
             item.put("data_url", "data:" + mimeType + ";base64,"
                     + Base64.getEncoder().encodeToString(encoded.bytes()));
-
-            String content = String.join("\n",
-                    "Image file read: " + path,
-                    "format: " + encoded.formatName(),
-                    "size_bytes: " + raw.length,
-                    "transmitted_size_bytes: " + encoded.bytes().length,
-                    "dimensions: " + source.getWidth() + "x" + source.getHeight(),
-                    "Image bytes are attached as multimodal input and omitted from this tool result.");
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("file_path", path.toString());
-            data.put("content", content);
+            parts.add("Image bytes are attached as multimodal input and omitted from this tool result.");
+            data.put("content", String.join("\n", parts));
             data.put("multimodal", List.of(item));
             return ToolOutput.success(data);
         }
