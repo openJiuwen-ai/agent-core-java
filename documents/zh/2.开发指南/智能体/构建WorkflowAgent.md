@@ -232,7 +232,7 @@ private static ToolComponent createPluginComponent() {
 ```
 
 > **说明**
-> `inputParams`按 JSON Schema 格式描述接口入参，`location`和`date`与注册组件时的输入映射一一对应。接口返回后，组件输出中的`data`字段为响应内容，结束组件通过`${plugin.data}`引用。框架为 `http://localhost:8000/weather` 内置了模拟实现，该地址不可访问时返回固定的天气数据，本示例不依赖真实的天气服务。
+> `inputParams`按 JSON Schema 格式描述接口入参，`location`和`date`与注册组件时的输入映射一一对应。接口返回后，组件输出中的`data`字段为响应内容，结束组件通过`${plugin.data}`引用。框架为 `http://localhost:8000/weather` 内置了模拟实现：连接被拒或返回 404 时由 `RestfulApi.localWeatherFixtureResponse` 返回固定的天气数据，本示例不依赖真实的天气服务。
 
 ### 模型配置
 
