@@ -47,19 +47,17 @@ public final class Rails {
                              RailedOperation operation) {
         int attempt = 0;
         while (true) {
+            context.consumeRetryRequest();
+            context.setException(null);
+            // 上一轮已触发 AFTER 回调。在 try 外结束，避免 finally 为尚未开始的重试再次触发 AFTER。
             if (attempt > 0 && context.hasForceFinishRequest()) {
-                context.consumeRetryRequest();
-                context.setException(null);
-                ForceFinishRequest request = context.consumeForceFinish();
-                return request == null ? null : request.getResult();
+                return consumeForceFinishResult(context);
             }
             RuntimeException exceptionToRaise = null;
             boolean cancelled = false;
             boolean isFromOperation = false;
             try {
-                context.consumeRetryRequest();
                 context.setRetryAttempt(attempt);
-                context.setException(null);
                 RuntimeException preparationFailure = null;
                 try {
                     operation.beforeAttempt();
@@ -71,8 +69,7 @@ public final class Rails {
                     context.fire(before);
                 }
                 if (context.hasForceFinishRequest()) {
-                    ForceFinishRequest request = context.consumeForceFinish();
-                    return request == null ? null : request.getResult();
+                    return consumeForceFinishResult(context);
                 }
                 isFromOperation = true;
                 if (preparationFailure != null) {
@@ -130,6 +127,11 @@ public final class Rails {
                 }
             }
         }
+    }
+
+    private static Object consumeForceFinishResult(AgentCallbackContext context) {
+        ForceFinishRequest request = context.consumeForceFinish();
+        return request == null ? null : request.getResult();
     }
 
     private static void clearModelRequestHeaders(AgentCallbackContext context, AgentCallbackEvent before) {
