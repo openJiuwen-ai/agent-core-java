@@ -59,6 +59,17 @@ public class AgentCallbackContext {
     private AgentTerminationReason terminationReason;
     private transient ToolBodySequence toolBodySequence;
 
+    public AgentCallbackContext() {
+    }
+
+    public AgentCallbackContext(BaseAgent agent) {
+        this.agent = agent;
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
     private synchronized ToolBodySequence toolBodySequence() {
         if (toolBodySequence == null) {
             toolBodySequence = new ToolBodySequence();
@@ -85,17 +96,6 @@ public class AgentCallbackContext {
         ToolBodySequence sequence = toolBodySequence();
         return new ToolBodyExecutionIdentity(sequence.invocationId, sequence.ordinal.getAndIncrement(),
                 getRetryAttempt(), call.getId(), call.getName());
-    }
-
-    public AgentCallbackContext() {
-    }
-
-    public AgentCallbackContext(BaseAgent agent) {
-        this.agent = agent;
-    }
-
-    public static Builder builder() {
-        return new Builder();
     }
 
     public void fire(AgentCallbackEvent event) {

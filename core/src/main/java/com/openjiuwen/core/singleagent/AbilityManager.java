@@ -933,17 +933,12 @@ public class AbilityManager {
         }
         Optional<Tool> sessionTool = resolveSessionTool(toolCall.getName(), session);
         if (sessionTool.isPresent()) {
-            Object parsedArguments;
-            try {
-                parsedArguments = parseToolArguments(toolCall.getArguments());
-            } catch (IllegalArgumentException exception) {
-                throw AbilityExecutionError.of(toolCall, exception.getMessage(), exception);
-            }
+            Object parsedArguments = parseCallArguments(toolCall);
             Tool tool = sessionTool.get();
             ToolCard card = tool.getCard();
             ToolBodyExecutionIdentity identity = toolContext != null && tool instanceof LocalFunction
                     ? toolContext.reserveToolBodyIdentity(toolCall) : null;
-            return invokeRegisteredTool(tool, card, toolCall, parsedArguments, session, identity);
+            return invokeRegisteredTool(new RegisteredTool(tool, card, identity), toolCall, parsedArguments, session);
         }
         if (resolver != null) {
             Optional<Tool> resolved = resolver.resolve(toolCall);
@@ -963,12 +958,11 @@ public class AbilityManager {
                                 + "' is not allowed for server '" + mcpScope.serverId() + "'");
             }
         }
-        Object parsedArguments;
-        try {
-            parsedArguments = parseToolArguments(toolCall.getArguments());
-        } catch (IllegalArgumentException exception) {
-            throw AbilityExecutionError.of(toolCall, exception.getMessage(), exception);
-        }
+        return executeRegisteredAbility(toolCall, session, tag);
+    }
+
+    private ExecutionResult executeRegisteredAbility(ToolCall toolCall, Object session, Object tag) {
+        Object parsedArguments = parseCallArguments(toolCall);
         String toolName = toolCall.getName();
         if (tools.containsKey(toolName)) {
             ToolCard toolCard = tools.get(toolName);
@@ -993,6 +987,14 @@ public class AbilityManager {
             throw AbilityExecutionError.of(toolCall, "Ability not found in resource_mgr: " + toolName);
         }
         return invokeRegisteredTool(fallback, fallback.getCard(), toolCall, parsedArguments, session);
+    }
+
+    private Object parseCallArguments(ToolCall toolCall) {
+        try {
+            return parseToolArguments(toolCall.getArguments());
+        } catch (IllegalArgumentException exception) {
+            throw AbilityExecutionError.of(toolCall, exception.getMessage(), exception);
+        }
     }
 
     private ExecutionResult executeWorkflow(WorkflowCard workflowCard, ToolCall toolCall, Object toolArgs,
@@ -1113,14 +1115,14 @@ public class AbilityManager {
 
     private ExecutionResult invokeRegisteredTool(Tool tool, ToolCard toolCard, ToolCall toolCall,
                                                  Object parsedArguments, Object session) {
-        return invokeRegisteredTool(tool, toolCard, toolCall, parsedArguments, session, null);
+        return invokeRegisteredTool(new RegisteredTool(tool, toolCard, null), toolCall, parsedArguments, session);
     }
 
-    private ExecutionResult invokeRegisteredTool(Tool tool, ToolCard toolCard, ToolCall toolCall,
-                                                 Object parsedArguments, Object session,
-                 ToolBodyExecutionIdentity identity) {
+    private ExecutionResult invokeRegisteredTool(RegisteredTool registered, ToolCall toolCall,
+                                                 Object parsedArguments, Object session) {
+        Tool tool = registered.tool();
         Map<String, Object> inputs = parsedArguments instanceof Map<?, ?> map ? stringObjectMap(map) : Map.of();
-        Double callTimeout = resolveCallTimeout(toolCard);
+        Double callTimeout = resolveCallTimeout(registered.card());
         if (callTimeout == null) {
             callTimeout = MAX_TOOL_CALL_TIMEOUT_HARD_LIMIT;
         }
@@ -1131,7 +1133,7 @@ public class AbilityManager {
             callTimeout = remainingBudget.getAsDouble();
         }
         try {
-            Object result = invokeWithTimeout(tool, inputs, session, callTimeout, identity);
+            Object result = invokeWithTimeout(tool, inputs, session, callTimeout, registered.identity());
             logSuccessfulToolResult(toolCall.getName(), result);
             return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
                     toolCall.getId(), toolCall.getName()));
@@ -2126,6 +2128,9 @@ public class AbilityManager {
         } catch (NumberFormatException ignored) {
             return fallback;
         }
+    }
+
+    private record RegisteredTool(Tool tool, ToolCard card, ToolBodyExecutionIdentity identity) {
     }
 
     private record McpToolScope(String serverId, String underlyingName) {

@@ -16,5 +16,8 @@ package com.openjiuwen.core.singleagent.rail;
  */
 public record ToolBodyExecutionIdentity(String invocationId, int executionOrdinal, int retryIndex,
                                         String toolCallId, String toolName) {
+    /**
+     * Key for the execution identity in a context-aware local tool's invocation arguments.
+     */
     public static final String KWARG = "openjiuwen.tool.body.execution";
 }
