@@ -107,6 +107,41 @@ class MessageQueuePulsarCompatibilityTest {
         mq.stop();
     }
 
+    @Test
+    void pulsarSubscriptionPauseStopsFetchingUntilResume() throws Exception {
+        FakePulsarClientFactory factory = new FakePulsarClientFactory();
+        MessageQueuePulsar mq = new MessageQueuePulsar(PulsarConfig.builder().url("pulsar://fake").build(), factory, 10);
+        mq.start();
+
+        SubscriptionBase subscription = mq.subscribe("agent-topic");
+        BlockingQueue<DmqRequestMessage> received = new LinkedBlockingQueue<>();
+        subscription.setMessageHandler(message -> {
+            if (message instanceof DmqRequestMessage request) {
+                received.add(request);
+            }
+            return CompletableFuture.completedFuture(null);
+        });
+        subscription.activate();
+        subscription.pause();
+
+        DmqRequestMessage request = new DmqRequestMessage();
+        request.setMessageId("paused-1");
+        request.setSenderId("sender-2");
+        request.setReplyTopic("reply-topic");
+        request.setType(DMessageType.INPUT);
+        request.setBody(Map.of("query", "hello"));
+        mq.produceMessage("agent-topic", request);
+
+        assertThat(received.poll(400, TimeUnit.MILLISECONDS)).isNull();
+        assertThat(subscription.isPaused()).isTrue();
+
+        subscription.resume();
+        DmqRequestMessage actual = received.poll(3, TimeUnit.SECONDS);
+        assertThat(actual).isNotNull();
+        assertThat(actual.getMessageId()).isEqualTo("paused-1");
+        mq.stop();
+    }
+
     static final class FakePulsarClientFactory implements PulsarClientFactory {
         private final Map<String, BlockingQueue<byte[]>> topics = new ConcurrentHashMap<>();
 
@@ -117,17 +152,41 @@ class MessageQueuePulsarCompatibilityTest {
                 public PulsarConsumer subscribe(String topic, String subscriptionName, PulsarConsumerType consumerType) {
                     BlockingQueue<byte[]> queue = topics.computeIfAbsent(topic, ignored -> new LinkedBlockingQueue<>());
                     return new PulsarConsumer() {
+                        private volatile boolean paused;
+
                         @Override
                         public PulsarMessage receive(long timeoutMillis) throws Exception {
-                            byte[] data = queue.poll(timeoutMillis, TimeUnit.MILLISECONDS);
-                            if (data == null) {
-                                throw new java.util.concurrent.TimeoutException("no message");
+                            long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMillis);
+                            while (System.currentTimeMillis() < deadline) {
+                                if (paused) {
+                                    TimeUnit.MILLISECONDS.sleep(20L);
+                                    continue;
+                                }
+                                byte[] data = queue.poll(20L, TimeUnit.MILLISECONDS);
+                                if (data == null) {
+                                    continue;
+                                }
+                                if (paused) {
+                                    queue.offer(data);
+                                    continue;
+                                }
+                                return () -> data;
                             }
-                            return () -> data;
+                            throw new java.util.concurrent.TimeoutException("no message");
                         }
 
                         @Override
                         public void acknowledge(PulsarMessage message) {
+                        }
+
+                        @Override
+                        public void pause() {
+                            paused = true;
+                        }
+
+                        @Override
+                        public void resume() {
+                            paused = false;
                         }
 
                         @Override

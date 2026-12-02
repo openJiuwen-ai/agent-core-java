@@ -251,6 +251,12 @@ public class MessageQueuePulsar extends MessageQueueBase {
         PulsarMessage receive(long timeoutMillis) throws Exception;
 
         void acknowledge(PulsarMessage message) throws Exception;
+
+        default void pause() {
+        }
+
+        default void resume() {
+        }
     }
 
     /**
@@ -373,6 +379,24 @@ public class MessageQueuePulsar extends MessageQueueBase {
         @Override
         public void close() throws Exception {
             delegate.getClass().getMethod("close").invoke(delegate);
+        }
+
+        @Override
+        public void pause() {
+            invokeOptional("pause");
+        }
+
+        @Override
+        public void resume() {
+            invokeOptional("resume");
+        }
+
+        private void invokeOptional(String methodName) {
+            try {
+                delegate.getClass().getMethod(methodName).invoke(delegate);
+            } catch (ReflectiveOperationException ignored) {
+                // Native pause/resume is optional; PulsarSubscription also skips receive().
+            }
         }
     }
 

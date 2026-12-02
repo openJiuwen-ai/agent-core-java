@@ -44,4 +44,30 @@ class DistributedRunnerCompatibilityTest {
 
         assertThat(DistributedRunner.replyTopic()).isNotBlank();
     }
+
+    @Test
+    void distributedRunnerShouldExposeBackpressureStatus() {
+        RunnerConfig.setRunnerConfig(RunnerConfig.builder().distributedMode(true).envPrefix("dev")
+                .instanceId("instance-bp")
+                .distributedConfig(DistributedConfig.builder()
+                        .messageQueueConfig(MessageQueueConfig.builder().type(MessageQueueType.FAKE.getValue()).build())
+                        .requestTimeout(10.0).build())
+                .build());
+
+        DistributedRunner.ensureStarted();
+
+        assertThat(DistributedRunner.backpressureController()).isNotNull();
+        java.util.Map<String, Object> status = DistributedRunner.status(0, 0);
+        assertThat(status.get("started")).isEqualTo(true);
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> backpressure = (java.util.Map<String, Object>) status.get("backpressure");
+        assertThat(backpressure.get("state")).isIn("NORMAL", "THROTTLED", "PAUSED", "REJECTING");
+        assertThat(backpressure).containsKeys("running_agents", "queue_depth", "memory_usage", "prefetch", "paused");
+
+        DistributedRunner.ensureStarted();
+        assertThat(DistributedRunner.backpressureController()).isNotNull();
+
+        DistributedRunner.shutdown();
+        assertThat(DistributedRunner.backpressureController()).isNull();
+    }
 }

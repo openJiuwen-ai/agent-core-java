@@ -94,6 +94,14 @@ public class FakeMessageQueue extends MessageQueueBase {
         return topics.getOrDefault(topic, List.of()).size();
     }
 
+    public int queuedDepth(String topic) {
+        int depth = 0;
+        for (FakeSubscription subscription : topics.getOrDefault(topic, List.of())) {
+            depth += subscription.queuedDepth();
+        }
+        return depth;
+    }
+
     private static RuntimeException buildMqError(StatusCode status, String reason) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("reason", reason);

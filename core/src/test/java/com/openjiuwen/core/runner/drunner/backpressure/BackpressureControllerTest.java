@@ -1,0 +1,203 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
+package com.openjiuwen.core.runner.drunner.backpressure;
+
+import com.openjiuwen.core.common.exception.BaseError;
+import com.openjiuwen.core.common.exception.StatusCode;
+import com.openjiuwen.core.runner.BackpressureConfig;
+import com.openjiuwen.core.runner.mq.SubscriptionBase;
+import org.junit.jupiter.api.Test;
+
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class BackpressureControllerTest {
+
+    @Test
+    void belowThresholdsStayNormal() {
+        BackpressureController controller = controller(sampler(0.2d, 0.1d), 0L);
+
+        BackpressureStatus status = controller.evaluate(2, 4);
+
+        assertThat(status.state()).isEqualTo(BackpressureState.NORMAL);
+        assertThat(status.paused()).isFalse();
+        assertThat(status.prefetch()).isEqualTo(16);
+        assertThat(controller.tryAdmit(2, 4)).isEmpty();
+    }
+
+    @Test
+    void approachingAgentCapThrottlesPrefetch() {
+        BackpressureController controller = controller(sampler(0.2d, 0.1d), 0L);
+
+        BackpressureStatus status = controller.evaluate(8, 0);
+
+        assertThat(status.state()).isEqualTo(BackpressureState.THROTTLED);
+        assertThat(status.prefetch()).isEqualTo(1);
+        assertThat(status.paused()).isTrue();
+        assertThat(controller.tryAdmit(8, 0)).isEmpty();
+    }
+
+    @Test
+    void maxParallelAgentsRejectsImmediately() {
+        BackpressureController controller = controller(sampler(0.2d, 0.1d), 0L);
+
+        Optional<BaseError> rejected = controller.tryAdmit(10, 0);
+
+        assertThat(rejected).isPresent();
+        assertThat(rejected.get().getStatus()).isEqualTo(StatusCode.DIST_MESSAGE_QUEUE_BACKPRESSURE_REJECTED);
+        assertThat(rejected.get().getMessage()).contains("max_parallel_agents");
+        assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.REJECTING);
+        assertThat(controller.lastStatus().paused()).isTrue();
+    }
+
+    @Test
+    void queueDepthCapRejectsWithExplicitReason() {
+        BackpressureController controller = controller(sampler(0.2d, 0.1d), 0L);
+
+        Optional<BaseError> rejected = controller.tryAdmit(0, 50);
+
+        assertThat(rejected).isPresent();
+        assertThat(rejected.get().getMessage()).contains("queue_depth");
+    }
+
+    @Test
+    void memoryOverloadPausesThenRejectsAfterSustainedWindow() {
+        AtomicLong clock = new AtomicLong(1_000L);
+        FixedLoadSampler sampler = sampler(0.95d, 0.1d);
+        BackpressureController controller = controller(sampler, clock);
+
+        BackpressureStatus paused = controller.evaluate(1, 0);
+        assertThat(paused.state()).isEqualTo(BackpressureState.PAUSED);
+        assertThat(paused.reason()).isEqualTo("memory");
+        assertThat(controller.tryAdmit(1, 0)).isEmpty();
+
+        clock.set(1_000L + 3_000L);
+        Optional<BaseError> rejected = controller.tryAdmit(1, 0);
+        assertThat(rejected).isPresent();
+        assertThat(rejected.get().getMessage()).contains("memory");
+        assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.REJECTING);
+    }
+
+    @Test
+    void recoveringLoadClearsSustainedWindow() {
+        AtomicLong clock = new AtomicLong(1_000L);
+        FixedLoadSampler sampler = sampler(0.95d, 0.1d);
+        BackpressureController controller = controller(sampler, clock);
+
+        controller.evaluate(1, 0);
+        sampler.memory = 0.2d;
+        clock.set(5_000L);
+
+        BackpressureStatus status = controller.evaluate(1, 0);
+        assertThat(status.state()).isEqualTo(BackpressureState.NORMAL);
+        assertThat(controller.tryAdmit(1, 0)).isEmpty();
+    }
+
+    @Test
+    void applyToPausesAndResumesSubscription() {
+        BackpressureController controller = controller(sampler(0.95d, 0.1d), 0L);
+        RecordingSubscription subscription = new RecordingSubscription();
+
+        controller.evaluate(1, 0);
+        controller.applyTo(subscription);
+        assertThat(subscription.paused).isTrue();
+        assertThat(subscription.prefetch).isZero();
+
+        BackpressureController healthy = controller(sampler(0.1d, 0.1d), 0L);
+        healthy.evaluate(1, 0);
+        healthy.applyTo(subscription);
+        assertThat(subscription.paused).isFalse();
+        assertThat(subscription.prefetch).isEqualTo(16);
+    }
+
+    @Test
+    void disabledConfigNeverRejectsOrPauses() {
+        BackpressureConfig config = BackpressureConfig.builder()
+                .enabled(false)
+                .maxParallelAgents(1)
+                .build();
+        BackpressureController controller = new BackpressureController(
+                config, sampler(0.99d, 0.99d), () -> 10_000L);
+
+        BackpressureStatus status = controller.evaluate(100, 10_000);
+        assertThat(status.state()).isEqualTo(BackpressureState.NORMAL);
+        assertThat(status.paused()).isFalse();
+        assertThat(controller.tryAdmit(100, 10_000)).isEmpty();
+    }
+
+    private static BackpressureController controller(FixedLoadSampler sampler, long clock) {
+        return controller(sampler, new AtomicLong(clock));
+    }
+
+    private static BackpressureController controller(FixedLoadSampler sampler, AtomicLong clock) {
+        BackpressureConfig config = BackpressureConfig.builder()
+                .enabled(true)
+                .maxParallelAgents(10)
+                .memoryUsageThreshold(0.85d)
+                .cpuLoadThreshold(0.90d)
+                .maxQueueDepth(50)
+                .normalPrefetch(16)
+                .throttledPrefetch(1)
+                .sustainedOverloadMillis(3_000L)
+                .build();
+        return new BackpressureController(config, sampler, clock::get);
+    }
+
+    private static FixedLoadSampler sampler(double memory, double cpu) {
+        return new FixedLoadSampler(memory, cpu);
+    }
+
+    private static final class FixedLoadSampler implements LoadSampler {
+        private double memory;
+        private double cpu;
+
+        private FixedLoadSampler(double memory, double cpu) {
+            this.memory = memory;
+            this.cpu = cpu;
+        }
+
+        @Override
+        public double memoryUsageRatio() {
+            return memory;
+        }
+
+        @Override
+        public double cpuLoadRatio() {
+            return cpu;
+        }
+    }
+
+    private static final class RecordingSubscription extends SubscriptionBase {
+        private boolean paused;
+        private int prefetch;
+
+        @Override
+        public void pause() {
+            paused = true;
+        }
+
+        @Override
+        public void resume() {
+            paused = false;
+        }
+
+        @Override
+        public boolean isPaused() {
+            return paused;
+        }
+
+        @Override
+        public void setPrefetch(int prefetch) {
+            this.prefetch = prefetch;
+        }
+
+        @Override
+        public int getPrefetch() {
+            return prefetch;
+        }
+    }
+}

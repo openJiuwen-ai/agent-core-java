@@ -12,6 +12,8 @@ import com.openjiuwen.core.common.exception.RunnerTermination;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.runner.drunner.DistributedRunner;
+import com.openjiuwen.core.runner.drunner.backpressure.BackpressureController;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DMessageType;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DmqRequestMessage;
 import com.openjiuwen.core.runner.mq.MessageQueueBase;
@@ -58,6 +60,7 @@ public class MqServerAdapter {
     private MessageQueueBase mq;
     private SubscriptionBase subscription;
     private volatile boolean active;
+    private volatile BackpressureController backpressureController;
 
     public MqServerAdapter(String adapterId,
                            String topic,
@@ -82,6 +85,9 @@ public class MqServerAdapter {
                     "reason", "message queue not initialized");
         }
         subscription = mq.subscribe(topic);
+        if (backpressureController == null) {
+            backpressureController = DistributedRunner.backpressureController();
+        }
         subscription.setMessageHandler(message -> {
             if (message instanceof DmqRequestMessage request) {
                 handleMessage(request);
@@ -89,6 +95,7 @@ public class MqServerAdapter {
             return CompletableFuture.completedFuture(null);
         });
         subscription.activate();
+        applyBackpressure();
         active = true;
         LOGGER.info("[{}] Adapter started on {}", adapterId, topic);
     }
@@ -128,6 +135,25 @@ public class MqServerAdapter {
         return runningTasks.size();
     }
 
+    public Map<String, Object> status() {
+        int depth = subscription == null ? 0 : subscription.queuedDepth();
+        BackpressureController controller = backpressureController;
+        if (controller == null) {
+            return DistributedRunner.status(runningTasks.size(), depth);
+        }
+        Map<String, Object> status = new LinkedHashMap<>();
+        status.put("started", active);
+        status.put("adapter_id", adapterId);
+        status.put("running_agents", runningTasks.size());
+        status.put("queue_depth", depth);
+        status.put("backpressure", controller.evaluate(runningTasks.size(), depth).toMap());
+        return status;
+    }
+
+    void setBackpressureController(BackpressureController controller) {
+        this.backpressureController = controller;
+    }
+
     private void handleMessage(DmqRequestMessage message) {
         String msgId = message.getMessageId();
         LOGGER.info("[{}] Received message {}, message_type={}", adapterId, msgId, message.getType());
@@ -143,6 +169,10 @@ public class MqServerAdapter {
             return;
         }
 
+        if (rejectIfBackpressured(message)) {
+            return;
+        }
+
         if (runningTasks.containsKey(msgId)) {
             LOGGER.warning("[{}] Duplicate msg_id {}, replacing old task", adapterId, msgId);
             cancelTask(msgId, true).join();
@@ -150,6 +180,7 @@ public class MqServerAdapter {
 
         Future<?> future = executor.submit(() -> processMessage(message));
         runningTasks.put(msgId, new MessageTask(message, future));
+        applyBackpressure();
         if (message.getExpireAt() != null) {
             double delay = message.getExpireAt() - nowSeconds();
             if (delay > 0) {
@@ -195,7 +226,39 @@ public class MqServerAdapter {
                     MqMessageUtils.buildErrorResponse(message, adapterId, remoteError));
         } finally {
             runningTasks.remove(message.getMessageId());
+            applyBackpressure();
         }
+    }
+
+    private boolean rejectIfBackpressured(DmqRequestMessage message) {
+        BackpressureController controller = backpressureController;
+        if (controller == null) {
+            return false;
+        }
+        int depth = subscription == null ? 0 : subscription.queuedDepth();
+        return controller.tryAdmit(runningTasks.size(), depth).map(error -> {
+            LOGGER.warning("[{}] Rejecting message {} due to backpressure: {}",
+                    adapterId, message.getMessageId(), error.getMessage());
+            if (mq != null && message.getReplyTopic() != null && !message.getReplyTopic().isEmpty()) {
+                mq.produceMessage(message.getReplyTopic(),
+                        MqMessageUtils.buildErrorResponse(message, adapterId, error));
+            }
+            applyBackpressure();
+            return true;
+        }).orElseGet(() -> {
+            applyBackpressure();
+            return false;
+        });
+    }
+
+    private void applyBackpressure() {
+        BackpressureController controller = backpressureController;
+        if (controller == null) {
+            return;
+        }
+        int depth = subscription == null ? 0 : subscription.queuedDepth();
+        controller.evaluate(runningTasks.size(), depth);
+        controller.applyTo(subscription);
     }
 
     private void timeoutCancel(String msgId) {

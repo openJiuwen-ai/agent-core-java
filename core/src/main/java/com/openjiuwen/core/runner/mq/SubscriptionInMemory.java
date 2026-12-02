@@ -41,6 +41,8 @@ public class SubscriptionInMemory extends SubscriptionBase {
 
     private BlockingQueue<QueueMessage> queue;
     private volatile boolean active;
+    private volatile boolean paused;
+    private volatile int prefetch = 32;
     private AsyncMessageHandler<Object, Object> handler;
     private ExecutorService consumerExecutor;
 
@@ -67,6 +69,7 @@ public class SubscriptionInMemory extends SubscriptionBase {
     public void activate() {
         if (!active) {
             active = true;
+            paused = false;
             consumerExecutor = OpenJiuwenExecutors.newSingleThreadExecutor("sub-inmemory", true);
             consumerExecutor.submit(this::consumeMessages);
         }
@@ -89,6 +92,39 @@ public class SubscriptionInMemory extends SubscriptionBase {
         return active;
     }
 
+    @Override
+    public void pause() {
+        paused = true;
+    }
+
+    @Override
+    public void resume() {
+        paused = false;
+    }
+
+    @Override
+    public boolean isPaused() {
+        return paused;
+    }
+
+    @Override
+    public void setPrefetch(int prefetch) {
+        this.prefetch = Math.max(0, prefetch);
+        if (this.prefetch == 0) {
+            paused = true;
+        }
+    }
+
+    @Override
+    public int getPrefetch() {
+        return prefetch;
+    }
+
+    @Override
+    public int queuedDepth() {
+        return queue == null ? 0 : queue.size();
+    }
+
     public void pushMessage(QueueMessage message) {
         if (message.getMessageId() == null || message.getMessageId().isEmpty()) {
             message.setMessageId(UUID.randomUUID().toString());
@@ -103,7 +139,14 @@ public class SubscriptionInMemory extends SubscriptionBase {
     private void consumeMessages() {
         while (active && handler != null) {
             try {
-                QueueMessage message = queue.take();
+                if (paused) {
+                    TimeUnit.MILLISECONDS.sleep(50L);
+                    continue;
+                }
+                QueueMessage message = queue.poll(200L, TimeUnit.MILLISECONDS);
+                if (message == null) {
+                    continue;
+                }
                 dispatchMessage(message);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

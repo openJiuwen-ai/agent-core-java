@@ -36,6 +36,8 @@ public class PulsarSubscription extends SubscriptionBase {
     private AsyncMessageHandler<Object, Object> handler;
     private Future<?> task;
     private volatile boolean active;
+    private volatile boolean paused;
+    private volatile int prefetch = 32;
 
     public PulsarSubscription(String topic, MessageQueuePulsar.PulsarConsumer consumer, ExecutorService executor) {
         this.topic = topic;
@@ -84,10 +86,47 @@ public class PulsarSubscription extends SubscriptionBase {
         return active;
     }
 
+    @Override
+    public void pause() {
+        paused = true;
+        consumer.pause();
+    }
+
+    @Override
+    public void resume() {
+        paused = false;
+        consumer.resume();
+    }
+
+    @Override
+    public boolean isPaused() {
+        return paused;
+    }
+
+    @Override
+    public void setPrefetch(int prefetch) {
+        this.prefetch = Math.max(0, prefetch);
+        if (this.prefetch == 0) {
+            pause();
+        }
+    }
+
+    @Override
+    public int getPrefetch() {
+        return prefetch;
+    }
+
     private void consumeLoop() {
         while (active) {
             try {
+                if (paused) {
+                    TimeUnit.MILLISECONDS.sleep(50L);
+                    continue;
+                }
                 MessageQueuePulsar.PulsarMessage message = consumer.receive(RECEIVE_TIMEOUT.toMillis());
+                if (paused) {
+                    continue;
+                }
                 DmqMessage payload = MessageSerializer.deserializeMessage(message.data());
                 LOGGER.info("[PulsarSubscription] Received message, topic={}, message_id={}, type:{}",
                         topic, payload.getMessageId(), payload.getClass().getSimpleName());
