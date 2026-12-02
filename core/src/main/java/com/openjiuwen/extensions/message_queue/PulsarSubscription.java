@@ -38,7 +38,7 @@ public class PulsarSubscription extends SubscriptionBase {
     private AsyncMessageHandler<Object, Object> handler;
     private Future<?> task;
     private volatile boolean active;
-    private volatile boolean paused;
+    private volatile boolean isPaused;
     private volatile int prefetch = DEFAULT_PREFETCH;
 
     public PulsarSubscription(String topic, MessageQueuePulsar.PulsarConsumer consumer, ExecutorService executor) {
@@ -90,19 +90,19 @@ public class PulsarSubscription extends SubscriptionBase {
 
     @Override
     public void pause() {
-        paused = true;
+        isPaused = true;
         consumer.pause();
     }
 
     @Override
     public void resume() {
-        paused = false;
+        isPaused = false;
         consumer.resume();
     }
 
     @Override
     public boolean isPaused() {
-        return paused;
+        return isPaused;
     }
 
     @Override
@@ -121,7 +121,7 @@ public class PulsarSubscription extends SubscriptionBase {
     private void consumeLoop() {
         while (active) {
             try {
-                if (paused) {
+                if (isPaused) {
                     TimeUnit.MILLISECONDS.sleep(PAUSED_POLL_INTERVAL_MILLIS);
                     continue;
                 }

@@ -114,7 +114,7 @@ class MqServerAdapterBackpressureTest {
 
         // status() on another adapter evaluates on the shared controller and leaves a paused snapshot.
         probe.status();
-        assertThat(shared.lastStatus().paused()).isTrue();
+        assertThat(shared.lastStatus().isPaused()).isTrue();
 
         MqServerAdapter adapter = newAdapter();
         RecordingQueue mq = new RecordingQueue();
@@ -138,7 +138,7 @@ class MqServerAdapterBackpressureTest {
         probe.setBackpressureController(shared);
 
         probe.status();
-        assertThat(shared.lastStatus().paused()).isFalse();
+        assertThat(shared.lastStatus().isPaused()).isFalse();
 
         MqServerAdapter adapter = newAdapter();
         RecordingQueue mq = new RecordingQueue();
@@ -177,7 +177,7 @@ class MqServerAdapterBackpressureTest {
     private static BackpressureController rejectingController() {
         return new BackpressureController(
                 BackpressureConfig.builder()
-                        .enabled(true)
+                        .isEnabled(true)
                         .maxParallelAgents(32)
                         .maxQueueDepth(1)
                         .build(),
@@ -186,7 +186,7 @@ class MqServerAdapterBackpressureTest {
 
     private static BackpressureController healthyController() {
         return new BackpressureController(
-                BackpressureConfig.builder().enabled(true).maxParallelAgents(32).build(),
+                BackpressureConfig.builder().isEnabled(true).maxParallelAgents(32).build(),
                 new FixedLoadSampler(0.1d, 0.1d));
     }
 

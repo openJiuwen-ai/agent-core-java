@@ -44,7 +44,7 @@ public class SubscriptionInMemory extends SubscriptionBase {
 
     private BlockingQueue<QueueMessage> queue;
     private volatile boolean active;
-    private volatile boolean paused;
+    private volatile boolean isPaused;
     private volatile int prefetch = DEFAULT_PREFETCH;
     private AsyncMessageHandler<Object, Object> handler;
     private ExecutorService consumerExecutor;
@@ -72,7 +72,7 @@ public class SubscriptionInMemory extends SubscriptionBase {
     public void activate() {
         if (!active) {
             active = true;
-            paused = false;
+            isPaused = false;
             consumerExecutor = OpenJiuwenExecutors.newSingleThreadExecutor("sub-inmemory", true);
             consumerExecutor.submit(this::consumeMessages);
         }
@@ -97,24 +97,24 @@ public class SubscriptionInMemory extends SubscriptionBase {
 
     @Override
     public void pause() {
-        paused = true;
+        isPaused = true;
     }
 
     @Override
     public void resume() {
-        paused = false;
+        isPaused = false;
     }
 
     @Override
     public boolean isPaused() {
-        return paused;
+        return isPaused;
     }
 
     @Override
     public void setPrefetch(int prefetch) {
         this.prefetch = Math.max(0, prefetch);
         if (this.prefetch == 0) {
-            paused = true;
+            isPaused = true;
         }
     }
 
@@ -142,7 +142,7 @@ public class SubscriptionInMemory extends SubscriptionBase {
     private void consumeMessages() {
         while (active && handler != null) {
             try {
-                if (paused) {
+                if (isPaused) {
                     TimeUnit.MILLISECONDS.sleep(PAUSED_POLL_INTERVAL_MILLIS);
                     continue;
                 }

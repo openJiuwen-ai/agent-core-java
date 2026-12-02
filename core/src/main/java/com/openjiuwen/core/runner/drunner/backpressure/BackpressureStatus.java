@@ -16,7 +16,7 @@ import java.util.Map;
  * @param memoryUsage heap used / max, in {@code [0, 1]}
  * @param cpuLoad process or system CPU ratio; {@code NaN} when unavailable
  * @param prefetch target prefetch applied to the subscription
- * @param paused whether consumption is paused
+ * @param isPaused whether consumption is paused
  * @param reason machine-readable cause, empty when healthy
  * @param sampledAtMillis epoch millis of this sample
  * @since 0.1.18
@@ -28,7 +28,7 @@ public record BackpressureStatus(
         double memoryUsage,
         double cpuLoad,
         int prefetch,
-        boolean paused,
+        boolean isPaused,
         String reason,
         long sampledAtMillis
 ) {
@@ -63,7 +63,7 @@ public record BackpressureStatus(
         map.put("memory_usage", memoryUsage);
         map.put("cpu_load", cpuLoad);
         map.put("prefetch", prefetch);
-        map.put("paused", paused);
+        map.put("paused", isPaused);
         map.put("reason", reason == null ? "" : reason);
         map.put("sampled_at_millis", sampledAtMillis);
         return map;

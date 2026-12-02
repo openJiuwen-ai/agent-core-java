@@ -25,7 +25,7 @@ class BackpressureControllerTest {
         BackpressureStatus status = controller.evaluate(2, 4);
 
         assertThat(status.state()).isEqualTo(BackpressureState.NORMAL);
-        assertThat(status.paused()).isFalse();
+        assertThat(status.isPaused()).isFalse();
         assertThat(status.prefetch()).isEqualTo(16);
         assertThat(controller.tryAdmit(2, 4)).isEmpty();
     }
@@ -38,7 +38,7 @@ class BackpressureControllerTest {
 
         assertThat(status.state()).isEqualTo(BackpressureState.THROTTLED);
         assertThat(status.prefetch()).isEqualTo(1);
-        assertThat(status.paused()).isTrue();
+        assertThat(status.isPaused()).isTrue();
         assertThat(controller.tryAdmit(8, 0)).isEmpty();
     }
 
@@ -52,7 +52,7 @@ class BackpressureControllerTest {
         assertThat(rejected.get().getStatus()).isEqualTo(StatusCode.DIST_MESSAGE_QUEUE_BACKPRESSURE_REJECTED);
         assertThat(rejected.get().getMessage()).contains("max_parallel_agents");
         assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.REJECTING);
-        assertThat(controller.lastStatus().paused()).isTrue();
+        assertThat(controller.lastStatus().isPaused()).isTrue();
     }
 
     @Test
@@ -122,12 +122,12 @@ class BackpressureControllerTest {
         RecordingSubscription subscription = new RecordingSubscription();
 
         BackpressureStatus paused = controller.evaluate(1, 0);
-        assertThat(paused.paused()).isTrue();
+        assertThat(paused.isPaused()).isTrue();
 
         // Another adapter or a status() probe samples a healthy load on the shared controller.
         sampler.memory = 0.2d;
         controller.evaluate(1, 0);
-        assertThat(controller.lastStatus().paused()).isFalse();
+        assertThat(controller.lastStatus().isPaused()).isFalse();
 
         controller.applyTo(subscription, paused);
         assertThat(subscription.paused).isTrue();
@@ -170,7 +170,7 @@ class BackpressureControllerTest {
     @Test
     void disabledConfigNeverRejectsOrPauses() {
         BackpressureConfig config = BackpressureConfig.builder()
-                .enabled(false)
+                .isEnabled(false)
                 .maxParallelAgents(1)
                 .build();
         BackpressureController controller = new BackpressureController(
@@ -178,7 +178,7 @@ class BackpressureControllerTest {
 
         BackpressureStatus status = controller.evaluate(100, 10_000);
         assertThat(status.state()).isEqualTo(BackpressureState.NORMAL);
-        assertThat(status.paused()).isFalse();
+        assertThat(status.isPaused()).isFalse();
         assertThat(controller.tryAdmit(100, 10_000)).isEmpty();
     }
 
@@ -188,7 +188,7 @@ class BackpressureControllerTest {
 
     private static BackpressureController controller(FixedLoadSampler sampler, AtomicLong clock) {
         BackpressureConfig config = BackpressureConfig.builder()
-                .enabled(true)
+                .isEnabled(true)
                 .maxParallelAgents(10)
                 .memoryUsageThreshold(0.85d)
                 .cpuLoadThreshold(0.90d)

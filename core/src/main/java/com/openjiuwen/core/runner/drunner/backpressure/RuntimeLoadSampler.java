@@ -15,7 +15,6 @@ import java.lang.management.OperatingSystemMXBean;
  * @since 0.1.18
  */
 public final class RuntimeLoadSampler implements LoadSampler {
-
     private final MemoryMXBean memoryMxBean;
     private final OperatingSystemMXBean operatingSystemMxBean;
 

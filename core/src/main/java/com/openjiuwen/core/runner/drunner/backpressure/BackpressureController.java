@@ -25,7 +25,6 @@ import java.util.function.LongSupplier;
  * @since 0.1.18
  */
 public final class BackpressureController {
-
     private static final String REASON_MAX_PARALLEL_AGENTS = "max_parallel_agents";
     private static final String REASON_QUEUE_DEPTH = "queue_depth";
     private static final String REASON_MEMORY = "memory";
@@ -33,7 +32,6 @@ public final class BackpressureController {
     private static final String REASON_APPROACHING_LIMIT = "approaching_limit";
     private static final String REASON_UNSPECIFIED = "backpressure";
 
-    private static final double NEAR_CAPACITY_RATIO = 0.7d;
     private static final double NEAR_RESOURCE_RATIO = 0.8d;
     private static final int DEFAULT_NORMAL_PREFETCH = 32;
     private static final int DEFAULT_THROTTLED_PREFETCH = 1;
@@ -146,7 +144,7 @@ public final class BackpressureController {
             return;
         }
         subscription.setPrefetch(status.prefetch());
-        if (status.paused()) {
+        if (status.isPaused()) {
             subscription.pause();
         } else {
             subscription.resume();
@@ -204,13 +202,13 @@ public final class BackpressureController {
     }
 
     private Decision decide(Sample sample) {
-        String hardReason = hardRejectReason(sample.runningAgents(), sample.queueDepth());
+        Optional<String> hardReason = hardRejectReason(sample.runningAgents(), sample.queueDepth());
         boolean isMemoryOver = exceeded(sample.memory(), config.getMemoryUsageThreshold());
         boolean isCpuOver = exceeded(sample.cpu(), config.getCpuLoadThreshold());
         boolean isResourceOver = isMemoryOver || isCpuOver;
         updateOverloadWindow(isResourceOver, sample.now());
-        if (hardReason != null) {
-            return new Decision(BackpressureState.REJECTING, hardReason);
+        if (hardReason.isPresent()) {
+            return new Decision(BackpressureState.REJECTING, hardReason.get());
         }
         if (isSustainedOverload(isResourceOver, sample.now())) {
             return new Decision(BackpressureState.REJECTING, resourceReason(isMemoryOver));
@@ -224,16 +222,16 @@ public final class BackpressureController {
         return new Decision(BackpressureState.NORMAL, "");
     }
 
-    private String hardRejectReason(int runningAgents, int queueDepth) {
+    private Optional<String> hardRejectReason(int runningAgents, int queueDepth) {
         int maxAgents = config.getMaxParallelAgents();
         if (maxAgents > 0 && runningAgents >= maxAgents) {
-            return REASON_MAX_PARALLEL_AGENTS;
+            return Optional.of(REASON_MAX_PARALLEL_AGENTS);
         }
         int maxDepth = config.getMaxQueueDepth();
         if (maxDepth > 0 && queueDepth >= maxDepth) {
-            return REASON_QUEUE_DEPTH;
+            return Optional.of(REASON_QUEUE_DEPTH);
         }
-        return null;
+        return Optional.empty();
     }
 
     private boolean isSustainedOverload(boolean isResourceOver, long now) {
@@ -262,7 +260,7 @@ public final class BackpressureController {
         if (limit <= 0) {
             return false;
         }
-        int trigger = (int) Math.ceil(limit * NEAR_CAPACITY_RATIO);
+        int trigger = (int) ((limit * 7L + 9L) / 10L);
         return current >= Math.max(1, trigger);
     }
 

@@ -10,7 +10,6 @@ package com.openjiuwen.core.runner.drunner.backpressure;
  * @since 0.1.18
  */
 public interface LoadSampler {
-
     /**
      * Heap usage as used / max.
      *

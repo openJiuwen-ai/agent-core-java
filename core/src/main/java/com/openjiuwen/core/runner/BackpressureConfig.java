@@ -6,6 +6,7 @@ package com.openjiuwen.core.runner;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -25,10 +26,9 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class BackpressureConfig {
-
     @Builder.Default
     @JsonProperty("enabled")
-    private boolean enabled = true;
+    private boolean isEnabled = true;
 
     @Builder.Default
     @JsonProperty("max_parallel_agents")
@@ -65,7 +65,7 @@ public class BackpressureConfig {
      */
     public BackpressureConfig copy() {
         return BackpressureConfig.builder()
-                .enabled(enabled)
+                .isEnabled(isEnabled)
                 .maxParallelAgents(maxParallelAgents)
                 .memoryUsageThreshold(memoryUsageThreshold)
                 .cpuLoadThreshold(cpuLoadThreshold)
