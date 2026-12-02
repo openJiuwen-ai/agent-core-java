@@ -14,5 +14,5 @@
 ## 说明
 
 - `Constant` 不保存实例状态，仅作为静态常量入口。
-- `TimeoutConstants` 的所有默认值可通过 JVM 系统属性（`-Dopenjiuwen.timeout.*`）覆盖，类加载时解析一次并缓存。
+- `TimeoutConstants` 的所有默认值可通过 JVM 系统属性（`-Dopenjiuwen.timeout.*`）覆盖，由 `blockingQueueMs()` / `futureMs()` / `latchMs()` / `processJoinMs()` 在每次调用时解析。
 - `ControllerType` 与 `TaskType` 都提供字符串到枚举的解析入口，未知值会回退为 `UNDEFINED`。

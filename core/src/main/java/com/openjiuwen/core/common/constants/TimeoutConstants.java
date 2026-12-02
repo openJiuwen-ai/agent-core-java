@@ -14,13 +14,7 @@ import java.math.RoundingMode;
  * <p>
  * All blocking call sites (take/get/await/join) should default to these values when no explicit
  * timeout is supplied by the caller, so that a stuck producer / worker / child process cannot hang
- * an entire agent round indefinitely.
- * </p>
- * <p>
- * Each default can be overridden via system property (e.g.
- * {@code -Dopenjiuwen.timeout.blocking-queue-ms=60000}) for ops / tuning without code changes.
- * Values are parsed once at class-init and cached; invalid values fall back to the built-in
- * default with a {@link Loggers#PERFORMANCE} warning.
+ * an entire agent round indefinitely. Each default can be overridden via system property
  * </p>
  *
  * @since 0.1.15
@@ -34,21 +28,21 @@ public final class TimeoutConstants {
     public static final String PROP_BLOCKING_QUEUE_MS = "openjiuwen.timeout.blocking-queue-ms";
 
     /**
-     * System property key for overriding {@link #FUTURE_MS}.
+     * System property key for overriding {@link #futureMs()}.
      *
      * @since 0.1.15
      */
     public static final String PROP_FUTURE_MS = "openjiuwen.timeout.future-ms";
 
     /**
-     * System property key for overriding {@link #LATCH_MS}.
+     * System property key for overriding {@link #latchMs()}.
      *
      * @since 0.1.15
      */
     public static final String PROP_LATCH_MS = "openjiuwen.timeout.latch-ms";
 
     /**
-     * System property key for overriding {@link #PROCESS_JOIN_MS}.
+     * System property key for overriding {@link #processJoinMs()}.
      *
      * @since 0.1.15
      */
@@ -63,7 +57,7 @@ public final class TimeoutConstants {
     public static final long DEFAULT_BLOCKING_QUEUE_MS = 60_000L;
 
     /**
-     * Built-in default for {@link #FUTURE_MS} (5 minutes), used when the
+     * Built-in default for {@link #futureMs()} (5 minutes), used when the
      * system property is absent or invalid.
      *
      * @since 0.1.15
@@ -71,7 +65,7 @@ public final class TimeoutConstants {
     public static final long DEFAULT_FUTURE_MS = 300_000L;
 
     /**
-     * Built-in default for {@link #LATCH_MS} (30 seconds), used when the
+     * Built-in default for {@link #latchMs()} (30 seconds), used when the
      * system property is absent or invalid.
      *
      * @since 0.1.15
@@ -79,41 +73,31 @@ public final class TimeoutConstants {
     public static final long DEFAULT_LATCH_MS = 30_000L;
 
     /**
-     * Built-in default for {@link #PROCESS_JOIN_MS} (10 minutes), used when the
+     * Built-in default for {@link #processJoinMs()} (10 minutes), used when the
      * system property is absent or invalid.
      *
      * @since 0.1.15
      */
     public static final long DEFAULT_PROCESS_JOIN_MS = 600_000L;
 
+    private TimeoutConstants() {
+        // Utility class — no instantiation
+    }
+
     /**
      * Effective blocking-queue poll timeout in milliseconds.
      * <p>
      * Measures how long a queue may stay idle (no new data) before the caller breaks out,
-     * rather than total duration. The value is read once from
-     * {@code -Dopenjiuwen.timeout.blocking-queue-ms} on first initialization and then reused;
-     * wait paths must not read the startup property again. When the setting is absent or
-     * invalid, the result is {@link #DEFAULT_BLOCKING_QUEUE_MS} (60 seconds).
+     * rather than total duration. Resolves {@code -Dopenjiuwen.timeout.blocking-queue-ms} on
+     * each call. When the setting is absent or invalid, returns
+     * {@link #DEFAULT_BLOCKING_QUEUE_MS} (60 seconds).
      * </p>
      *
-     * @return the initialized timeout in milliseconds
+     * @return the timeout in milliseconds
      * @since 0.1.15
      */
     public static long blockingQueueMs() {
-        return BlockingQueueTimeout.VALUE;
-    }
-
-    /**
-     * Holds the blocking-queue timeout away from {@link TimeoutConstants} class initialization.
-     * The nested class loads on the first {@link #blockingQueueMs()} call, so a startup
-     * {@code -Dopenjiuwen.timeout.blocking-queue-ms} applied after this outer class loads
-     * is still visible.
-     */
-    private static final class BlockingQueueTimeout {
-        private static final long VALUE = resolveLong(PROP_BLOCKING_QUEUE_MS, DEFAULT_BLOCKING_QUEUE_MS);
-
-        private BlockingQueueTimeout() {
-        }
+        return resolveLong(PROP_BLOCKING_QUEUE_MS, DEFAULT_BLOCKING_QUEUE_MS);
     }
 
     /**
@@ -121,41 +105,41 @@ public final class TimeoutConstants {
      * Caps the overall wait for a stream round or task execution. Used by
      * {@code Vertex.awaitStreamInAbilities} ({@code streamDone.get()}),
      * {@code Vertex.runExecutable} ({@code future.get()}), {@code Task.waitFor},
-     * and {@code Workflow} execution-future wait. Defaults to
-     * {@link #DEFAULT_FUTURE_MS}; override with
-     * {@code -Dopenjiuwen.timeout.future-ms=...}.
+     * and {@code Workflow} execution-future wait. Resolves
+     * {@code -Dopenjiuwen.timeout.future-ms} on each call; defaults to
+     * {@link #DEFAULT_FUTURE_MS}.
      *
+     * @return the timeout in milliseconds
      * @since 0.1.15
      */
-    public static final long FUTURE_MS = resolveLong(PROP_FUTURE_MS, DEFAULT_FUTURE_MS);
+    public static long futureMs() {
+        return resolveLong(PROP_FUTURE_MS, DEFAULT_FUTURE_MS);
+    }
 
     /**
      * Effective CountDownLatch await timeout in milliseconds, for the stream
      * startup phase where upstream abilities must register before dispatch.
-     * Used by {@code Vertex} ability-latch await. Defaults to
-     * {@link #DEFAULT_LATCH_MS}; override with
-     * {@code -Dopenjiuwen.timeout.latch-ms=...}.
+     * Used by {@code Vertex} ability-latch await. Resolves
+     * {@code -Dopenjiuwen.timeout.latch-ms} on each call; defaults to
+     * {@link #DEFAULT_LATCH_MS}.
      *
+     * @return the timeout in milliseconds
      * @since 0.1.15
      */
-    public static final long LATCH_MS = resolveLong(PROP_LATCH_MS, DEFAULT_LATCH_MS);
-
-    static final long PROCESS_JOIN_MS = resolveLong(
-            PROP_PROCESS_JOIN_MS, DEFAULT_PROCESS_JOIN_MS);
-
-    private TimeoutConstants() {
-        // Utility class — no instantiation
+    public static long latchMs() {
+        return resolveLong(PROP_LATCH_MS, DEFAULT_LATCH_MS);
     }
 
     /**
-     * Expose process-join timeout for non-{@code constants} package callers (BashTool etc.
-     * live in a different package). Kept package-private above, with a public accessor here.
+     * Effective child-process join timeout in milliseconds. Used by BashTool,
+     * CodeTool, PowerShellTool, etc. Resolves {@code -Dopenjiuwen.timeout.process-join-ms}
+     * on each call; defaults to {@link #DEFAULT_PROCESS_JOIN_MS}.
      *
-     * @return the effective child process join timeout in milliseconds
+     * @return the timeout in milliseconds
      * @since 0.1.15
      */
     public static long processJoinMs() {
-        return PROCESS_JOIN_MS;
+        return resolveLong(PROP_PROCESS_JOIN_MS, DEFAULT_PROCESS_JOIN_MS);
     }
 
     /**
@@ -245,10 +229,10 @@ public final class TimeoutConstants {
      * {@code future.get(timeout, unit)} call sites.
      *
      * @param callerTimeoutSeconds caller-supplied timeout in seconds (may be null / non-positive)
-     * @return the resolved timeout in milliseconds (always falls back to {@link #FUTURE_MS})
+     * @return the resolved timeout in milliseconds (always falls back to {@link #futureMs()})
      * @since 0.1.15
      */
     public static long futureMs(Double callerTimeoutSeconds) {
-        return resolveCallerMs(callerTimeoutSeconds, FUTURE_MS);
+        return resolveCallerMs(callerTimeoutSeconds, futureMs());
     }
 }

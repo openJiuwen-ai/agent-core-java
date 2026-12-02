@@ -358,7 +358,7 @@ public class Vertex extends AtomicNode implements StreamConsumer {
                     // caller-supplied timeout is configured, so a stuck stream-in
                     // ability cannot hang the vertex indefinitely.
                     result = streamDone.get(
-                            TimeoutConstants.FUTURE_MS,
+                            TimeoutConstants.futureMs(),
                             TimeUnit.MILLISECONDS);
                 }
                 if (result instanceof Exception) {
@@ -367,10 +367,10 @@ public class Vertex extends AtomicNode implements StreamConsumer {
             } catch (TimeoutException e) {
                 Loggers.PERFORMANCE.warning(
                         "Vertex streamDone.get timeout, timeout={}s / fallback_ms={}, node_id={}",
-                        timeout, TimeoutConstants.FUTURE_MS, nodeId);
+                        timeout, TimeoutConstants.futureMs(), nodeId);
                 throw ErrorHelper.buildError(StatusCode.GRAPH_VERTEX_STREAM_CALL_TIMEOUT, "timeout",
                         timeout > 0 ? String.valueOf(timeout) : String.valueOf(
-                                TimeoutConstants.FUTURE_MS),
+                                TimeoutConstants.futureMs()),
                         "node_id", nodeId);
             }
         } else if (hasStreamCall && !isEndNode) {
@@ -1014,7 +1014,7 @@ public class Vertex extends AtomicNode implements StreamConsumer {
                 // a saturated STREAM_EXECUTOR (no thread available to run the task that
                 // counts the latch down) cannot block forever. On expiry, log to PERFORMANCE
                 // and raise a recoverable ExecutionError so the caller can retry / re-plan.
-                long latchMs = TimeoutConstants.LATCH_MS;
+                long latchMs = TimeoutConstants.latchMs();
                 if (!abilityLatch.await(latchMs, TimeUnit.MILLISECONDS)) {
                     Loggers.PERFORMANCE.warning(
                             "Vertex ability latch await timeout after {}ms, node_id={}",
@@ -1028,7 +1028,7 @@ public class Vertex extends AtomicNode implements StreamConsumer {
             // Wait for all tasks to complete. future.get() is bounded by the framework
             // default future timeout so a stuck STREAM_EXECUTOR task cannot hang the
             // vertex indefinitely. Same recoverable ExecutionError semantics.
-            long futureMs = TimeoutConstants.FUTURE_MS;
+            long futureMs = TimeoutConstants.futureMs();
             try {
                 CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0]))
                         .get(futureMs, TimeUnit.MILLISECONDS);

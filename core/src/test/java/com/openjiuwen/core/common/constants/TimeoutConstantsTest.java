@@ -6,42 +6,48 @@ package com.openjiuwen.core.common.constants;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.openjiuwen.core.session.config.Config;
-import com.openjiuwen.core.session.constants.SessionConstants;
-
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * The blocking-queue timeout is read once from {@code -Dopenjiuwen.timeout.blocking-queue-ms}.
- * With no startup setting the default stays 60 seconds.
+ * Timeout accessors resolve {@code -Dopenjiuwen.timeout.*} via {@code resolveLong} on each call.
+ * Absent those settings, built-in defaults remain unchanged.
  */
 class TimeoutConstantsTest {
     private static final String PROPERTY = "openjiuwen.timeout.blocking-queue-ms.test";
 
     @Test
-    @DisplayName("absent startup setting keeps the 60 second default")
-    void absentStartupSettingKeepsSixtySeconds() {
+    @DisplayName("absent startup settings keep built-in defaults")
+    void absentStartupSettingsKeepBuiltInDefaults() {
         assertEquals(60_000L, TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS);
+        assertEquals(300_000L, TimeoutConstants.DEFAULT_FUTURE_MS);
+        assertEquals(30_000L, TimeoutConstants.DEFAULT_LATCH_MS);
+        assertEquals(600_000L, TimeoutConstants.DEFAULT_PROCESS_JOIN_MS);
         if (System.getProperty(TimeoutConstants.PROP_BLOCKING_QUEUE_MS) == null) {
             assertEquals(60_000L, TimeoutConstants.blockingQueueMs());
+        }
+        if (System.getProperty(TimeoutConstants.PROP_FUTURE_MS) == null) {
+            assertEquals(300_000L, TimeoutConstants.futureMs());
+        }
+        if (System.getProperty(TimeoutConstants.PROP_LATCH_MS) == null) {
+            assertEquals(30_000L, TimeoutConstants.latchMs());
+        }
+        if (System.getProperty(TimeoutConstants.PROP_PROCESS_JOIN_MS) == null) {
+            assertEquals(600_000L, TimeoutConstants.processJoinMs());
         }
     }
 
     @Test
-    @DisplayName("startup system property is applied once")
-    void startupPropertyIsAppliedOnce() {
-        long expected = expectedFromStartupProperty();
-        assertEquals(expected, TimeoutConstants.blockingQueueMs());
-        assertEquals(expected, TimeoutConstants.blockingQueueMs());
-    }
-
-    @Test
-    @DisplayName("session execute timeout is initialized from the same startup value")
-    void sessionExecuteTimeoutUsesInitializedBlockingQueue() {
-        Config config = new Config();
-        assertEquals(TimeoutConstants.blockingQueueMs() / 1000.0,
-                ((Number) config.getEnv(SessionConstants.WORKFLOW_EXECUTE_TIMEOUT)).doubleValue());
+    @DisplayName("timeout accessors read system properties dynamically")
+    void timeoutAccessorsReadSystemPropertiesDynamically() {
+        assertDynamic(TimeoutConstants.PROP_BLOCKING_QUEUE_MS, "600000", 600_000L,
+                TimeoutConstants::blockingQueueMs);
+        assertDynamic(TimeoutConstants.PROP_FUTURE_MS, "900000", 900_000L,
+                TimeoutConstants::futureMs);
+        assertDynamic(TimeoutConstants.PROP_LATCH_MS, "120000", 120_000L,
+                TimeoutConstants::latchMs);
+        assertDynamic(TimeoutConstants.PROP_PROCESS_JOIN_MS, "1200000", 1_200_000L,
+                TimeoutConstants::processJoinMs);
     }
 
     @Test
@@ -51,7 +57,7 @@ class TimeoutConstantsTest {
         try {
             assertEquals(600_000L, TimeoutConstants.resolveLong(PROPERTY, TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS));
         } finally {
-            restore(previous);
+            restoreProperty(PROPERTY, previous);
         }
     }
 
@@ -63,7 +69,7 @@ class TimeoutConstantsTest {
             assertEquals(TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS,
                     TimeoutConstants.resolveLong(PROPERTY, TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS));
         } finally {
-            restore(previous);
+            restoreProperty(PROPERTY, previous);
         }
 
         previous = System.setProperty(PROPERTY, "0");
@@ -71,23 +77,30 @@ class TimeoutConstantsTest {
             assertEquals(TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS,
                     TimeoutConstants.resolveLong(PROPERTY, TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS));
         } finally {
-            restore(previous);
+            restoreProperty(PROPERTY, previous);
         }
     }
 
-    private static long expectedFromStartupProperty() {
-        String configured = System.getProperty(TimeoutConstants.PROP_BLOCKING_QUEUE_MS);
-        if (configured == null || configured.isBlank()) {
-            return TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS;
+    private static void assertDynamic(String key, String raw, long expected, LongSupplier accessor) {
+        String previous = System.getProperty(key);
+        System.setProperty(key, raw);
+        try {
+            assertEquals(expected, accessor.getAsLong());
+        } finally {
+            restoreProperty(key, previous);
         }
-        return Long.parseLong(configured.trim());
     }
 
-    private static void restore(String previous) {
+    private static void restoreProperty(String key, String previous) {
         if (previous == null) {
-            System.clearProperty(PROPERTY);
+            System.clearProperty(key);
         } else {
-            System.setProperty(PROPERTY, previous);
+            System.setProperty(key, previous);
         }
+    }
+
+    @FunctionalInterface
+    private interface LongSupplier {
+        long getAsLong();
     }
 }
