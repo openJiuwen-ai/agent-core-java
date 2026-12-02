@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
  * tool name, and a notice that instructions inside carry no authority. The caller keeps the
  * raw message for northbound events, so this class only ever produces a guarded copy.</p>
  *
- * <p>The pipeline fails closed: when sanitizing or wrapping throws, the guarded copy carries a
+ * <p>The pipeline fails closed: when sanitizing or wrapping fails, the guarded copy carries a
  * constant placeholder instead of the raw text and a security event is logged.</p>
  *
  * @since 0.1.19
@@ -135,22 +135,33 @@ public final class ToolResultGuard {
      *
      * @param toolName tool name the model called; may be {@code null}
      * @param content raw result text
-     * @return the raw text when it bypasses the pipeline, otherwise the guarded text
+     * @return the raw text when it bypasses the pipeline, the withheld marker when the pipeline
+     *     fails, otherwise the guarded text
      */
     public String guardContent(String toolName, String content) {
         if (bypasses(toolName)) {
             return content;
         }
-        String safeName = headerSafeName(toolName);
+        String safeName = "unknown";
         try {
-            GuardedContent result = pipeline.apply(new GuardedContent(toolName, content == null ? "" : content, 0));
+            safeName = headerSafeName(toolName);
+            GuardedContent result = null;
+            if (pipeline != null) {
+                result = pipeline.apply(new GuardedContent(toolName, content == null ? "" : content, 0));
+            }
+            if (result == null || result.text() == null) {
+                Loggers.AGENT.error("event=tool_result_guard_failed tool_name={} action=withheld reason={}",
+                        safeName, "invalid_result");
+                return WITHHELD_MARKER;
+            }
             if (result.sanitizedMarkers() > 0) {
                 Loggers.AGENT.warning("event=tool_result_guard_sanitized tool_name={} forged_markers={}",
                         safeName, result.sanitizedMarkers());
             }
             return result.text();
-        } catch (RuntimeException exception) {
-            // Fail closed on a security boundary: any pipeline failure withholds the raw text.
+        } catch (IllegalStateException | IllegalArgumentException | NullPointerException
+                | IndexOutOfBoundsException | ClassCastException | ArithmeticException exception) {
+            // Fail closed on a security boundary: a pipeline failure withholds the raw text.
             Loggers.AGENT.error("event=tool_result_guard_failed tool_name={} action=withheld reason={}",
                     safeName, exception.getClass().getSimpleName());
             return WITHHELD_MARKER;
@@ -162,7 +173,13 @@ public final class ToolResultGuard {
     }
 
     private static GuardedContent sanitizeAndWrap(GuardedContent input) {
+        if (input == null || input.text() == null) {
+            return null;
+        }
         Sanitized sanitized = sanitize(input.text());
+        if (sanitized == null || sanitized.text() == null) {
+            return null;
+        }
         return new GuardedContent(input.toolName(), wrap(input.toolName(), sanitized.text()), sanitized.markers());
     }
 
@@ -187,10 +204,18 @@ public final class ToolResultGuard {
         int copied = 0;
         int markers = 0;
         while (matcher.find()) {
-            int start = Math.max(skeleton.originalStart(matcher.start()), copied);
-            int end = skeleton.originalEnd(matcher.end() - 1);
+            int mappedStart = skeleton.originalStart(matcher.start());
+            int mappedEnd = skeleton.originalEnd(matcher.end() - 1);
+            if (mappedStart < 0 || mappedEnd < 0) {
+                return new Sanitized(null, 0);
+            }
+            int start = Math.max(mappedStart, copied);
+            int end = mappedEnd;
             if (end <= start) {
                 continue;
+            }
+            if (start > content.length() || end > content.length()) {
+                return new Sanitized(null, 0);
             }
             output.append(content, copied, start).append(SANITIZED_MARKER);
             copied = end;
@@ -198,6 +223,9 @@ public final class ToolResultGuard {
         }
         if (markers == 0) {
             return new Sanitized(content, 0);
+        }
+        if (copied < 0 || copied > content.length()) {
+            return new Sanitized(null, 0);
         }
         return new Sanitized(output.append(content, copied, content.length()).toString(), markers);
     }
@@ -345,10 +373,16 @@ public final class ToolResultGuard {
         }
 
         private int originalStart(int index) {
+            if (index < 0 || index >= size) {
+                return -1;
+            }
             return starts[index];
         }
 
         private int originalEnd(int index) {
+            if (index < 0 || index >= size) {
+                return -1;
+            }
             return ends[index];
         }
     }

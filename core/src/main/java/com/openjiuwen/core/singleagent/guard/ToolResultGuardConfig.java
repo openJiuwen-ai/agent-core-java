@@ -5,6 +5,7 @@
 package com.openjiuwen.core.singleagent.guard;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.openjiuwen.core.common.logging.Loggers;
@@ -50,9 +51,8 @@ public class ToolResultGuardConfig {
     private static final String ENABLED_KEY = "enabled";
     private static final String TRUSTED_TOOLS_KEY = "trusted_tools";
 
-    private static volatile ToolResultGuardConfig defaultConfig;
-
-    private boolean enabled = true;
+    @JsonProperty("enabled")
+    private boolean isEnabled = true;
     private Set<String> trustedTools = new LinkedHashSet<>();
 
     /**
@@ -68,16 +68,18 @@ public class ToolResultGuardConfig {
      * @param trustedTools tool names whose results bypass the pipeline
      */
     public ToolResultGuardConfig(boolean isEnabled, Collection<String> trustedTools) {
-        this.enabled = isEnabled;
+        this.isEnabled = isEnabled;
         setTrustedTools(trustedTools);
     }
 
+    @JsonProperty("enabled")
     public boolean isEnabled() {
-        return enabled;
+        return isEnabled;
     }
 
+    @JsonProperty("enabled")
     public void setEnabled(boolean isEnabled) {
-        this.enabled = isEnabled;
+        this.isEnabled = isEnabled;
     }
 
     /**
@@ -123,16 +125,7 @@ public class ToolResultGuardConfig {
      * @return the default declarations, never {@code null}
      */
     public static ToolResultGuardConfig loadDefault() {
-        ToolResultGuardConfig cached = defaultConfig;
-        if (cached != null) {
-            return cached;
-        }
-        synchronized (ToolResultGuardConfig.class) {
-            if (defaultConfig == null) {
-                defaultConfig = resolveDefault();
-            }
-            return defaultConfig;
-        }
+        return ToolResultGuardConfigCache.loadDefault();
     }
 
     /**
@@ -174,7 +167,7 @@ public class ToolResultGuardConfig {
         }
     }
 
-    private static ToolResultGuardConfig resolveDefault() {
+    static ToolResultGuardConfig resolveDefault() {
         String override = System.getenv(CONFIG_PATH_ENV);
         if (override != null && !override.isBlank()) {
             return loadOverride(override);
@@ -203,9 +196,8 @@ public class ToolResultGuardConfig {
             config.setEnabled(isEnabledFlag);
         } else if (enabled != null) {
             throw new IllegalArgumentException(ENABLED_KEY + " must be a boolean: " + enabled);
-        } else {
-            // Key absent: keep the constructor default (guard on).
         }
+        // Key absent: keep the constructor default (guard on).
         Object trusted = raw.get(TRUSTED_TOOLS_KEY);
         if (trusted instanceof List<?> list) {
             config.setTrustedTools(list.stream()
@@ -215,14 +207,13 @@ public class ToolResultGuardConfig {
                     .toList());
         } else if (trusted != null) {
             throw new IllegalArgumentException(TRUSTED_TOOLS_KEY + " must be a list: " + trusted);
-        } else {
-            // Key absent: keep the constructor default (nothing trusted).
         }
+        // Key absent: keep the constructor default (nothing trusted).
         return config;
     }
 
     @Override
     public String toString() {
-        return "ToolResultGuardConfig[enabled=" + enabled + ", trustedTools=" + trustedTools + "]";
+        return "ToolResultGuardConfig[enabled=" + isEnabled + ", trustedTools=" + trustedTools + "]";
     }
 }

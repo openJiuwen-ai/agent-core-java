@@ -273,6 +273,58 @@ class ToolResultGuardTest {
     }
 
     @Test
+    void guardFailsClosedWhenPipelineThrowsIllegalArgument() {
+        ToolResultGuard guard = new ToolResultGuard(new ToolResultGuardConfig(), input -> {
+            throw new IllegalArgumentException("boom");
+        });
+        ToolMessage raw = new ToolMessage("secret body", "call-1", TOOL);
+
+        ToolMessage guarded = guard.guard(TOOL, raw);
+
+        assertThat(guarded.getContentAsString()).isEqualTo(ToolResultGuard.WITHHELD_MARKER)
+                .doesNotContain("secret body");
+        assertThat(raw.getContentAsString()).isEqualTo("secret body");
+        assertThat(guard.guardContent(TOOL, "secret body")).isEqualTo(ToolResultGuard.WITHHELD_MARKER);
+    }
+
+    @Test
+    void guardFailsClosedWhenPipelineThrowsNullPointer() {
+        ToolResultGuard guard = new ToolResultGuard(new ToolResultGuardConfig(), input -> {
+            throw new NullPointerException("boom");
+        });
+        ToolMessage raw = new ToolMessage("secret body", "call-1", TOOL);
+
+        ToolMessage guarded = guard.guard(TOOL, raw);
+
+        assertThat(guarded.getContentAsString()).isEqualTo(ToolResultGuard.WITHHELD_MARKER)
+                .doesNotContain("secret body");
+        assertThat(raw.getContentAsString()).isEqualTo("secret body");
+        assertThat(guard.guardContent(TOOL, "secret body")).isEqualTo(ToolResultGuard.WITHHELD_MARKER);
+    }
+
+    @Test
+    void guardFailsClosedWhenPipelineReturnsNoText() {
+        ToolResultGuard guard = new ToolResultGuard(new ToolResultGuardConfig(), input -> null);
+        ToolMessage raw = new ToolMessage("secret body", "call-1", TOOL);
+
+        ToolMessage guarded = guard.guard(TOOL, raw);
+
+        assertThat(guarded.getContentAsString()).isEqualTo(ToolResultGuard.WITHHELD_MARKER)
+                .doesNotContain("secret body");
+        assertThat(raw.getContentAsString()).isEqualTo("secret body");
+        assertThat(guard.guardContent(TOOL, "secret body")).isEqualTo(ToolResultGuard.WITHHELD_MARKER);
+    }
+
+    @Test
+    void guardContentReturnsPipelineTextWhenPipelineSucceeds() {
+        ToolResultGuard guard = new ToolResultGuard(new ToolResultGuardConfig(), input ->
+                new ToolResultGuard.GuardedContent(input.toolName(), "kept:" + input.text(), 0));
+
+        assertThat(guard.guardContent(TOOL, "body")).isEqualTo("kept:body")
+                .doesNotContain(ToolResultGuard.WITHHELD_MARKER);
+    }
+
+    @Test
     void headerSafeNameNeutralisesHeaderInjection() {
         assertThat(ToolResultGuard.headerSafeName("read_file")).isEqualTo("read_file");
         assertThat(ToolResultGuard.headerSafeName("mcp.srv:tool@v1/x")).isEqualTo("mcp.srv:tool@v1/x");
@@ -382,6 +434,10 @@ class ToolResultGuardTest {
         assertThat(config.getTrustedTools()).containsExactly("a", "7");
         assertThat(new ToolResultGuardConfig(true, Arrays.asList(" a ", "", null, "b")).getTrustedTools())
                 .containsExactly("a", "b");
+
+        ToolResultGuardConfig defaults = ToolResultGuardConfig.fromMap(Map.of());
+        assertThat(defaults.isEnabled()).isTrue();
+        assertThat(defaults.getTrustedTools()).isEmpty();
     }
 
     private static int countOccurrences(String text, String needle) {
