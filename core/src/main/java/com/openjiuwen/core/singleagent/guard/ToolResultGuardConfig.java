@@ -4,6 +4,9 @@
 
 package com.openjiuwen.core.singleagent.guard;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.openjiuwen.core.common.logging.Loggers;
 
 import org.yaml.snakeyaml.LoaderOptions;
@@ -29,10 +32,13 @@ import java.util.Set;
  * included) goes through it. The declarations live in one YAML file.
  * {@link #loadDefault()} reads {@value #DEFAULT_CONFIG_RESOURCE} from the
  * classpath, or the file named by the {@value #CONFIG_PATH_ENV} environment
- * variable when that is set.</p>
+ * variable when that is set. A per-agent JSON value nested under
+ * {@code tool_result_guard} uses the same keys ({@code enabled},
+ * {@code trusted_tools}).</p>
  *
  * @since 0.1.19
  */
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
 public class ToolResultGuardConfig {
     /** Classpath location of the shipped trust declarations. */
     public static final String DEFAULT_CONFIG_RESOURCE =
@@ -83,6 +89,7 @@ public class ToolResultGuardConfig {
         return new LinkedHashSet<>(trustedTools);
     }
 
+    @JsonAlias("trustedTools")
     public void setTrustedTools(Collection<String> trustedTools) {
         Set<String> normalized = new LinkedHashSet<>();
         if (trustedTools != null) {

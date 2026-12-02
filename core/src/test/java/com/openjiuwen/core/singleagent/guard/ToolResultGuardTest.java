@@ -4,7 +4,9 @@
 
 package com.openjiuwen.core.singleagent.guard;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
+import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -28,6 +30,7 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ToolResultGuardTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String TOOL = "fetch_webpage";
     private static final Pattern WRAPPED = Pattern.compile(
             "^<<<START_UNTRUSTED_CONTENT id=([0-9a-f]+) source_tool=([^>]+)>>>\n(.*)\n"
@@ -338,6 +341,36 @@ class ToolResultGuardTest {
         assertThat(config.isEnabled()).isTrue();
         assertThat(config.isTrusted("only_this")).isTrue();
         assertThat(config.isTrusted(TOOL)).isFalse();
+    }
+
+    @Test
+    void jacksonBindsSnakeCaseKeysFromPerAgentJson() throws Exception {
+        ToolResultGuardConfig config = MAPPER.readValue(
+                "{\"enabled\":false,\"trusted_tools\":[\" a \",\"\",\"b\"]}", ToolResultGuardConfig.class);
+
+        assertThat(config.isEnabled()).isFalse();
+        assertThat(config.getTrustedTools()).containsExactly("a", "b");
+        assertThat(config.isTrusted("a")).isTrue();
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> payload = MAPPER.readValue(MAPPER.writeValueAsBytes(config), Map.class);
+        assertThat(payload).containsOnlyKeys("enabled", "trusted_tools");
+        assertThat(payload.get("trusted_tools")).isEqualTo(List.of("a", "b"));
+
+        ToolResultGuardConfig camelCase = MAPPER.readValue(
+                "{\"enabled\":true,\"trustedTools\":[\"only_camel\"]}", ToolResultGuardConfig.class);
+        assertThat(camelCase.isTrusted("only_camel")).isTrue();
+
+        ToolResultGuardConfig defaults = MAPPER.readValue("{}", ToolResultGuardConfig.class);
+        assertThat(defaults.isEnabled()).isTrue();
+        assertThat(defaults.getTrustedTools()).isEmpty();
+
+        ReActAgentConfig agentConfig = MAPPER.readValue(
+                "{\"tool_result_guard\":{\"enabled\":true,\"trusted_tools\":[\"my_internal_tool\"]}}",
+                ReActAgentConfig.class);
+        assertThat(agentConfig.getToolResultGuard().isEnabled()).isTrue();
+        assertThat(agentConfig.getToolResultGuard().isTrusted("my_internal_tool")).isTrue();
+        assertThat(agentConfig.getToolResultGuard().isTrusted(TOOL)).isFalse();
     }
 
     @Test
