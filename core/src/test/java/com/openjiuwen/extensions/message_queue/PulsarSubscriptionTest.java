@@ -26,7 +26,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class PulsarSubscriptionTest {
-
     private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
         return new Thread(runnable, "pulsar-subscription-test");
     });

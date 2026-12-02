@@ -16,7 +16,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 class FakeSubscriptionBackpressureTest {
-
     @Test
     void pauseRetainsMessagesUntilResume() throws Exception {
         FakeMessageQueue queue = new FakeMessageQueue();

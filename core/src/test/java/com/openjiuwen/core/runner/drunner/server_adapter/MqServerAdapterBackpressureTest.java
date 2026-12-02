@@ -27,7 +27,6 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 class MqServerAdapterBackpressureTest {
-
     @Test
     void overLimitInputIsRejectedWithExplicitErrorAndDoesNotRun() throws Exception {
         MqServerAdapter adapter = newAdapter();

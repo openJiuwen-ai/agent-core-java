@@ -17,7 +17,6 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 class BackpressureControllerTest {
-
     @Test
     void belowThresholdsStayNormal() {
         BackpressureController controller = controller(sampler(0.2d, 0.1d), 0L);
