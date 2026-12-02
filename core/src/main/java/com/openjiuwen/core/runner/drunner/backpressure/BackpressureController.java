@@ -89,16 +89,30 @@ public final class BackpressureController {
     }
 
     /**
-     * Push pause/resume and prefetch onto a queue subscription.
+     * Push pause/resume and prefetch onto a queue subscription using the latest snapshot.
+     *
+     * <p>The controller is shared by every adapter in this JVM, so {@link #lastStatus()} may already
+     * describe another caller's load. Prefer {@link #evaluateAndApply(SubscriptionBase, int, int)}
+     * or {@link #applyTo(SubscriptionBase, BackpressureStatus)} when the decision must match the
+     * sample that was just taken for this subscription.</p>
      *
      * @param subscription subscription to control; ignored when null
      */
     public void applyTo(SubscriptionBase subscription) {
-        if (subscription == null) {
-            return;
-        }
-        BackpressureStatus status = lastStatus;
-        if (status == null) {
+        applyTo(subscription, lastStatus);
+    }
+
+    /**
+     * Push pause/resume and prefetch onto a queue subscription using the given snapshot.
+     *
+     * <p>The snapshot is used as-is; {@link #lastStatus()} is not consulted, so a concurrent
+     * {@link #evaluate} from another adapter or a status probe cannot change the outcome.</p>
+     *
+     * @param subscription subscription to control; ignored when null
+     * @param status snapshot to apply; ignored when null
+     */
+    public void applyTo(SubscriptionBase subscription, BackpressureStatus status) {
+        if (subscription == null || status == null) {
             return;
         }
         subscription.setPrefetch(status.prefetch());
@@ -107,6 +121,24 @@ public final class BackpressureController {
         } else {
             subscription.resume();
         }
+    }
+
+    /**
+     * Sample the current load and immediately push that same snapshot to the subscription.
+     *
+     * <p>Equivalent to {@code applyTo(subscription, evaluate(runningAgents, queueDepth))}, but the
+     * evaluated snapshot is captured locally so it cannot be replaced by a concurrent sample
+     * before it is applied.</p>
+     *
+     * @param subscription subscription to control; ignored when null
+     * @param runningAgents currently executing agent tasks on this runner
+     * @param queueDepth local unconsumed depth of the subscription
+     * @return snapshot that was applied
+     */
+    public BackpressureStatus evaluateAndApply(SubscriptionBase subscription, int runningAgents, int queueDepth) {
+        BackpressureStatus status = evaluate(runningAgents, queueDepth);
+        applyTo(subscription, status);
+        return status;
     }
 
     public static BaseError rejectError(String reason) {

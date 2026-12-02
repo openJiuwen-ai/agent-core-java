@@ -257,8 +257,7 @@ public class MqServerAdapter {
             return;
         }
         int depth = subscription == null ? 0 : subscription.queuedDepth();
-        controller.evaluate(runningTasks.size(), depth);
-        controller.applyTo(subscription);
+        controller.evaluateAndApply(subscription, runningTasks.size(), depth);
     }
 
     private void timeoutCancel(String msgId) {

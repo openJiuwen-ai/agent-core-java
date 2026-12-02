@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -101,6 +100,59 @@ class MqServerAdapterBackpressureTest {
         assertThat(backpressure.get("reason")).isEqualTo("queue_depth");
         assertThat(backpressure.get("paused")).isEqualTo(true);
         assertThat(status.get("queue_depth")).isEqualTo(8);
+    }
+
+    @Test
+    void adapterIgnoresSnapshotLeftOnSharedControllerByAnotherStatusProbe() throws Exception {
+        BackpressureController shared = rejectingController();
+        MqServerAdapter probe = newAdapter();
+        RecordingSubscription probeSubscription = new RecordingSubscription();
+        probeSubscription.depth = 5;
+        setField(probe, "subscription", probeSubscription);
+        probe.setBackpressureController(shared);
+
+        // status() on another adapter evaluates on the shared controller and leaves a paused snapshot.
+        probe.status();
+        assertThat(shared.lastStatus().paused()).isTrue();
+
+        MqServerAdapter adapter = newAdapter();
+        RecordingQueue mq = new RecordingQueue();
+        setField(adapter, "mq", mq);
+        setField(adapter, "active", true);
+        adapter.setBackpressureController(shared);
+        RecordingSubscription subscription = new RecordingSubscription();
+        setField(adapter, "subscription", subscription);
+
+        invokeHandleMessage(adapter, newRequest("msg-own-snapshot"));
+
+        assertThat(subscription.actions).doesNotContain("pause").contains("resume");
+        assertThat(subscription.prefetch).isEqualTo(32);
+    }
+
+    @Test
+    void adapterPausesOwnSubscriptionWhenSharedSnapshotIsHealthy() throws Exception {
+        BackpressureController shared = rejectingController();
+        MqServerAdapter probe = newAdapter();
+        setField(probe, "subscription", new RecordingSubscription());
+        probe.setBackpressureController(shared);
+
+        probe.status();
+        assertThat(shared.lastStatus().paused()).isFalse();
+
+        MqServerAdapter adapter = newAdapter();
+        RecordingQueue mq = new RecordingQueue();
+        setField(adapter, "mq", mq);
+        setField(adapter, "active", true);
+        adapter.setBackpressureController(shared);
+        RecordingSubscription subscription = new RecordingSubscription();
+        subscription.depth = 5;
+        setField(adapter, "subscription", subscription);
+
+        invokeHandleMessage(adapter, newRequest("msg-own-depth"));
+
+        assertThat(adapter.runningTaskCount()).isZero();
+        assertThat(subscription.actions).contains("pause").doesNotContain("resume");
+        assertThat(subscription.prefetch).isZero();
     }
 
     private static MqServerAdapter newAdapter() {
@@ -202,8 +254,9 @@ class MqServerAdapterBackpressureTest {
     }
 
     private static final class RecordingSubscription extends SubscriptionBase {
-        private final List<String> actions = new ArrayList<>();
+        private final List<String> actions = new CopyOnWriteArrayList<>();
         private int depth;
+        private int prefetch;
 
         @Override
         public void pause() {
@@ -213,6 +266,11 @@ class MqServerAdapterBackpressureTest {
         @Override
         public void resume() {
             actions.add("resume");
+        }
+
+        @Override
+        public void setPrefetch(int prefetch) {
+            this.prefetch = prefetch;
         }
 
         @Override

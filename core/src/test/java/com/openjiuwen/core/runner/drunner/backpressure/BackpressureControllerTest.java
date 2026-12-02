@@ -115,6 +115,58 @@ class BackpressureControllerTest {
     }
 
     @Test
+    void applyToWithSnapshotIgnoresOverwrittenLastStatus() {
+        FixedLoadSampler sampler = sampler(0.95d, 0.1d);
+        BackpressureController controller = controller(sampler, 0L);
+        RecordingSubscription subscription = new RecordingSubscription();
+
+        BackpressureStatus paused = controller.evaluate(1, 0);
+        assertThat(paused.paused()).isTrue();
+
+        // Another adapter or a status() probe samples a healthy load on the shared controller.
+        sampler.memory = 0.2d;
+        controller.evaluate(1, 0);
+        assertThat(controller.lastStatus().paused()).isFalse();
+
+        controller.applyTo(subscription, paused);
+        assertThat(subscription.paused).isTrue();
+        assertThat(subscription.prefetch).isZero();
+
+        // The no-arg overload follows whatever lastStatus holds now.
+        controller.applyTo(subscription);
+        assertThat(subscription.paused).isFalse();
+        assertThat(subscription.prefetch).isEqualTo(16);
+    }
+
+    @Test
+    void evaluateAndApplyPushesItsOwnSnapshot() {
+        FixedLoadSampler sampler = sampler(0.95d, 0.1d);
+        BackpressureController controller = controller(sampler, 0L);
+        RecordingSubscription subscription = new RecordingSubscription();
+
+        BackpressureStatus paused = controller.evaluateAndApply(subscription, 1, 0);
+        assertThat(paused.state()).isEqualTo(BackpressureState.PAUSED);
+        assertThat(subscription.paused).isTrue();
+        assertThat(subscription.prefetch).isZero();
+
+        sampler.memory = 0.2d;
+        BackpressureStatus recovered = controller.evaluateAndApply(subscription, 1, 0);
+        assertThat(recovered.state()).isEqualTo(BackpressureState.NORMAL);
+        assertThat(subscription.paused).isFalse();
+        assertThat(subscription.prefetch).isEqualTo(16);
+    }
+
+    @Test
+    void evaluateAndApplyWithoutSubscriptionStillSamples() {
+        BackpressureController controller = controller(sampler(0.95d, 0.1d), 0L);
+
+        BackpressureStatus status = controller.evaluateAndApply(null, 1, 0);
+
+        assertThat(status.state()).isEqualTo(BackpressureState.PAUSED);
+        assertThat(controller.lastStatus()).isSameAs(status);
+    }
+
+    @Test
     void disabledConfigNeverRejectsOrPauses() {
         BackpressureConfig config = BackpressureConfig.builder()
                 .enabled(false)

@@ -124,9 +124,9 @@ public class PulsarSubscription extends SubscriptionBase {
                     continue;
                 }
                 MessageQueuePulsar.PulsarMessage message = consumer.receive(RECEIVE_TIMEOUT.toMillis());
-                if (paused) {
-                    continue;
-                }
+                // receive() already pulled this message from the broker: deliver and acknowledge it
+                // even when a pause arrived meanwhile, otherwise it only comes back on redelivery
+                // (persistent topics) or is lost outright (non-persistent).
                 DmqMessage payload = MessageSerializer.deserializeMessage(message.data());
                 LOGGER.info("[PulsarSubscription] Received message, topic={}, message_id={}, type:{}",
                         topic, payload.getMessageId(), payload.getClass().getSimpleName());
