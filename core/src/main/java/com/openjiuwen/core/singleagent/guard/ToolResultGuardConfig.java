@@ -53,6 +53,8 @@ public class ToolResultGuardConfig {
 
     @JsonProperty("enabled")
     private boolean isEnabled = true;
+
+    @JsonProperty("trusted_tools")
     private Set<String> trustedTools = new LinkedHashSet<>();
 
     /**
@@ -87,10 +89,12 @@ public class ToolResultGuardConfig {
      *
      * @return an independent copy of the declared names
      */
+    @JsonProperty("trusted_tools")
     public Set<String> getTrustedTools() {
         return new LinkedHashSet<>(trustedTools);
     }
 
+    @JsonProperty("trusted_tools")
     @JsonAlias("trustedTools")
     public void setTrustedTools(Collection<String> trustedTools) {
         Set<String> normalized = new LinkedHashSet<>();
@@ -194,7 +198,8 @@ public class ToolResultGuardConfig {
         Object enabled = raw.get(ENABLED_KEY);
         if (enabled instanceof Boolean isEnabledFlag) {
             config.setEnabled(isEnabledFlag);
-        } else if (enabled != null) {
+        }
+        if (enabled != null && !(enabled instanceof Boolean)) {
             throw new IllegalArgumentException(ENABLED_KEY + " must be a boolean: " + enabled);
         }
         // Key absent: keep the constructor default (guard on).
@@ -205,7 +210,8 @@ public class ToolResultGuardConfig {
                     .map(item -> String.valueOf(item).strip())
                     .filter(name -> !name.isEmpty())
                     .toList());
-        } else if (trusted != null) {
+        }
+        if (trusted != null && !(trusted instanceof List<?>)) {
             throw new IllegalArgumentException(TRUSTED_TOOLS_KEY + " must be a list: " + trusted);
         }
         // Key absent: keep the constructor default (nothing trusted).

@@ -16,6 +16,7 @@ final class ToolResultGuardConfigCache {
     private static volatile ToolResultGuardConfig defaultConfig;
 
     private ToolResultGuardConfigCache() {
+        // Prevent instantiation; this class only holds the cached default.
     }
 
     static ToolResultGuardConfig loadDefault() {
