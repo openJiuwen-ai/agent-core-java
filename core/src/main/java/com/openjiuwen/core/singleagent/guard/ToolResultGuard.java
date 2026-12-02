@@ -50,22 +50,27 @@ public final class ToolResultGuard {
     /**
      * Boundary tag variant on the detection skeleton: one or more opening brackets, optional
      * separators, the tag words with any separators, and optionally a short attribute tail
-     * closed by brackets. Every quantifier is bounded or anchored on a literal, so the pattern
-     * cannot backtrack catastrophically on large results.
+     * closed by brackets. A negative lookbehind starts each {@code <} run at its first
+     * character, so a long angle-bracket string is scanned once rather than backtracked
+     * from every offset.
      */
     private static final Pattern FORGED_BOUNDARY = Pattern.compile(
-            "<+_*(?:start|end)_*un_*trusted_*content(?:[^<>]{0,64}>+)?");
+            "(?<!<)<+_*(?:start|end)_*un_*trusted_*content(?:[^<>]{0,64}>+)?");
 
     /** Separator characters rendered as {@code _} on the skeleton, besides whitespace, dashes and connectors. */
     private static final String SEPARATORS = "_-.*~+=:;,/\\·•‧⋅";
     private static final String OPEN_LOOKALIKES = "\u2329\u3008\u300A\u27E8\u276E\u00AB\u2039\u226A\u02C2";
     private static final String CLOSE_LOOKALIKES = "\u232A\u3009\u300B\u27E9\u276F\u00BB\u203A\u226B\u02C3";
 
-    /** Index-aligned with {@link #LETTER_LOOKALIKE_TARGETS}: Cyrillic and Greek letters that read as Latin. */
+    /**
+     * Index-aligned with {@link #LETTER_LOOKALIKE_TARGETS}: Cyrillic and Greek letters that
+     * read as Latin in the tag words (including {@code п}/{@code у}/{@code г} and
+     * {@code η}/{@code α}/{@code μ}/{@code ς}).
+     */
     private static final String LETTER_LOOKALIKE_SOURCES =
-            "\u0430\u0441\u0435\u0456\u0581\u043E\u0440\u0455\u0442\u0445\u0501"
-                    + "\u03F2\u03B5\u03B9\u03BF\u03C1\u03C4\u03C7\u03C5";
-    private static final String LETTER_LOOKALIKE_TARGETS = "aceinopstxdceioptxu";
+            "\u0430\u0441\u0435\u0456\u043F\u043E\u0440\u0455\u0442\u0445\u0501\u0443\u0433"
+                    + "\u03F2\u03B5\u03B9\u03BF\u03C1\u03C4\u03C7\u03C5\u03B7\u03B1\u03BC\u03C2";
+    private static final String LETTER_LOOKALIKE_TARGETS = "aceinopstxdurceioptxunaus";
 
     private final ToolResultGuardConfig config;
     private final UnaryOperator<GuardedContent> pipeline;

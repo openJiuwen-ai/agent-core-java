@@ -148,10 +148,29 @@ public class ToolResultGuardConfig {
         }
     }
 
+    /**
+     * Resolve a path override with the same fail-closed defaults as {@link #load(Path)}.
+     *
+     * <p>Path parsing stays inside this method so an illegal path string cannot abort
+     * agent construction.</p>
+     *
+     * @param override non-blank path from {@value #CONFIG_PATH_ENV}
+     * @return the declarations, never {@code null}
+     */
+    static ToolResultGuardConfig loadOverride(String override) {
+        try {
+            return load(Path.of(override.strip()));
+        } catch (IllegalArgumentException exception) {
+            Loggers.AGENT.warning("event=tool_result_guard_config_invalid path={} reason={}",
+                    override, exception.getMessage());
+            return new ToolResultGuardConfig();
+        }
+    }
+
     private static ToolResultGuardConfig resolveDefault() {
         String override = System.getenv(CONFIG_PATH_ENV);
         if (override != null && !override.isBlank()) {
-            return load(Path.of(override.strip()));
+            return loadOverride(override);
         }
         try (InputStream stream = ToolResultGuardConfig.class.getClassLoader()
                 .getResourceAsStream(DEFAULT_CONFIG_RESOURCE)) {
