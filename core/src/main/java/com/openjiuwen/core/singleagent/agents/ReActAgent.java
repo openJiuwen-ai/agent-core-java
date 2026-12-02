@@ -86,6 +86,8 @@ import com.openjiuwen.core.singleagent.BaseAgent;
 import com.openjiuwen.core.singleagent.external.ExternalToolCallRequest;
 import com.openjiuwen.core.singleagent.external.ExternalToolPendingState;
 import com.openjiuwen.core.singleagent.external.ExternalToolResult;
+import com.openjiuwen.core.singleagent.guard.ToolResultGuard;
+import com.openjiuwen.core.singleagent.guard.ToolResultGuardConfig;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.interrupt.ResumeContext;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptException;
@@ -199,6 +201,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private ContextEngineConfig appliedContextEngineConfig;
     private volatile Model llm;
     private volatile ImageMaterialProvider materialProvider;
+    /** Isolates untrusted tool results before they enter the context; rebuilt on {@link #configure(ReActAgentConfig)}. */
+    private volatile ToolResultGuard toolResultGuard;
     private SystemPromptBuilder promptBuilder = new SystemPromptBuilder();
     private SystemPromptBuilder systemPromptBuilder = promptBuilder;
     private final com.openjiuwen.core.singleagent.kvcache.KVCacheModelCallHook kvCacheModelCallHook =
@@ -224,6 +228,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         super(card);
         this.config = createDefaultConfig();
         setConfig(this.config);
+        this.toolResultGuard = newToolResultGuard(this.config);
         ContextEngineConfig initialConfig = effectiveContextEngineConfig(this.config.getContextEngineConfig());
         this.appliedContextEngineConfig = copyContextEngineConfig(initialConfig);
         this.contextEngine = new ContextEngine(this.appliedContextEngineConfig);
@@ -243,6 +248,19 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         return new ReActAgentConfig();
     }
 
+    /**
+     * Build the tool-result guard from the agent configuration, falling back to the
+     * process-wide trust declarations when the configuration declares none.
+     *
+     * @param config effective agent configuration
+     * @return the guard instance
+     * @since 0.1.19
+     */
+    private static ToolResultGuard newToolResultGuard(ReActAgentConfig config) {
+        ToolResultGuardConfig guardConfig = config == null ? null : config.getToolResultGuard();
+        return new ToolResultGuard(guardConfig != null ? guardConfig : ToolResultGuardConfig.loadDefault());
+    }
+
     @Override
     public ReActAgent configure(Object config) {
         if (config != null && !(config instanceof ReActAgentConfig)) {
@@ -256,6 +274,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         ReActAgentConfig effectiveConfig = newConfig == null ? createDefaultConfig() : newConfig;
         this.config = effectiveConfig;
         setConfig(effectiveConfig);
+        this.toolResultGuard = newToolResultGuard(effectiveConfig);
 
         if (!Objects.equals(oldConfig.getModelProvider(), effectiveConfig.getModelProvider())
                 || !Objects.equals(oldConfig.getApiKey(), effectiveConfig.getApiKey())
@@ -844,7 +863,10 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             ToolCall toolCall = toolCalls.get(i);
             AbilityManager.ExecutionResult result = i < results.size() ? results.get(i) : null;
             if (result != null && result.toolMessage() != null) {
-                context.addMessages(result.toolMessage()).toCompletableFuture().join();
+                // The model context receives a guarded copy; the raw message stays on the
+                // execution result for northbound events and outcome classification.
+                context.addMessages(toolResultGuard.guard(toolCall.getName(), result.toolMessage()))
+                        .toCompletableFuture().join();
             }
             List<AbilityManager.ExecutionResult> perToolResults =
                     result == null ? List.of() : List.of(result);
@@ -1376,7 +1398,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 Object value = externalToolMessageValue(externalResult);
                 ToolMessage message = new ToolMessage(AbilityManager.buildToolMessageContent(value),
                         toolCall.getId(), toolCall.getName());
-                context.addMessages(message).toCompletableFuture().join();
+                context.addMessages(toolResultGuard.guard(toolCall.getName(), message))
+                        .toCompletableFuture().join();
                 results.add(new AbilityManager.ExecutionResult(value, message));
                 continue;
             }
