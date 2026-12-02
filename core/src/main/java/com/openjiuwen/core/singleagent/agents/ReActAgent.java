@@ -492,16 +492,20 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     AgentCallbackEvent.ON_MODEL_EXCEPTION,
                     new Rails.RailedOperation() {
                         /**
+                         * 重试时先读取恢复后的会话历史，让 Rail 编辑本次要发送的请求。
+                         */
+                        @Override
+                        public void beforeAttempt() {
+                            if (ctx.getRetryAttempt() > 0) {
+                                prepareModelRequest(ctx);
+                            }
+                        }
+
+                        /**
                          * {@inheritDoc}
                          */
                         @Override
                         public Object execute() {
-                            // On Rails.run retries (e.g. overflow compress+requestRetry),
-                            // rebuild from ModelContext so the provider sees the
-                            // post-recovery snapshot rather than the pre-failure one.
-                            if (ctx.getRetryAttempt() > 0) {
-                                prepareModelRequest(ctx);
-                            }
                             return doRailedModelCall(ctx);
                         }
 
