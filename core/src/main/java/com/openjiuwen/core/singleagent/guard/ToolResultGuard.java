@@ -62,6 +62,9 @@ public final class ToolResultGuard {
     private static final String OPEN_LOOKALIKES = "\u2329\u3008\u300A\u27E8\u276E\u00AB\u2039\u226A\u02C2";
     private static final String CLOSE_LOOKALIKES = "\u232A\u3009\u300B\u27E9\u276F\u00BB\u203A\u226B\u02C3";
 
+    /** Symbols kept verbatim when a tool name is copied into the boundary header. */
+    private static final String HEADER_SAFE_SYMBOLS = "_-.:/@";
+
     /**
      * Index-aligned with {@link #LETTER_LOOKALIKE_TARGETS}: Cyrillic and Greek letters that
      * read as Latin in the tag words (including {@code п}/{@code у}/{@code г} and
@@ -231,7 +234,7 @@ public final class ToolResultGuard {
             char c = toolName.charAt(i);
             boolean isLetter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
             boolean isDigit = c >= '0' && c <= '9';
-            boolean isSymbol = "_-.:/@".indexOf(c) >= 0;
+            boolean isSymbol = HEADER_SAFE_SYMBOLS.indexOf(c) >= 0;
             safe.append(isLetter || isDigit || isSymbol ? c : '_');
         }
         return safe.toString();
@@ -261,9 +264,18 @@ public final class ToolResultGuard {
      * every replacement verbatim.
      */
     private static final class Skeleton {
+        /** Initial length of the maps from skeleton indexes back to original offsets. */
+        private static final int SKELETON_INDEX_CAPACITY = 64;
+
+        /** Code points below this are single ASCII characters and skip NFKC folding. */
+        private static final int ASCII_CODE_POINT_LIMIT = 0x80;
+
+        /** Distance from an ASCII uppercase letter to the matching lowercase letter. */
+        private static final int ASCII_CASE_OFFSET = 'a' - 'A';
+
         private final StringBuilder text = new StringBuilder();
-        private int[] starts = new int[64];
-        private int[] ends = new int[64];
+        private int[] starts = new int[SKELETON_INDEX_CAPACITY];
+        private int[] ends = new int[SKELETON_INDEX_CAPACITY];
         private int size;
 
         static Skeleton of(String content) {
@@ -275,7 +287,7 @@ public final class ToolResultGuard {
                 if (isInvisible(codePoint)) {
                     continue;
                 }
-                if (codePoint < 0x80) {
+                if (codePoint < ASCII_CODE_POINT_LIMIT) {
                     skeleton.append(skeletonChar((char) codePoint), start, offset);
                     continue;
                 }
@@ -309,7 +321,7 @@ public final class ToolResultGuard {
 
         private static char skeletonChar(char c) {
             if (c >= 'A' && c <= 'Z') {
-                return (char) (c + 32);
+                return (char) (c + ASCII_CASE_OFFSET);
             }
             if (isSeparator(c)) {
                 return '_';
