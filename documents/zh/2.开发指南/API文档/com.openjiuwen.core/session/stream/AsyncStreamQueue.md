@@ -14,7 +14,7 @@ public class AsyncStreamQueue
 | --- | --- |
 | `public static final long DEFAULT_SEND_ATTEMPT_TIMEOUT_MS = 200` | 单次发送尝试的默认超时时间，单位毫秒。 |
 | `public static final int DEFAULT_MAX_SEND_RETRIES = 5` | 发送失败后的默认最大重试次数。 |
-| `public static final long DEFAULT_RECEIVE_TIMEOUT_MS = TimeoutConstants.BLOCKING_QUEUE_MS` | 默认接收超时时间，取自 `TimeoutConstants.BLOCKING_QUEUE_MS`（默认 60s，可通过 `-Dopenjiuwen.timeout.blocking-queue-ms` 覆盖）。`receive` 不再支持无限等待。 |
+| `public static final long DEFAULT_RECEIVE_TIMEOUT_MS = TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS` | 内置默认接收超时（60s）。`receive()` / 非正 `receive(long)` 实际回落到 `TimeoutConstants.blockingQueueMs()`（可通过 `-Dopenjiuwen.timeout.blocking-queue-ms` 覆盖）。不再支持无限等待。 |
 | `public static final long DEFAULT_CLOSE_TIMEOUT_MS = 5000` | 默认关闭超时时间，单位毫秒。 |
 
 ## 构造方法

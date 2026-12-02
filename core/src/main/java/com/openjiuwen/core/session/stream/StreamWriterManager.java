@@ -27,8 +27,6 @@ import java.util.function.Consumer;
  * @since 0.1.7
  */
 public class StreamWriterManager {
-    private static final long DEFAULT_FRAME_TIMEOUT = TimeoutConstants.BLOCKING_QUEUE_MS;
-
     private final StreamEmitter streamEmitter;
     private final List<StreamMode> defaultModes;
 
@@ -110,8 +108,9 @@ public class StreamWriterManager {
      * @since 0.1.7
      */
     public void streamOutput(long firstFrameTimeoutMs, long timeoutMs, boolean needClose, Consumer<Object> consumer) {
-        long effectiveFirstFrameTimeoutMs = firstFrameTimeoutMs > 0 ? firstFrameTimeoutMs : DEFAULT_FRAME_TIMEOUT;
-        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_FRAME_TIMEOUT;
+        long defaultFrameTimeoutMs = TimeoutConstants.blockingQueueMs();
+        long effectiveFirstFrameTimeoutMs = firstFrameTimeoutMs > 0 ? firstFrameTimeoutMs : defaultFrameTimeoutMs;
+        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : defaultFrameTimeoutMs;
         boolean isFirstFrame = true;
         while (true) {
             Object data;
@@ -149,7 +148,8 @@ public class StreamWriterManager {
      * @since 0.1.7
      */
     public void streamOutput(Consumer<Object> consumer) {
-        streamOutput(DEFAULT_FRAME_TIMEOUT, DEFAULT_FRAME_TIMEOUT, true, consumer);
+        long defaultFrameTimeoutMs = TimeoutConstants.blockingQueueMs();
+        streamOutput(defaultFrameTimeoutMs, defaultFrameTimeoutMs, true, consumer);
     }
 
     /**
@@ -159,7 +159,17 @@ public class StreamWriterManager {
      * @since 0.1.7
      */
     public Iterator<Object> streamIterator() {
-        return streamIterator(DEFAULT_FRAME_TIMEOUT, DEFAULT_FRAME_TIMEOUT, true);
+        long defaultFrameTimeoutMs = TimeoutConstants.blockingQueueMs();
+        return streamIterator(defaultFrameTimeoutMs, defaultFrameTimeoutMs, true);
+    }
+
+    /**
+     * Current default frame interval from {@link TimeoutConstants#blockingQueueMs()}.
+     *
+     * @return the default frame timeout in milliseconds
+     */
+    long frameTimeoutMillis() {
+        return TimeoutConstants.blockingQueueMs();
     }
 
     /**
@@ -172,8 +182,9 @@ public class StreamWriterManager {
      * @since 0.1.7
      */
     public Iterator<Object> streamIterator(long firstFrameTimeoutMs, long timeoutMs, boolean needClose) {
-        long effectiveFirstFrameTimeoutMs = firstFrameTimeoutMs > 0 ? firstFrameTimeoutMs : DEFAULT_FRAME_TIMEOUT;
-        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_FRAME_TIMEOUT;
+        long defaultFrameTimeoutMs = TimeoutConstants.blockingQueueMs();
+        long effectiveFirstFrameTimeoutMs = firstFrameTimeoutMs > 0 ? firstFrameTimeoutMs : defaultFrameTimeoutMs;
+        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : defaultFrameTimeoutMs;
         return new Iterator<>() {
             private boolean firstFrame = true;
             private boolean done = false;

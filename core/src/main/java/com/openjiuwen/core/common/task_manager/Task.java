@@ -298,7 +298,7 @@ public class Task {
             // stuck in the executor cannot block forever. On expiry, log to PERFORMANCE and
             // raise a recoverable ExecutionError so the caller can retry / re-plan.
             return doneFuture.get(
-                    TimeoutConstants.FUTURE_MS,
+                    TimeoutConstants.futureMs(),
                     TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             throw e;
@@ -311,7 +311,7 @@ public class Task {
         } catch (TimeoutException e) {
             Loggers.PERFORMANCE.warning(
                     "Task.waitFor future get timeout after {}ms, task_id={}",
-                    TimeoutConstants.FUTURE_MS, taskId);
+                    TimeoutConstants.futureMs(), taskId);
             // Cancel the underlying task before raising, so the executor is not left
             // running the Callable in the background (which would cause double-execution of
             // side effects — tool calls, writes — if the caller retries per the recoverable
@@ -319,7 +319,7 @@ public class Task {
             cancel(false, "wait_for_future_timeout", "task_manager");
             throw new ExecutionError(
                     StatusCode.TASK_WAIT_FOR_FUTURE_TIMEOUT,
-                    Map.of("timeout", TimeoutConstants.FUTURE_MS,
+                    Map.of("timeout", TimeoutConstants.futureMs(),
                             "task_id", String.valueOf(taskId)));
         }
     }

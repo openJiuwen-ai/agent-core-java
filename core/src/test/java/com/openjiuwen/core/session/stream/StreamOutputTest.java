@@ -190,9 +190,11 @@ class StreamOutputTest {
     void testReceiveDefaultsWiredToFrameworkTimeout() {
         // -1 previously meant "block forever" (take()); the default must now resolve
         // to the framework blocking-queue timeout so consumers can never hang.
-        assertTrue(AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS > 0,
-                "DEFAULT_RECEIVE_TIMEOUT_MS must be positive, got " + AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS);
-        assertEquals(TimeoutConstants.BLOCKING_QUEUE_MS, AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS);
+        assertEquals(TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS, AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS);
+        assertEquals(TimeoutConstants.blockingQueueMs(), manager.frameTimeoutMillis());
+        assertEquals(TimeoutConstants.blockingQueueMs(),
+                emitter.getStreamQueue().receiveTimeoutMillis());
+        assertTrue(AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS > 0);
     }
 
     @Test

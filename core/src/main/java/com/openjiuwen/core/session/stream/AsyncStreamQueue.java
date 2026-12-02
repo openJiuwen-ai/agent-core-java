@@ -37,14 +37,14 @@ public class AsyncStreamQueue {
     /**
      * DEFAULT_RECEIVE_TIMEOUT_MS.
      * <p>
-     * Non-positive caller values no longer mean "block forever": {@link #receive(long)}
-     * always falls back to this timeout when the caller does not supply a positive one.
-     * Defaults to {@link TimeoutConstants#BLOCKING_QUEUE_MS} and can be overridden via
-     * {@code -Dopenjiuwen.timeout.blocking-queue-ms=...}.
+     * Builtin receive timeout (60s). The effective default used by {@link #receive()} /
+     * non-positive {@link #receive(long)} is {@link TimeoutConstants#blockingQueueMs()},
+     * which honors {@code -Dopenjiuwen.timeout.blocking-queue-ms}. Prefer that method (or
+     * {@link #receive()}) over this constant when the startup override must apply.
      *
      * @since 0.1.7
      */
-    public static final long DEFAULT_RECEIVE_TIMEOUT_MS = TimeoutConstants.BLOCKING_QUEUE_MS;
+    public static final long DEFAULT_RECEIVE_TIMEOUT_MS = TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS;
 
     /**
      * DEFAULT_CLOSE_TIMEOUT_MS.
@@ -257,7 +257,7 @@ public class AsyncStreamQueue {
     /**
      * Receive data from the queue.
      * <p>
-     * Non-positive {@code timeoutMs} falls back to {@link #DEFAULT_RECEIVE_TIMEOUT_MS}
+     * Non-positive {@code timeoutMs} falls back to {@link TimeoutConstants#blockingQueueMs()}
      * instead of blocking forever, so a consumer can never hang on a producer that
      * died without closing the stream. Callers treat {@code null} as a timeout.
      *
@@ -270,7 +270,7 @@ public class AsyncStreamQueue {
             throw new IllegalStateException("StreamQueue is already isClosed");
         }
 
-        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_RECEIVE_TIMEOUT_MS;
+        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : TimeoutConstants.blockingQueueMs();
         try {
             return streamQueue.poll(effectiveTimeoutMs, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
@@ -287,7 +287,16 @@ public class AsyncStreamQueue {
      * @since 0.1.7
      */
     public Object receive() {
-        return receive(DEFAULT_RECEIVE_TIMEOUT_MS);
+        return receive(TimeoutConstants.blockingQueueMs());
+    }
+
+    /**
+     * Current default receive timeout from {@link TimeoutConstants#blockingQueueMs()}.
+     *
+     * @return the receive timeout in milliseconds
+     */
+    long receiveTimeoutMillis() {
+        return TimeoutConstants.blockingQueueMs();
     }
 
     /**

@@ -950,7 +950,7 @@ public class Workflow {
                     // stuck workflow execution cannot hang the stream consumer thread
                     // indefinitely.
                     executionFuture.get(
-                            TimeoutConstants.FUTURE_MS,
+                            TimeoutConstants.futureMs(),
                             TimeUnit.MILLISECONDS);
                 } catch (CancellationException e) {
                     RuntimeException error = executionError.get();
@@ -974,7 +974,7 @@ public class Workflow {
                 } catch (TimeoutException e) {
                     // Framework-default future timeout kicked in. Log to PERFORMANCE and raise
                     // a recoverable WorkflowError so the caller can retry / re-plan.
-                    long timeoutMs = TimeoutConstants.FUTURE_MS;
+                    long timeoutMs = TimeoutConstants.futureMs();
                     Loggers.PERFORMANCE.warning(
                             "Workflow.waitForExecution future get timeout after {}ms", timeoutMs);
                     throw ErrorHelper.buildError(StatusCode.WORKFLOW_EXECUTION_TIMEOUT,
@@ -1641,7 +1641,7 @@ public class Workflow {
         if (remainingExecutionMs < 0) {
             // No execution deadline: fall back to the framework default so the receive
             // never blocks forever (and timeout errors report the value actually waited).
-            return configuredTimeoutMs > 0 ? configuredTimeoutMs : TimeoutConstants.BLOCKING_QUEUE_MS;
+            return configuredTimeoutMs > 0 ? configuredTimeoutMs : TimeoutConstants.blockingQueueMs();
         }
         long cappedExecutionMs = Math.max(1L, remainingExecutionMs);
         if (configuredTimeoutMs <= 0) {

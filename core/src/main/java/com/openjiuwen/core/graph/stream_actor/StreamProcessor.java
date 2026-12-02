@@ -188,12 +188,12 @@ public class StreamProcessor {
         // the stream-in worker thread indefinitely. On expiry, log + return null so the
         // caller's loop exits rather than the whole thread dying silently.
         StreamPayload payload = queue.poll(
-                TimeoutConstants.BLOCKING_QUEUE_MS,
+                TimeoutConstants.blockingQueueMs(),
                 TimeUnit.MILLISECONDS);
         if (payload == null) {
             Loggers.PERFORMANCE.warning(
                     "StreamProcessor main loop queue poll timeout after {}ms, node_id={}",
-                    TimeoutConstants.BLOCKING_QUEUE_MS, nodeId);
+                    TimeoutConstants.blockingQueueMs(), nodeId);
         }
         return payload;
     }
@@ -454,7 +454,7 @@ public class StreamProcessor {
                         // iterQueue.poll() falls back to the framework default blocking-queue
                         // timeout when no explicit caller timeout is supplied, so iterator
                         // consumers are not hung even after the upstream finishes abnormally.
-                        long pollMs = TimeoutConstants.BLOCKING_QUEUE_MS;
+                        long pollMs = TimeoutConstants.blockingQueueMs();
                         msg = iterQueue.poll(pollMs, TimeUnit.MILLISECONDS);
                         if (msg == null) {
                             Loggers.PERFORMANCE.warning(
@@ -483,7 +483,7 @@ public class StreamProcessor {
                         done = true;
                         throw new GraphError(
                                 StatusCode.STREAM_PROCESSOR_QUEUE_TIMEOUT,
-                                Map.of("timeout", TimeoutConstants.BLOCKING_QUEUE_MS,
+                                Map.of("timeout", TimeoutConstants.blockingQueueMs(),
                                         "node_id", nodeId, "kPath", kPath));
                     }
                     logger.debug("Receive chunk of [{}.{}]", nodeId, kPath);
