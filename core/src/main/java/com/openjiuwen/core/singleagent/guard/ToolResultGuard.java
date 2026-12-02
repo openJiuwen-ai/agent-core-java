@@ -33,10 +33,13 @@ import java.util.regex.Pattern;
 public final class ToolResultGuard {
     /** Opening boundary; arguments are the random id and the source tool name. */
     public static final String START_TAG = "<<<START_UNTRUSTED_CONTENT id=%s source_tool=%s>>>";
+
     /** Closing boundary; argument is the random id shared with {@link #START_TAG}. */
     public static final String END_TAG = "<<<END_UNTRUSTED_CONTENT id=%s>>>";
+
     /** Replaces a forged boundary tag found inside tool output. */
     public static final String SANITIZED_MARKER = "[[MARKER_SANITIZED]]";
+
     /** Replaces the whole tool result when the pipeline itself fails. */
     public static final String WITHHELD_MARKER = "[[TOOL_RESULT_WITHHELD: guard pipeline failed]]";
 
@@ -52,10 +55,12 @@ public final class ToolResultGuard {
      */
     private static final Pattern FORGED_BOUNDARY = Pattern.compile(
             "<+_*(?:start|end)_*un_*trusted_*content(?:[^<>]{0,64}>+)?");
+
     /** Separator characters rendered as {@code _} on the skeleton, besides whitespace, dashes and connectors. */
     private static final String SEPARATORS = "_-.*~+=:;,/\\·•‧⋅";
     private static final String OPEN_LOOKALIKES = "\u2329\u3008\u300A\u27E8\u276E\u00AB\u2039\u226A\u02C2";
     private static final String CLOSE_LOOKALIKES = "\u232A\u3009\u300B\u27E9\u276F\u00BB\u203A\u226B\u02C3";
+
     /** Index-aligned with {@link #LETTER_LOOKALIKE_TARGETS}: Cyrillic and Greek letters that read as Latin. */
     private static final String LETTER_LOOKALIKE_SOURCES =
             "\u0430\u0441\u0435\u0456\u0581\u043E\u0440\u0455\u0442\u0445\u0501"
@@ -219,10 +224,10 @@ public final class ToolResultGuard {
         StringBuilder safe = new StringBuilder(toolName.length());
         for (int i = 0; i < toolName.length(); i++) {
             char c = toolName.charAt(i);
-            boolean letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-            boolean digit = c >= '0' && c <= '9';
-            boolean symbol = "_-.:/@".indexOf(c) >= 0;
-            safe.append(letter || digit || symbol ? c : '_');
+            boolean isLetter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            boolean isDigit = c >= '0' && c <= '9';
+            boolean isSymbol = "_-.:/@".indexOf(c) >= 0;
+            safe.append(isLetter || isDigit || isSymbol ? c : '_');
         }
         return safe.toString();
     }
@@ -280,7 +285,12 @@ public final class ToolResultGuard {
             return skeleton;
         }
 
-        /** Fold one non-ASCII code point: bracket look-alikes first, then NFKC and lower-case. */
+        /**
+         * Fold one non-ASCII code point: bracket look-alikes first, then NFKC and lower-case.
+         *
+         * @param codePoint the code point to fold
+         * @return the folded form used on the detection skeleton
+         */
         private static String normalize(int codePoint) {
             if (OPEN_LOOKALIKES.indexOf(codePoint) >= 0) {
                 return "<";

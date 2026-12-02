@@ -201,7 +201,11 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private ContextEngineConfig appliedContextEngineConfig;
     private volatile Model llm;
     private volatile ImageMaterialProvider materialProvider;
-    /** Isolates untrusted tool results before they enter the context; rebuilt on {@link #configure(ReActAgentConfig)}. */
+
+    /**
+     * Isolates untrusted tool results before they enter the context; rebuilt on
+     * {@link #configure(ReActAgentConfig)}.
+     */
     private volatile ToolResultGuard toolResultGuard;
     private SystemPromptBuilder promptBuilder = new SystemPromptBuilder();
     private SystemPromptBuilder systemPromptBuilder = promptBuilder;

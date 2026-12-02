@@ -5,6 +5,7 @@
 package com.openjiuwen.core.singleagent.guard;
 
 import com.openjiuwen.core.common.logging.Loggers;
+
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -36,6 +37,7 @@ public class ToolResultGuardConfig {
     /** Classpath location of the shipped trust declarations. */
     public static final String DEFAULT_CONFIG_RESOURCE =
             "com/openjiuwen/core/singleagent/guard/tool_result_guard.yaml";
+
     /** Environment variable naming a trust declaration file that replaces the shipped one. */
     public static final String CONFIG_PATH_ENV = "OPENJIUWEN_TOOL_RESULT_GUARD_CONFIG";
 
@@ -56,11 +58,11 @@ public class ToolResultGuardConfig {
     /**
      * Create declarations.
      *
-     * @param enabled whether the guard pipeline runs at all
+     * @param isEnabled whether the guard pipeline runs at all
      * @param trustedTools tool names whose results bypass the pipeline
      */
-    public ToolResultGuardConfig(boolean enabled, Collection<String> trustedTools) {
-        this.enabled = enabled;
+    public ToolResultGuardConfig(boolean isEnabled, Collection<String> trustedTools) {
+        this.enabled = isEnabled;
         setTrustedTools(trustedTools);
     }
 
@@ -68,8 +70,8 @@ public class ToolResultGuardConfig {
         return enabled;
     }
 
-    public void setEnabled(boolean enabled) {
-        this.enabled = enabled;
+    public void setEnabled(boolean isEnabled) {
+        this.enabled = isEnabled;
     }
 
     /**
@@ -171,10 +173,12 @@ public class ToolResultGuardConfig {
     static ToolResultGuardConfig fromMap(Map<?, ?> raw) {
         ToolResultGuardConfig config = new ToolResultGuardConfig();
         Object enabled = raw.get(ENABLED_KEY);
-        if (enabled instanceof Boolean flag) {
-            config.setEnabled(flag);
+        if (enabled instanceof Boolean isEnabledFlag) {
+            config.setEnabled(isEnabledFlag);
         } else if (enabled != null) {
             throw new IllegalArgumentException(ENABLED_KEY + " must be a boolean: " + enabled);
+        } else {
+            // Key absent: keep the constructor default (guard on).
         }
         Object trusted = raw.get(TRUSTED_TOOLS_KEY);
         if (trusted instanceof List<?> list) {
@@ -185,6 +189,8 @@ public class ToolResultGuardConfig {
                     .toList());
         } else if (trusted != null) {
             throw new IllegalArgumentException(TRUSTED_TOOLS_KEY + " must be a list: " + trusted);
+        } else {
+            // Key absent: keep the constructor default (nothing trusted).
         }
         return config;
     }
