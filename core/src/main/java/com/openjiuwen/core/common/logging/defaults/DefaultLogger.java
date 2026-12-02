@@ -44,7 +44,7 @@ import java.util.logging.LogRecord;
  * <ul>
  *   <li>Console and file output through the active SLF4J provider</li>
  *   <li>Structured event logging via JSON serialization</li>
- *   <li>Session and trace correlation in structured events, with the active trace ID in MDC</li>
+ *   <li>Separate session and trace IDs in structured events, with legacy session correlation in MDC</li>
  *   <li>Control character sanitization</li>
  * </ul>
  */
@@ -311,8 +311,7 @@ public class DefaultLogger implements LoggerProtocol {
     }
 
     private void setMdc() {
-        currentTraceId().ifPresentOrElse(traceId -> MDC.put("trace_id", traceId),
-            () -> MDC.remove("trace_id"));
+        MDC.put("trace_id", LoggingUtils.getSessionId());
         MDC.put("member_id", LoggingUtils.getMemberId());
         MDC.put("log_type", logType);
     }

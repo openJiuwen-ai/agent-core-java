@@ -6,7 +6,6 @@ package com.openjiuwen.core.common.logging;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -114,16 +113,12 @@ class DefaultLoggerIdentityTest {
     }
 
     @Test
-    void usesOnlyTheActiveTraceIdInPlainLogMdc() {
+    void preservesLegacySessionIdInPlainLogMdc() {
         LoggingUtils.setSessionId("plain-log-session");
         Logger backend = mock(Logger.class);
         when(backend.isInfoEnabled()).thenReturn(true);
         doAnswer(call -> {
-            if ("with trace".equals(call.getArgument(0))) {
-                assertEquals(FIRST_TRACE, MDC.get("trace_id"));
-            } else {
-                assertNull(MDC.get("trace_id"));
-            }
+            assertEquals("plain-log-session", MDC.get("trace_id"));
             return null;
         }).when(backend).info(anyString(), any(Object[].class));
         try (MockedStatic<LoggerFactory> factory = mockStatic(LoggerFactory.class)) {
