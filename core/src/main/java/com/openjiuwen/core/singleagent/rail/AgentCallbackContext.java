@@ -6,6 +6,7 @@ package com.openjiuwen.core.singleagent.rail;
 
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.singleagent.BaseAgent;
 
@@ -14,6 +15,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Unified context object passed to rail/callback hooks.
@@ -54,6 +57,35 @@ public class AgentCallbackContext {
     private int iteration = -1;
     private int maxIterations;
     private AgentTerminationReason terminationReason;
+    private transient ToolBodySequence toolBodySequence;
+
+    private synchronized ToolBodySequence toolBodySequence() {
+        if (toolBodySequence == null) {
+            toolBodySequence = new ToolBodySequence();
+        }
+        return toolBodySequence;
+    }
+
+    /**
+     * Shares the execution sequence with the owning invocation.
+     *
+     * @param parent owning invocation context
+     */
+    public void inheritToolBodySequence(AgentCallbackContext parent) {
+        toolBodySequence = parent.toolBodySequence();
+    }
+
+    /**
+     * Reserves an identity for the selected session-local tool after rail rewrites.
+     *
+     * @param call resolved tool call
+     * @return identity to pass to the tool body
+     */
+    public ToolBodyExecutionIdentity reserveToolBodyIdentity(ToolCall call) {
+        ToolBodySequence sequence = toolBodySequence();
+        return new ToolBodyExecutionIdentity(sequence.invocationId, sequence.ordinal.getAndIncrement(),
+                getRetryAttempt(), call.getId(), call.getName());
+    }
 
     public AgentCallbackContext() {
     }
@@ -424,5 +456,10 @@ public class AgentCallbackContext {
             }
             return callbackContext;
         }
+    }
+
+    private static final class ToolBodySequence {
+        private final String invocationId = UUID.randomUUID().toString();
+        private final AtomicInteger ordinal = new AtomicInteger();
     }
 }
