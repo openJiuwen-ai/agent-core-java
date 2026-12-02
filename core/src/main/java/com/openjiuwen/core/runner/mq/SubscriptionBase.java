@@ -29,14 +29,21 @@ public abstract class SubscriptionBase {
      * Pause fetching so the broker or local buffer retains unconsumed messages.
      */
     public void pause() {
+        // No-op until a subclass can retain unconsumed messages.
     }
 
     /**
      * Resume fetching after {@link #pause()}.
      */
     public void resume() {
+        // No-op until a subclass can resume fetching.
     }
 
+    /**
+     * Reports whether fetching is paused.
+     *
+     * @return {@code false} until a subclass tracks pause state
+     */
     public boolean isPaused() {
         return false;
     }
@@ -47,8 +54,14 @@ public abstract class SubscriptionBase {
      * @param prefetch target prefetch size
      */
     public void setPrefetch(int prefetch) {
+        // No-op until a subclass stores the prefetch hint.
     }
 
+    /**
+     * Returns the prefetch hint currently applied.
+     *
+     * @return {@code 0} until a subclass stores a prefetch size
+     */
     public int getPrefetch() {
         return 0;
     }

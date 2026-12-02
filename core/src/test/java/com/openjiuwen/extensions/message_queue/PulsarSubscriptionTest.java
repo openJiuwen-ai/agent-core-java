@@ -4,9 +4,12 @@
 
 package com.openjiuwen.extensions.message_queue;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.openjiuwen.core.runner.drunner.dmessage_queue.MessageSerializer;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DMessageType;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DmqRequestMessage;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -22,11 +25,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
 class PulsarSubscriptionTest {
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+        return new Thread(runnable, "pulsar-subscription-test");
+    });
 
     @AfterEach
     void tearDown() {
@@ -147,6 +150,7 @@ class PulsarSubscriptionTest {
 
         @Override
         public void close() {
+            // The test shuts the executor down in tearDown.
         }
     }
 

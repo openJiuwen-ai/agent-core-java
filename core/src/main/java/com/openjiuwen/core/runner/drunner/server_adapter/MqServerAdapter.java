@@ -135,19 +135,24 @@ public class MqServerAdapter {
         return runningTasks.size();
     }
 
+    /**
+     * Reports adapter health, including a fresh backpressure sample.
+     *
+     * @return status fields for this adapter
+     */
     public Map<String, Object> status() {
         int depth = subscription == null ? 0 : subscription.queuedDepth();
         BackpressureController controller = backpressureController;
         if (controller == null) {
             return DistributedRunner.status(runningTasks.size(), depth);
         }
-        Map<String, Object> status = new LinkedHashMap<>();
-        status.put("started", active);
-        status.put("adapter_id", adapterId);
-        status.put("running_agents", runningTasks.size());
-        status.put("queue_depth", depth);
-        status.put("backpressure", controller.evaluate(runningTasks.size(), depth).toMap());
-        return status;
+        Map<String, Object> health = new LinkedHashMap<>();
+        health.put("started", active);
+        health.put("adapter_id", adapterId);
+        health.put("running_agents", runningTasks.size());
+        health.put("queue_depth", depth);
+        health.put("backpressure", controller.evaluate(runningTasks.size(), depth).toMap());
+        return health;
     }
 
     void setBackpressureController(BackpressureController controller) {

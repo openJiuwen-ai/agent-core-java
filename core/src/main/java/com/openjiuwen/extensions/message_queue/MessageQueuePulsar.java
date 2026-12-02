@@ -253,9 +253,11 @@ public class MessageQueuePulsar extends MessageQueueBase {
         void acknowledge(PulsarMessage message) throws Exception;
 
         default void pause() {
+            // Optional broker pause. Callers also skip receive while paused.
         }
 
         default void resume() {
+            // Optional broker resume. Callers start receive again after resume.
         }
     }
 

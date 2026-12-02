@@ -4,6 +4,8 @@
 
 package com.openjiuwen.core.runner.drunner.server_adapter;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.runner.BackpressureConfig;
 import com.openjiuwen.core.runner.drunner.backpressure.BackpressureController;
@@ -15,6 +17,7 @@ import com.openjiuwen.core.runner.drunner.dmessage_queue.message.ResultType;
 import com.openjiuwen.core.runner.mq.MessageQueueBase;
 import com.openjiuwen.core.runner.mq.QueueMessage;
 import com.openjiuwen.core.runner.mq.SubscriptionBase;
+
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -22,8 +25,6 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-
-import static org.assertj.core.api.Assertions.assertThat;
 
 class MqServerAdapterBackpressureTest {
 
@@ -232,10 +233,12 @@ class MqServerAdapterBackpressureTest {
 
         @Override
         public void start() {
+            // Unused by these tests; the adapter is driven through handleMessage.
         }
 
         @Override
         public void stop() {
+            // Unused by these tests.
         }
 
         @Override
@@ -245,6 +248,7 @@ class MqServerAdapterBackpressureTest {
 
         @Override
         public void unsubscribe(String topic) {
+            // Unused by these tests.
         }
 
         @Override

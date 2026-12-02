@@ -19,6 +19,9 @@ public final class RuntimeLoadSampler implements LoadSampler {
     private final MemoryMXBean memoryMxBean;
     private final OperatingSystemMXBean operatingSystemMxBean;
 
+    /**
+     * Samples heap and process CPU from the platform management beans.
+     */
     public RuntimeLoadSampler() {
         this(ManagementFactory.getMemoryMXBean(), ManagementFactory.getOperatingSystemMXBean());
     }
@@ -28,6 +31,9 @@ public final class RuntimeLoadSampler implements LoadSampler {
         this.operatingSystemMxBean = operatingSystemMxBean;
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public double memoryUsageRatio() {
         if (memoryMxBean == null) {
@@ -44,6 +50,9 @@ public final class RuntimeLoadSampler implements LoadSampler {
         return clampRatio((double) heap.getUsed() / (double) max);
     }
 
+    /**
+     * {@inheritDoc}
+     */
     @Override
     public double cpuLoadRatio() {
         if (operatingSystemMxBean == null) {

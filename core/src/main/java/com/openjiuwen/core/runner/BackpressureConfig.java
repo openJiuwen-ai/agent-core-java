@@ -58,6 +58,11 @@ public class BackpressureConfig {
     @JsonProperty("sustained_overload_millis")
     private long sustainedOverloadMillis = 3000L;
 
+    /**
+     * Copies these thresholds.
+     *
+     * @return a configuration with the same values
+     */
     public BackpressureConfig copy() {
         return BackpressureConfig.builder()
                 .enabled(enabled)

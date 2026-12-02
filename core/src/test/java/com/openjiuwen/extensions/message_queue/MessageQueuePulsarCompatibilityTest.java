@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -43,7 +44,8 @@ class MessageQueuePulsarCompatibilityTest {
     @Test
     void pulsarExtensionShouldDispatchSerializedDistributedMessages() throws Exception {
         FakePulsarClientFactory factory = new FakePulsarClientFactory();
-        MessageQueuePulsar mq = new MessageQueuePulsar(PulsarConfig.builder().url("pulsar://fake").build(), factory, 10);
+        MessageQueuePulsar mq = new MessageQueuePulsar(
+                PulsarConfig.builder().url("pulsar://fake").build(), factory, 10);
         mq.start();
 
         SubscriptionBase subscription = mq.subscribe("reply-topic");
@@ -77,7 +79,8 @@ class MessageQueuePulsarCompatibilityTest {
     @Test
     void pulsarExtensionShouldRoundTripRequestMessages() throws Exception {
         FakePulsarClientFactory factory = new FakePulsarClientFactory();
-        MessageQueuePulsar mq = new MessageQueuePulsar(PulsarConfig.builder().url("pulsar://fake").build(), factory, 10);
+        MessageQueuePulsar mq = new MessageQueuePulsar(
+                PulsarConfig.builder().url("pulsar://fake").build(), factory, 10);
         mq.start();
 
         SubscriptionBase subscription = mq.subscribe("agent-topic");
@@ -110,7 +113,8 @@ class MessageQueuePulsarCompatibilityTest {
     @Test
     void pulsarSubscriptionPauseStopsFetchingUntilResume() throws Exception {
         FakePulsarClientFactory factory = new FakePulsarClientFactory();
-        MessageQueuePulsar mq = new MessageQueuePulsar(PulsarConfig.builder().url("pulsar://fake").build(), factory, 10);
+        MessageQueuePulsar mq = new MessageQueuePulsar(
+                PulsarConfig.builder().url("pulsar://fake").build(), factory, 10);
         mq.start();
 
         SubscriptionBase subscription = mq.subscribe("agent-topic");
@@ -147,74 +151,103 @@ class MessageQueuePulsarCompatibilityTest {
 
         @Override
         public PulsarClient create(String url) {
-            return new PulsarClient() {
-                @Override
-                public PulsarConsumer subscribe(String topic, String subscriptionName, PulsarConsumerType consumerType) {
-                    BlockingQueue<byte[]> queue = topics.computeIfAbsent(topic, ignored -> new LinkedBlockingQueue<>());
-                    return new PulsarConsumer() {
-                        private volatile boolean paused;
+            return new FakePulsarClient(topics);
+        }
 
-                        @Override
-                        public PulsarMessage receive(long timeoutMillis) throws Exception {
-                            long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMillis);
-                            while (System.currentTimeMillis() < deadline) {
-                                if (paused) {
-                                    TimeUnit.MILLISECONDS.sleep(20L);
-                                    continue;
-                                }
-                                byte[] data = queue.poll(20L, TimeUnit.MILLISECONDS);
-                                if (data == null) {
-                                    continue;
-                                }
-                                if (paused) {
-                                    queue.offer(data);
-                                    continue;
-                                }
-                                return () -> data;
-                            }
-                            throw new java.util.concurrent.TimeoutException("no message");
-                        }
+        private static final class FakePulsarClient implements PulsarClient {
+            private final Map<String, BlockingQueue<byte[]>> topics;
 
-                        @Override
-                        public void acknowledge(PulsarMessage message) {
-                        }
+            private FakePulsarClient(Map<String, BlockingQueue<byte[]>> topics) {
+                this.topics = topics;
+            }
 
-                        @Override
-                        public void pause() {
-                            paused = true;
-                        }
+            @Override
+            public PulsarConsumer subscribe(String topic, String subscriptionName,
+                    PulsarConsumerType consumerType) {
+                BlockingQueue<byte[]> queue = topics.computeIfAbsent(topic, ignored -> new LinkedBlockingQueue<>());
+                return new FakePulsarConsumer(queue);
+            }
 
-                        @Override
-                        public void resume() {
-                            paused = false;
-                        }
+            @Override
+            public PulsarProducer createProducer(String topic) {
+                BlockingQueue<byte[]> queue = topics.computeIfAbsent(topic, ignored -> new LinkedBlockingQueue<>());
+                return new FakePulsarProducer(queue);
+            }
 
-                        @Override
-                        public void close() {
-                        }
-                    };
+            @Override
+            public void close() {
+                topics.clear();
+            }
+        }
+
+        private static final class FakePulsarConsumer implements PulsarConsumer {
+            private static final long POLL_SLICE_MILLIS = 20L;
+
+            private final BlockingQueue<byte[]> queue;
+            private volatile boolean isPaused;
+
+            private FakePulsarConsumer(BlockingQueue<byte[]> queue) {
+                this.queue = queue;
+            }
+
+            @Override
+            public PulsarMessage receive(long timeoutMillis) throws InterruptedException, TimeoutException {
+                long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMillis);
+                while (System.currentTimeMillis() < deadline) {
+                    if (isPaused) {
+                        TimeUnit.MILLISECONDS.sleep(POLL_SLICE_MILLIS);
+                        continue;
+                    }
+                    byte[] data = queue.poll(POLL_SLICE_MILLIS, TimeUnit.MILLISECONDS);
+                    if (data == null) {
+                        continue;
+                    }
+                    if (isPaused) {
+                        queue.offer(data);
+                        continue;
+                    }
+                    return () -> data;
                 }
+                throw new TimeoutException("no message");
+            }
 
-                @Override
-                public PulsarProducer createProducer(String topic) {
-                    BlockingQueue<byte[]> queue = topics.computeIfAbsent(topic, ignored -> new LinkedBlockingQueue<>());
-                    return new PulsarProducer() {
-                        @Override
-                        public void send(byte[] content, String partitionKey) {
-                            queue.add(content);
-                        }
+            @Override
+            public void acknowledge(PulsarMessage message) {
+                // The compatibility test only checks delivery, not acknowledgements.
+            }
 
-                        @Override
-                        public void close() {
-                        }
-                    };
-                }
+            @Override
+            public void pause() {
+                isPaused = true;
+            }
 
-                @Override
-                public void close() {
-                    topics.clear();
-                }
-            };
+            @Override
+            public void resume() {
+                isPaused = false;
+            }
+
+            @Override
+            public void close() {
+                // The queue is owned by the factory and cleared when the client closes.
+            }
+        }
+
+        private static final class FakePulsarProducer implements PulsarProducer {
+            private final BlockingQueue<byte[]> queue;
+
+            private FakePulsarProducer(BlockingQueue<byte[]> queue) {
+                this.queue = queue;
+            }
+
+            @Override
+            public void send(byte[] content, String partitionKey) {
+                queue.add(content);
+            }
+
+            @Override
+            public void close() {
+                // The queue is owned by the factory and cleared when the client closes.
+            }
         }
     }
 }

@@ -94,6 +94,12 @@ public class FakeMessageQueue extends MessageQueueBase {
         return topics.getOrDefault(topic, List.of()).size();
     }
 
+    /**
+     * Sums the local unconsumed depth of every subscription on the topic.
+     *
+     * @param topic subscription topic
+     * @return queued message count, or {@code 0} when the topic is unknown
+     */
     public int queuedDepth(String topic) {
         int depth = 0;
         for (FakeSubscription subscription : topics.getOrDefault(topic, List.of())) {

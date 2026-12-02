@@ -32,6 +32,11 @@ public record BackpressureStatus(
         String reason,
         long sampledAtMillis
 ) {
+    /**
+     * Builds the snapshot returned before any sample exists.
+     *
+     * @return a normal snapshot whose reason is {@code unavailable}
+     */
     public static BackpressureStatus unavailable() {
         return new BackpressureStatus(
                 BackpressureState.NORMAL,
@@ -45,6 +50,11 @@ public record BackpressureStatus(
                 System.currentTimeMillis());
     }
 
+    /**
+     * Copies this snapshot into the status map published by the runner.
+     *
+     * @return ordered status fields; never {@code null}
+     */
     public Map<String, Object> toMap() {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("state", state == null ? BackpressureState.NORMAL.name() : state.name());

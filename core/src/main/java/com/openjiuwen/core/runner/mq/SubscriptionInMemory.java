@@ -35,6 +35,9 @@ public class SubscriptionInMemory extends SubscriptionBase {
     private static final Logger LOGGER = LoggerFactory.getLogger(SubscriptionInMemory.class);
     private static final int DEFAULT_QUEUE_MAX_SIZE = 10_000;
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(120_000);
+    private static final int DEFAULT_PREFETCH = 32;
+    private static final long PAUSED_POLL_INTERVAL_MILLIS = 50L;
+    private static final long IDLE_POLL_INTERVAL_MILLIS = 200L;
 
     private final int queueMaxSize;
     private final Duration timeout;
@@ -42,7 +45,7 @@ public class SubscriptionInMemory extends SubscriptionBase {
     private BlockingQueue<QueueMessage> queue;
     private volatile boolean active;
     private volatile boolean paused;
-    private volatile int prefetch = 32;
+    private volatile int prefetch = DEFAULT_PREFETCH;
     private AsyncMessageHandler<Object, Object> handler;
     private ExecutorService consumerExecutor;
 
@@ -140,10 +143,10 @@ public class SubscriptionInMemory extends SubscriptionBase {
         while (active && handler != null) {
             try {
                 if (paused) {
-                    TimeUnit.MILLISECONDS.sleep(50L);
+                    TimeUnit.MILLISECONDS.sleep(PAUSED_POLL_INTERVAL_MILLIS);
                     continue;
                 }
-                QueueMessage message = queue.poll(200L, TimeUnit.MILLISECONDS);
+                QueueMessage message = queue.poll(IDLE_POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
                 if (message == null) {
                     continue;
                 }

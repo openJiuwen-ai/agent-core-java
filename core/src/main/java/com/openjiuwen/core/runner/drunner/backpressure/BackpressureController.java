@@ -30,6 +30,13 @@ public final class BackpressureController {
     private static final String REASON_QUEUE_DEPTH = "queue_depth";
     private static final String REASON_MEMORY = "memory";
     private static final String REASON_CPU = "cpu";
+    private static final String REASON_APPROACHING_LIMIT = "approaching_limit";
+    private static final String REASON_UNSPECIFIED = "backpressure";
+
+    private static final double NEAR_CAPACITY_RATIO = 0.7d;
+    private static final double NEAR_RESOURCE_RATIO = 0.8d;
+    private static final int DEFAULT_NORMAL_PREFETCH = 32;
+    private static final int DEFAULT_THROTTLED_PREFETCH = 1;
 
     private final BackpressureConfig config;
     private final LoadSampler loadSampler;
@@ -39,20 +46,43 @@ public final class BackpressureController {
     private long overloadSinceMillis = -1L;
     private volatile BackpressureStatus lastStatus = BackpressureStatus.unavailable();
 
+    /**
+     * Creates a controller that reads the system clock.
+     *
+     * @param config thresholds; a default configuration is used when null
+     * @param loadSampler host load source
+     */
     public BackpressureController(BackpressureConfig config, LoadSampler loadSampler) {
         this(config, loadSampler, System::currentTimeMillis);
     }
 
+    /**
+     * Creates a controller that reads the supplied clock.
+     *
+     * @param config thresholds; a default configuration is used when null
+     * @param loadSampler host load source
+     * @param clockMillis epoch-millis supplier; the system clock is used when null
+     */
     public BackpressureController(BackpressureConfig config, LoadSampler loadSampler, LongSupplier clockMillis) {
         this.config = config == null ? new BackpressureConfig() : config;
         this.loadSampler = Objects.requireNonNull(loadSampler, "loadSampler");
         this.clockMillis = clockMillis == null ? System::currentTimeMillis : clockMillis;
     }
 
+    /**
+     * Returns the thresholds used by this controller.
+     *
+     * @return backpressure configuration
+     */
     public BackpressureConfig config() {
         return config;
     }
 
+    /**
+     * Returns the snapshot most recently stored by {@link #evaluate}.
+     *
+     * @return last evaluated status, or an unavailable snapshot before the first sample
+     */
     public BackpressureStatus lastStatus() {
         return lastStatus;
     }
@@ -141,8 +171,14 @@ public final class BackpressureController {
         return status;
     }
 
+    /**
+     * Builds the rejection error returned to an upstream caller.
+     *
+     * @param reason machine-readable cause; a generic reason is used when blank
+     * @return error describing the rejection
+     */
     public static BaseError rejectError(String reason) {
-        String effectiveReason = reason == null || reason.isBlank() ? "backpressure" : reason;
+        String effectiveReason = reason == null || reason.isBlank() ? REASON_UNSPECIFIED : reason;
         return ErrorHelper.buildError(
                 StatusCode.DIST_MESSAGE_QUEUE_BACKPRESSURE_REJECTED,
                 "reason",
@@ -155,61 +191,37 @@ public final class BackpressureController {
             double memory,
             double cpu,
             long now) {
+        Sample sample = new Sample(runningAgents, queueDepth, memory, cpu, now);
         if (!config.isEnabled()) {
             overloadSinceMillis = -1L;
-            return new BackpressureStatus(
-                    BackpressureState.NORMAL,
-                    runningAgents,
-                    queueDepth,
-                    memory,
-                    cpu,
-                    positiveOrDefault(config.getNormalPrefetch(), 32),
-                    false,
-                    "",
-                    now);
+            int prefetch = positiveOrDefault(config.getNormalPrefetch(), DEFAULT_NORMAL_PREFETCH);
+            return snapshot(sample, BackpressureState.NORMAL, prefetch, false, "");
         }
+        Decision decision = decide(sample);
+        int prefetch = prefetchFor(decision.state());
+        boolean isPaused = isConsumptionPaused(decision.state(), sample.runningAgents(), prefetch);
+        return snapshot(sample, decision.state(), prefetch, isPaused, decision.reason());
+    }
 
-        String hardReason = hardRejectReason(runningAgents, queueDepth);
-        boolean memoryOver = exceeded(memory, config.getMemoryUsageThreshold());
-        boolean cpuOver = exceeded(cpu, config.getCpuLoadThreshold());
-        boolean resourceOver = memoryOver || cpuOver;
-        updateOverloadWindow(resourceOver, now);
-        boolean sustained = resourceOver
-                && overloadSinceMillis >= 0L
-                && now - overloadSinceMillis >= Math.max(0L, config.getSustainedOverloadMillis());
-
-        String reason = hardReason;
-        BackpressureState state;
+    private Decision decide(Sample sample) {
+        String hardReason = hardRejectReason(sample.runningAgents(), sample.queueDepth());
+        boolean isMemoryOver = exceeded(sample.memory(), config.getMemoryUsageThreshold());
+        boolean isCpuOver = exceeded(sample.cpu(), config.getCpuLoadThreshold());
+        boolean isResourceOver = isMemoryOver || isCpuOver;
+        updateOverloadWindow(isResourceOver, sample.now());
         if (hardReason != null) {
-            state = BackpressureState.REJECTING;
-        } else if (sustained) {
-            state = BackpressureState.REJECTING;
-            reason = memoryOver ? REASON_MEMORY : REASON_CPU;
-        } else if (resourceOver) {
-            state = BackpressureState.PAUSED;
-            reason = memoryOver ? REASON_MEMORY : REASON_CPU;
-        } else if (nearThreshold(runningAgents, queueDepth, memory, cpu)) {
-            state = BackpressureState.THROTTLED;
-            reason = "approaching_limit";
-        } else {
-            state = BackpressureState.NORMAL;
-            reason = "";
+            return new Decision(BackpressureState.REJECTING, hardReason);
         }
-
-        int prefetch = prefetchFor(state);
-        boolean paused = state == BackpressureState.PAUSED
-                || state == BackpressureState.REJECTING
-                || runningAgents >= prefetch;
-        return new BackpressureStatus(
-                state,
-                runningAgents,
-                queueDepth,
-                memory,
-                cpu,
-                prefetch,
-                paused,
-                reason,
-                now);
+        if (isSustainedOverload(isResourceOver, sample.now())) {
+            return new Decision(BackpressureState.REJECTING, resourceReason(isMemoryOver));
+        }
+        if (isResourceOver) {
+            return new Decision(BackpressureState.PAUSED, resourceReason(isMemoryOver));
+        }
+        if (isNearThreshold(sample)) {
+            return new Decision(BackpressureState.THROTTLED, REASON_APPROACHING_LIMIT);
+        }
+        return new Decision(BackpressureState.NORMAL, "");
     }
 
     private String hardRejectReason(int runningAgents, int queueDepth) {
@@ -224,32 +236,77 @@ public final class BackpressureController {
         return null;
     }
 
-    private boolean nearThreshold(int runningAgents, int queueDepth, double memory, double cpu) {
-        int maxAgents = config.getMaxParallelAgents();
-        if (maxAgents > 0 && runningAgents >= Math.max(1, (int) Math.ceil(maxAgents * 0.7d))) {
+    private boolean isSustainedOverload(boolean isResourceOver, long now) {
+        if (!isResourceOver || overloadSinceMillis < 0L) {
+            return false;
+        }
+        long overloadedForMillis = now - overloadSinceMillis;
+        long sustainedLimit = Math.max(0L, config.getSustainedOverloadMillis());
+        return overloadedForMillis >= sustainedLimit;
+    }
+
+    private boolean isNearThreshold(Sample sample) {
+        if (reachedCapacityRatio(config.getMaxParallelAgents(), sample.runningAgents())) {
             return true;
         }
-        int maxDepth = config.getMaxQueueDepth();
-        if (maxDepth > 0 && queueDepth >= Math.max(1, (int) Math.ceil(maxDepth * 0.7d))) {
+        if (reachedCapacityRatio(config.getMaxQueueDepth(), sample.queueDepth())) {
             return true;
         }
-        if (exceeded(memory, config.getMemoryUsageThreshold() * 0.8d)) {
+        if (exceeded(sample.memory(), config.getMemoryUsageThreshold() * NEAR_RESOURCE_RATIO)) {
             return true;
         }
-        return exceeded(cpu, config.getCpuLoadThreshold() * 0.8d);
+        return exceeded(sample.cpu(), config.getCpuLoadThreshold() * NEAR_RESOURCE_RATIO);
+    }
+
+    private static boolean reachedCapacityRatio(int limit, int current) {
+        if (limit <= 0) {
+            return false;
+        }
+        int trigger = (int) Math.ceil(limit * NEAR_CAPACITY_RATIO);
+        return current >= Math.max(1, trigger);
+    }
+
+    private static String resourceReason(boolean isMemoryOver) {
+        return isMemoryOver ? REASON_MEMORY : REASON_CPU;
     }
 
     private int prefetchFor(BackpressureState state) {
         return switch (state) {
-            case NORMAL -> positiveOrDefault(config.getNormalPrefetch(), 32);
-            case THROTTLED -> positiveOrDefault(config.getThrottledPrefetch(), 1);
+            case NORMAL -> positiveOrDefault(config.getNormalPrefetch(), DEFAULT_NORMAL_PREFETCH);
+            case THROTTLED -> positiveOrDefault(config.getThrottledPrefetch(), DEFAULT_THROTTLED_PREFETCH);
             case PAUSED, REJECTING -> 0;
+            default -> throw new IllegalStateException("non-exhaustive cases");
         };
     }
 
-    private void updateOverloadWindow(boolean resourceOver, long now) {
+    private static boolean isConsumptionPaused(BackpressureState state, int runningAgents, int prefetch) {
+        if (state == BackpressureState.PAUSED || state == BackpressureState.REJECTING) {
+            return true;
+        }
+        return runningAgents >= prefetch;
+    }
+
+    private static BackpressureStatus snapshot(
+            Sample sample,
+            BackpressureState state,
+            int prefetch,
+            boolean isPaused,
+            String reason) {
+        return new BackpressureStatus(
+                state,
+                sample.runningAgents(),
+                sample.queueDepth(),
+                sample.memory(),
+                sample.cpu(),
+                prefetch,
+                isPaused,
+                reason,
+                sample.now());
+    }
+
+    private void updateOverloadWindow(boolean isResourceOver, long now) {
         synchronized (lock) {
-            if (resourceOver) {
+            if (isResourceOver) {
                 if (overloadSinceMillis < 0L) {
                     overloadSinceMillis = now;
                 }
@@ -265,5 +322,28 @@ public final class BackpressureController {
 
     private static int positiveOrDefault(int value, int fallback) {
         return value > 0 ? value : fallback;
+    }
+
+    /**
+     * One evaluate() sample, kept together so helpers stay within the parameter limit.
+     *
+     * @param runningAgents currently executing agent tasks
+     * @param queueDepth local unconsumed depth
+     * @param memory heap used / max
+     * @param cpu process or system CPU ratio
+     * @param now epoch millis of this sample
+     */
+    private record Sample(int runningAgents, int queueDepth, double memory, double cpu, long now) {
+        // Groups one sample so helpers stay within five parameters.
+    }
+
+    /**
+     * State and reason chosen for one sample.
+     *
+     * @param state consumption state
+     * @param reason machine-readable cause; empty when healthy
+     */
+    private record Decision(BackpressureState state, String reason) {
+        // Pairs the state with the reason chosen in the same branch.
     }
 }

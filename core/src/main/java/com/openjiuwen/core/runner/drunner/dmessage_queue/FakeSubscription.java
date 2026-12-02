@@ -26,13 +26,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class FakeSubscription extends SubscriptionBase {
 
     private static final int QUEUE_CAPACITY = 10_000;
+    private static final int DEFAULT_PREFETCH = 32;
+    private static final long PAUSED_POLL_INTERVAL_MILLIS = 50L;
     private static final LoggerProtocol LOGGER = Loggers.RUNNER;
 
     private final String topic;
     private final BlockingQueue<byte[]> queue = new LinkedBlockingQueue<>(QUEUE_CAPACITY);
     private final AtomicBoolean active = new AtomicBoolean(false);
     private final AtomicBoolean paused = new AtomicBoolean(false);
-    private volatile int prefetch = 32;
+    private volatile int prefetch = DEFAULT_PREFETCH;
     private volatile AsyncMessageHandler<Object, Object> handler;
     private volatile ExecutorService executor;
 
@@ -122,7 +124,7 @@ public class FakeSubscription extends SubscriptionBase {
         try {
             while (active.get()) {
                 if (paused.get()) {
-                    TimeUnit.MILLISECONDS.sleep(50L);
+                    TimeUnit.MILLISECONDS.sleep(PAUSED_POLL_INTERVAL_MILLIS);
                     continue;
                 }
                 byte[] raw = queue.poll(200L, TimeUnit.MILLISECONDS);

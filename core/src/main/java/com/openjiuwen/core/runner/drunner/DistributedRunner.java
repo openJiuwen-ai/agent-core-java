@@ -137,15 +137,15 @@ public final class DistributedRunner {
      * @since 0.1.18
      */
     public static Map<String, Object> status(int runningAgents, int queueDepth) {
-        Map<String, Object> status = new LinkedHashMap<>();
-        status.put("started", MQ.get() != null);
-        status.put("instance_id", RunnerConfig.getRunnerConfig().getInstanceId());
+        Map<String, Object> health = new LinkedHashMap<>();
+        health.put("started", MQ.get() != null);
+        health.put("instance_id", RunnerConfig.getRunnerConfig().getInstanceId());
         BackpressureController controller = BACKPRESSURE.get();
         BackpressureStatus snapshot = controller == null
                 ? BackpressureStatus.unavailable()
                 : controller.evaluate(runningAgents, queueDepth);
-        status.put("backpressure", snapshot.toMap());
-        return status;
+        health.put("backpressure", snapshot.toMap());
+        return health;
     }
 
     /**

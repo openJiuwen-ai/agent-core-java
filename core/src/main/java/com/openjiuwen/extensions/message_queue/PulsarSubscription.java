@@ -28,6 +28,8 @@ import java.util.concurrent.TimeoutException;
 public class PulsarSubscription extends SubscriptionBase {
     private static final Logger LOGGER = LoggerFactory.getLogger(PulsarSubscription.class);
     private static final Duration RECEIVE_TIMEOUT = Duration.ofSeconds(1);
+    private static final int DEFAULT_PREFETCH = 32;
+    private static final long PAUSED_POLL_INTERVAL_MILLIS = 50L;
 
     private final String topic;
     private final MessageQueuePulsar.PulsarConsumer consumer;
@@ -37,7 +39,7 @@ public class PulsarSubscription extends SubscriptionBase {
     private Future<?> task;
     private volatile boolean active;
     private volatile boolean paused;
-    private volatile int prefetch = 32;
+    private volatile int prefetch = DEFAULT_PREFETCH;
 
     public PulsarSubscription(String topic, MessageQueuePulsar.PulsarConsumer consumer, ExecutorService executor) {
         this.topic = topic;
@@ -120,7 +122,7 @@ public class PulsarSubscription extends SubscriptionBase {
         while (active) {
             try {
                 if (paused) {
-                    TimeUnit.MILLISECONDS.sleep(50L);
+                    TimeUnit.MILLISECONDS.sleep(PAUSED_POLL_INTERVAL_MILLIS);
                     continue;
                 }
                 MessageQueuePulsar.PulsarMessage message = consumer.receive(RECEIVE_TIMEOUT.toMillis());
