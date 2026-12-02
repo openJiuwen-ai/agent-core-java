@@ -233,6 +233,7 @@ public final class HarnessConfigBuilder {
                     .maxIterations(config.getMaxIterations() != null ? config.getMaxIterations() : 15)
                     .language(config.getLanguage() != null ? config.getLanguage() : "cn")
                     .workspacePath(workspaceRoot.toString()).completionTimeout(config.getCompletionTimeout())
+                    .model(config.getModel()).backend(config.getBackend())
                     .tools(new ArrayList<>(tools)).rails(new ArrayList<>(rails)).mcps(new ArrayList<>(mcps))
                     .extraPromptSections(toPromptSections(isResolved.extraSections()))
                     .skillDirectories(resolveSkillDirs(config.getResources(), isResolved.sourcePath()))

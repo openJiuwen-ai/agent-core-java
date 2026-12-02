@@ -1,8 +1,12 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
 
 package com.openjiuwen.deepagents;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.harness_config.HarnessConfig;
 import com.openjiuwen.harness.schema.config.DeepAgentConfig;
@@ -14,6 +18,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
+/**
+ * Verifies that DeepAgent factory configuration remains compatible with existing YAML and Java entry points.
+ */
 class DeepAgentsFactoryCompatibilityTest {
     @TempDir
     Path tempDir;
@@ -33,6 +40,30 @@ class DeepAgentsFactoryCompatibilityTest {
             factory.createDeepAgent(DeepAgentConfig.builder().systemPrompt("Hi").workspacePath("./x").build());
 
         assertThat(agent.getConfig().getSystemPrompt()).isEqualTo("Hi");
+    }
+
+    @Test
+    void factoryShouldReadStreamIdleTimeoutFromYaml() throws Exception {
+        Path configPath = tempDir.resolve("stream-idle.yaml");
+        Files.writeString(configPath, """
+                schema_version: harness_config.v0.1
+                model:
+                  model: test-model
+                backend:
+                  client_provider: openai
+                  api_key: test-key
+                  api_base: http://127.0.0.1:1/v1
+                  timeout: 120
+                  stream_idle_seconds: 300
+                """);
+
+        DeepAgent agent = new DeepAgentsFactory().createDeepAgent(configPath);
+
+        assertThat(agent.getAgent().getConfig()).isInstanceOf(ReActAgentConfig.class);
+        Object runtime = agent.getAgent().getConfig();
+        if (runtime instanceof ReActAgentConfig runtimeConfig) {
+            assertThat(runtimeConfig.getModelClientConfig().getStreamIdleSeconds()).isEqualTo(300.0D);
+        }
     }
 
     @Test

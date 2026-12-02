@@ -33,6 +33,7 @@ public class ModelClientConfig {
     private final String apiKey;
     private final String apiBase;
     private final double timeout;
+    private final Double streamIdleSeconds;
     private final int maxRetries;
     private final boolean verifySsl;
     private final String sslCert;
@@ -58,6 +59,7 @@ public class ModelClientConfig {
                             + ", input_type=" + (builder.timeout == (int) builder.timeout ? "int" : "float") + "]");
         }
         this.timeout = builder.timeout;
+        this.streamIdleSeconds = builder.streamIdleSeconds;
 
         this.maxRetries = builder.maxRetries;
         this.verifySsl = builder.verifySsl;
@@ -118,6 +120,17 @@ public class ModelClientConfig {
      */
     public double getTimeout() {
         return timeout;
+    }
+
+    /**
+     * Maximum idle window between streamed response data segments. Null inherits the legacy timeout.
+     *
+     * @return configured stream idle seconds, or null when omitted
+     * @since 0.1.16
+     */
+    @JsonProperty("stream_idle_seconds")
+    public Double getStreamIdleSeconds() {
+        return streamIdleSeconds;
     }
 
     /**
@@ -197,6 +210,7 @@ public class ModelClientConfig {
         private String apiKey;
         private String apiBase;
         private double timeout = 60.0;
+        private Double streamIdleSeconds;
         private int maxRetries = 3;
         private boolean verifySsl = true;
         private String sslCert;
@@ -277,6 +291,19 @@ public class ModelClientConfig {
         @JsonProperty("timeout")
         public Builder timeout(double timeout) {
             this.timeout = timeout;
+            return this;
+        }
+
+        /**
+         * streamIdleSeconds.
+         *
+         * @param streamIdleSeconds maximum idle seconds between response data segments, or null to inherit
+         * @return the result
+         * @since 0.1.16
+         */
+        @JsonProperty("stream_idle_seconds")
+        public Builder streamIdleSeconds(Double streamIdleSeconds) {
+            this.streamIdleSeconds = streamIdleSeconds;
             return this;
         }
 

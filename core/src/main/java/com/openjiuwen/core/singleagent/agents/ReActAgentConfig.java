@@ -271,6 +271,7 @@ public class ReActAgentConfig {
                     .clientProvider(this.modelClientConfig.getClientProvider())
                     .apiKey(this.modelClientConfig.getApiKey()).apiBase(this.modelClientConfig.getApiBase())
                     .timeout(this.modelClientConfig.getTimeout()).maxRetries(this.modelClientConfig.getMaxRetries())
+                    .streamIdleSeconds(this.modelClientConfig.getStreamIdleSeconds())
                     .verifySsl(this.modelClientConfig.isVerifySsl()).sslCert(this.modelClientConfig.getSslCert())
                     .headers(mergeHeaders(this.modelClientConfig.getHeaders(), this.customHeaders)).build();
         }

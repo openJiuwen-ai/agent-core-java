@@ -1,10 +1,13 @@
-// Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
 
 package com.openjiuwen.core.singleagent.agents;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.openjiuwen.core.context.schema.ContextEngineConfig;
+import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 
 import org.junit.jupiter.api.Test;
@@ -155,6 +158,17 @@ class ReActAgentConfigTest {
         config.configureCustomHeaders(Map.of("token", "token-123"));
 
         assertThat(config.getModelClientConfig().getHeaders()).containsEntry("token", "token-123");
+    }
+
+    @Test
+    void testConfigureCustomHeadersPreservesStreamIdleTimeout() {
+        ModelClientConfig client = ModelClientConfig.builder().clientProvider("openai").apiKey("key")
+                .apiBase("http://127.0.0.1:1/v1").streamIdleSeconds(300.0D).build();
+        ReActAgentConfig config = ReActAgentConfig.builder().modelClientConfig(client).build();
+
+        config.configureCustomHeaders(Map.of("token", "token-123"));
+
+        assertThat(config.getModelClientConfig().getStreamIdleSeconds()).isEqualTo(300.0D);
     }
 
     @Test

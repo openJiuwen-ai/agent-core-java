@@ -44,6 +44,8 @@ public class HarnessConfig {
     private WorkspaceSchema workspace;
     private PromptsSchema prompts;
     private ResourcesSchema resources;
+    private Object model;
+    private Object backend;
     @Builder.Default
     private String language = "cn";
     @JsonProperty("max_iterations")
@@ -111,6 +113,12 @@ public class HarnessConfig {
         }
         if (resources != null && resources.hasAny()) {
             data.put("resources", resources.toYamlMap());
+        }
+        if (model != null) {
+            data.put("model", model);
+        }
+        if (backend != null) {
+            data.put("backend", backend);
         }
         data.put("language", language);
         if (maxIterations != null) {
