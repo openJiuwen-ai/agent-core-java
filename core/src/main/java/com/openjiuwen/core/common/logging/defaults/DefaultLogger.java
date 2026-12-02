@@ -13,8 +13,10 @@ import com.openjiuwen.core.common.logging.events.BaseLogEvent;
 import com.openjiuwen.core.common.logging.events.EventClassRegistry;
 import com.openjiuwen.core.common.logging.events.LogEventType;
 import com.openjiuwen.core.common.logging.events.LogLevel;
+
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -25,6 +27,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Filter;
 import java.util.logging.Handler;
@@ -284,10 +287,10 @@ public class DefaultLogger implements LoggerProtocol {
 
     private void enrichEventContext(BaseLogEvent eventObj) {
         if (eventObj.getSessionId() == null) {
-            eventObj.setSessionId(currentSessionId());
+            currentSessionId().ifPresent(eventObj::setSessionId);
         }
         if (eventObj.getTraceId() == null) {
-            eventObj.setTraceId(currentTraceId());
+            currentTraceId().ifPresent(eventObj::setTraceId);
         }
         if (eventObj.getModuleId() == null) {
             eventObj.setModuleId(logType);
@@ -308,12 +311,8 @@ public class DefaultLogger implements LoggerProtocol {
     }
 
     private void setMdc() {
-        String traceId = currentTraceId();
-        if (traceId == null) {
-            MDC.remove("trace_id");
-        } else {
-            MDC.put("trace_id", traceId);
-        }
+        currentTraceId().ifPresentOrElse(traceId -> MDC.put("trace_id", traceId),
+            () -> MDC.remove("trace_id"));
         MDC.put("member_id", LoggingUtils.getMemberId());
         MDC.put("log_type", logType);
     }
@@ -324,17 +323,14 @@ public class DefaultLogger implements LoggerProtocol {
         MDC.remove("log_type");
     }
 
-    private static String currentSessionId() {
+    private static Optional<String> currentSessionId() {
         String sessionId = LoggingUtils.getSessionId();
-        if (sessionId.isBlank() || "default_trace_id".equals(sessionId)) {
-            return null;
-        }
-        return sessionId;
+        return sessionId.isBlank() || "default_trace_id".equals(sessionId) ? Optional.empty() : Optional.of(sessionId);
     }
 
-    private static String currentTraceId() {
+    private static Optional<String> currentTraceId() {
         SpanContext context = Span.current().getSpanContext();
-        return context.isValid() ? context.getTraceId() : null;
+        return context.isValid() ? Optional.of(context.getTraceId()) : Optional.empty();
     }
 
     private void publishToJul(Level level, String msg, Throwable throwable, Object... args) {
