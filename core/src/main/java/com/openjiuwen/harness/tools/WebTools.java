@@ -16,7 +16,6 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
 import org.jsoup.nodes.TextNode;
-import org.jsoup.select.Elements;
 
 import java.io.IOException;
 import java.net.URI;
@@ -36,7 +35,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -921,12 +919,9 @@ public final class WebTools {
     }
 
     private static ToolCard webToolCard(String id, String name, String description) {
-        return ToolCard.builder()
-                .id(id)
-                .name(name)
-                .description(description == null ? "" : description)
-                .inputParams(AbstractHarnessTool.emptySchema())
-                .build();
+        // 与 BashTool/FilesystemTools/TodoTools 保持一致：由 ToolMetadataRegistry
+        // 注入描述与 inputParams（paid_search/free_search/fetch_webpage 的 provider）。
+        return AbstractHarnessTool.toolCard(id, name, description, "en");
     }
 
     private static HttpResult defaultHttpRequest(HttpRequestSpec spec) throws Exception {

@@ -57,19 +57,13 @@ java -cp "target/classes;target/reactive_agent_classes;$(Get-Content target/reac
 <dependency>
   <groupId>com.openjiuwen</groupId>
   <artifactId>agent-core-java</artifactId>
-  <version><!-- 与本地安装版本一致 --></version>
+  <version><!-- 与根目录 README 中的版本一致 --></version>
 </dependency>
 
 <dependency>
   <groupId>org.springframework.boot</groupId>
   <artifactId>spring-boot-starter-webflux</artifactId>
 </dependency>
-```
-
-如果本地 Maven 仓库还没有当前版本，先在 agent-core-java 根目录执行：
-
-```bash
-mvn -DskipTests install
 ```
 
 复制示例类到业务工程：
