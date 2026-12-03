@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.foundation.tool;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.openjiuwen.core.common.schema.BaseCard;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
 
@@ -22,12 +23,23 @@ import java.util.Objects;
  * {@code openjiuwen/core/foundation/tool/mcp/client/openapi_client.py}.</p>
  */
 public class ToolCard extends BaseCard {
-
     private Map<String, Object> inputParams = new LinkedHashMap<>();
     private Map<String, Object> properties = new LinkedHashMap<>();
     private boolean isParallelSafe = true;
     private boolean isStateless;
     private boolean isIdempotent;
+    /**
+     * Trust declaration for tool-result guarding (FEAT-070).
+     *
+     * <p>Three states: {@code null} = undeclared (results enter the guard
+     * pipeline), {@code TRUE} = trusted (results pass through unmodified),
+     * {@code FALSE} = explicitly distrusted (results are sanitized and
+     * wrapped). Serialized JSON omits the field when null, so legacy cards
+     * without the field stay undeclared and existing serialization output
+     * is unchanged.</p>
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean trusted;
 
     public ToolCard() {
         super();
@@ -111,6 +123,25 @@ public class ToolCard extends BaseCard {
     }
 
     /**
+     * Returns the trust declaration for tool-result guarding.
+     *
+     * @return {@code null} = undeclared, {@code TRUE} = trusted (exempt),
+     *         {@code FALSE} = explicitly distrusted
+     */
+    public Boolean getTrusted() {
+        return trusted;
+    }
+
+    /**
+     * Sets the trust declaration for tool-result guarding.
+     *
+     * @param trusted three-state declaration; {@code null} keeps the card undeclared
+     */
+    public void setTrusted(Boolean trusted) {
+        this.trusted = trusted;
+    }
+
+    /**
      * Build the tool function-calling descriptor.
      *
      * @return tool information with this card's name, description, and input parameters
@@ -159,7 +190,8 @@ public class ToolCard extends BaseCard {
                 && Objects.equals(properties, toolCard.properties)
                 && isParallelSafe == toolCard.isParallelSafe
                 && isStateless == toolCard.isStateless
-                && isIdempotent == toolCard.isIdempotent;
+                && isIdempotent == toolCard.isIdempotent
+                && Objects.equals(trusted, toolCard.trusted);
     }
 
     /**
@@ -169,7 +201,8 @@ public class ToolCard extends BaseCard {
      */
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent);
+        return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent,
+                trusted);
     }
 
     /**
@@ -190,6 +223,7 @@ public class ToolCard extends BaseCard {
         private Boolean isParallelSafe;
         private Boolean isStateless;
         private Boolean isIdempotent;
+        private Boolean trusted;
 
         protected Builder() {
         }
@@ -257,6 +291,17 @@ public class ToolCard extends BaseCard {
             return this;
         }
 
+        /**
+         * Declares tool-result trust for the guard pipeline.
+         *
+         * @param trusted three-state declaration ({@code null} = undeclared)
+         * @return this builder
+         */
+        public Builder trusted(Boolean trusted) {
+            this.trusted = trusted;
+            return this;
+        }
+
         public ToolCard build() {
             ToolCard card = id == null ? new ToolCard() : new ToolCard(id, name, description);
             card.setName(name);
@@ -271,6 +316,9 @@ public class ToolCard extends BaseCard {
             }
             if (isIdempotent != null) {
                 card.setIdempotent(isIdempotent);
+            }
+            if (trusted != null) {
+                card.setTrusted(trusted);
             }
             return card;
         }
