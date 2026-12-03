@@ -8,6 +8,8 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
 import java.lang.management.OperatingSystemMXBean;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 
 /**
  * Samples JVM heap and process CPU for distributed-runner backpressure.
@@ -68,7 +70,9 @@ public final class RuntimeLoadSampler implements LoadSampler {
         if (systemLoad < 0.0d || processors <= 0) {
             return Double.NaN;
         }
-        return clampRatio(systemLoad / processors);
+        return clampRatio(BigDecimal.valueOf(systemLoad)
+                .divide(BigDecimal.valueOf(processors), 16, RoundingMode.HALF_EVEN)
+                .doubleValue());
     }
 
     private static double clampRatio(double value) {
