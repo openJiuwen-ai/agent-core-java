@@ -10,6 +10,7 @@ import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
@@ -173,14 +174,23 @@ public final class ToolResultGuard {
     }
 
     private static GuardedContent sanitizeAndWrap(GuardedContent input) {
+        return sanitizedAndWrapped(input).orElseGet(() -> withheldContent(input));
+    }
+
+    private static Optional<GuardedContent> sanitizedAndWrapped(GuardedContent input) {
         if (input == null || input.text() == null) {
-            return null;
+            return Optional.empty();
         }
         Sanitized sanitized = sanitize(input.text());
         if (sanitized == null || sanitized.text() == null) {
-            return null;
+            return Optional.empty();
         }
-        return new GuardedContent(input.toolName(), wrap(input.toolName(), sanitized.text()), sanitized.markers());
+        return Optional.of(new GuardedContent(
+                input.toolName(), wrap(input.toolName(), sanitized.text()), sanitized.markers()));
+    }
+
+    private static GuardedContent withheldContent(GuardedContent input) {
+        return new GuardedContent(input == null ? null : input.toolName(), null, 0);
     }
 
     /** Sanitized text plus the number of forged tags that were replaced. */
