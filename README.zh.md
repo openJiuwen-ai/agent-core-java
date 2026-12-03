@@ -58,6 +58,8 @@ mvn clean install -DskipTests
 
 ## 架构设计
 
+![openJiuwen 架构图](documents/zh/images/agent-core-java架构图.png)
+
 **openJiuwen Core Java**作为openJiuwen架构的核心引擎，核心能力包括：
 
 * **SDK接口层**：聚焦大模型应用的开发需求，为开发者提供Java SDK接口。接口能力覆盖Agent实例创建、工作流设计与编排、大模型调用及输出结果解析、提示词模板构建与动态填充，并支持本地工具调用外部服务。
@@ -158,6 +160,13 @@ agent-core-java/
 - 改进文档
 - 提交代码
 - 分享使用经验
+
+贡献流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## Community 联系人
+
+- GitCode 账号：shenwei
+- 邮箱：ultrarelax@163.com
 
 ## 开源许可证
 

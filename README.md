@@ -94,6 +94,8 @@ the current tree, so the snippet previously shown here has been removed.
 
 ## Architecture Design
 
+![openJiuwen architecture](documents/zh/images/agent-core-java架构图.png)
+
 As the core engine of the openJiuwen architecture, **openJiuwen Core Java** has the following core capabilities:
 
 * **SDK Interface Layer**: Focuses on the development needs of large language model applications, providing Java SDK interfaces for developers. Interface capabilities cover Agent instance creation, workflow design and orchestration, LLM invocation and output parsing, prompt template construction and dynamic filling, and support for local tool invocation of external services.
@@ -194,6 +196,13 @@ We welcome all forms of contributions, including but not limited to:
 - Improving documentation
 - Submitting code
 - Sharing usage experiences
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution process.
+
+## Community Contacts
+
+- GitCode account: shenwei
+- Email: ultrarelax@163.com
 
 ## License
 
