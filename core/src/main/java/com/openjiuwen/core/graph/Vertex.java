@@ -966,7 +966,7 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
     private void awaitTemplateFrame(int frameIndex) throws InterruptedException, TimeoutException {
         long timeoutNanos = streamCallTimeoutSeconds > 0
                 ? TimeUnit.SECONDS.toNanos(streamCallTimeoutSeconds)
-                : TimeUnit.MILLISECONDS.toNanos(TimeoutConstants.FUTURE_MS);
+                : TimeUnit.MILLISECONDS.toNanos(TimeoutConstants.futureMs());
         long deadline = System.nanoTime() + timeoutNanos;
         while (frameIndex != nextTemplateOutputIndex) {
             WorkflowCancellation.check(session);
@@ -1127,25 +1127,25 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
                 }, STREAM_EXECUTOR);
                 tasks.add(task);
             }
-            if (!abilityReadyLatch.await(TimeoutConstants.LATCH_MS, TimeUnit.MILLISECONDS)) {
+            if (!abilityReadyLatch.await(TimeoutConstants.latchMs(), TimeUnit.MILLISECONDS)) {
                 Loggers.PERFORMANCE.warning(
                         "Vertex ability latch await timeout after {}ms, node_id={}",
-                        TimeoutConstants.LATCH_MS, nodeId);
+                        TimeoutConstants.latchMs(), nodeId);
                 throw buildError(StatusCode.GRAPH_VERTEX_ABILITY_LATCH_TIMEOUT,
                         null,
-                        Map.of("timeout", TimeoutConstants.LATCH_MS, "node_id", nodeId));
+                        Map.of("timeout", TimeoutConstants.latchMs(), "node_id", nodeId));
             }
             readyLatch.countDown();
             try {
                 CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0]))
-                        .get(TimeoutConstants.FUTURE_MS, TimeUnit.MILLISECONDS);
+                        .get(TimeoutConstants.futureMs(), TimeUnit.MILLISECONDS);
             } catch (TimeoutException timeoutException) {
                 Loggers.PERFORMANCE.warning(
                         "Vertex allOf future get timeout after {}ms, node_id={}",
-                        TimeoutConstants.FUTURE_MS, nodeId);
+                        TimeoutConstants.futureMs(), nodeId);
                 throw buildError(StatusCode.GRAPH_VERTEX_FUTURE_TIMEOUT,
                         timeoutException,
-                        Map.of("timeout", TimeoutConstants.FUTURE_MS, "node_id", nodeId));
+                        Map.of("timeout", TimeoutConstants.futureMs(), "node_id", nodeId));
             }
             for (CompletableFuture<Boolean> task : tasks) {
                 task.join();
@@ -1276,14 +1276,14 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
             if (streamCallTimeoutSeconds > 0) {
                 result = streamDone.get(streamCallTimeoutSeconds, TimeUnit.SECONDS);
             } else {
-                result = streamDone.get(TimeoutConstants.FUTURE_MS, TimeUnit.MILLISECONDS);
+                result = streamDone.get(TimeoutConstants.futureMs(), TimeUnit.MILLISECONDS);
             }
         } catch (TimeoutException timeoutException) {
             throw buildError(StatusCode.GRAPH_VERTEX_STREAM_CALL_TIMEOUT,
                     timeoutException,
                     Map.of("timeout", streamCallTimeoutSeconds > 0
                             ? streamCallTimeoutSeconds
-                            : TimeoutConstants.FUTURE_MS, "node_id", nodeId));
+                            : TimeoutConstants.futureMs(), "node_id", nodeId));
         } catch (ExecutionException executionException) {
             Throwable cause = unwrapCompletion(executionException);
             if (cause instanceof Exception exception) {

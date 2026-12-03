@@ -17,20 +17,20 @@ import java.math.RoundingMode;
  * producer, worker, or child process cannot hang an agent round indefinitely.</p>
  *
  * <p>Each default can be overridden via system property, for example
- * {@code -Dopenjiuwen.timeout.blocking-queue-ms=60000}. Values are parsed once at class
- * initialization; invalid values fall back to the built-in default with a
+ * {@code -Dopenjiuwen.timeout.blocking-queue-ms=600000}. Effective values are resolved on
+ * each accessor call; invalid values fall back to the built-in default with a
  * {@link Loggers#PERFORMANCE} warning.</p>
  *
  * @since 0.1.14
  */
 public final class TimeoutConstants {
-    /** System property for {@link #BLOCKING_QUEUE_MS}. */
+    /** System property for {@link #blockingQueueMs()}. */
     public static final String PROP_BLOCKING_QUEUE_MS = "openjiuwen.timeout.blocking-queue-ms";
 
-    /** System property for {@link #FUTURE_MS}. */
+    /** System property for {@link #futureMs()}. */
     public static final String PROP_FUTURE_MS = "openjiuwen.timeout.future-ms";
 
-    /** System property for {@link #LATCH_MS}. */
+    /** System property for {@link #latchMs()}. */
     public static final String PROP_LATCH_MS = "openjiuwen.timeout.latch-ms";
 
     /** System property for {@link #processJoinMs()}. */
@@ -48,28 +48,51 @@ public final class TimeoutConstants {
     /** Built-in default for process-join waits, in milliseconds. */
     public static final long DEFAULT_PROCESS_JOIN_MS = 600_000L;
 
-    /** Effective blocking-queue timeout after system-property override. */
-    public static final long BLOCKING_QUEUE_MS = resolveLong(
-            PROP_BLOCKING_QUEUE_MS, DEFAULT_BLOCKING_QUEUE_MS);
-
-    /** Effective future timeout after system-property override. */
-    public static final long FUTURE_MS = resolveLong(PROP_FUTURE_MS, DEFAULT_FUTURE_MS);
-
-    /** Effective latch timeout after system-property override. */
-    public static final long LATCH_MS = resolveLong(PROP_LATCH_MS, DEFAULT_LATCH_MS);
-
-    static final long PROCESS_JOIN_MS = resolveLong(PROP_PROCESS_JOIN_MS, DEFAULT_PROCESS_JOIN_MS);
-
     private TimeoutConstants() {
+    }
+
+    /**
+     * Returns the effective blocking-queue timeout.
+     *
+     * <p>Resolves {@code -Dopenjiuwen.timeout.blocking-queue-ms} on each call.</p>
+     *
+     * @return timeout in milliseconds
+     */
+    public static long blockingQueueMs() {
+        return resolveLong(PROP_BLOCKING_QUEUE_MS, DEFAULT_BLOCKING_QUEUE_MS);
+    }
+
+    /**
+     * Returns the effective future timeout.
+     *
+     * <p>Resolves {@code -Dopenjiuwen.timeout.future-ms} on each call.</p>
+     *
+     * @return timeout in milliseconds
+     */
+    public static long futureMs() {
+        return resolveLong(PROP_FUTURE_MS, DEFAULT_FUTURE_MS);
+    }
+
+    /**
+     * Returns the effective latch timeout.
+     *
+     * <p>Resolves {@code -Dopenjiuwen.timeout.latch-ms} on each call.</p>
+     *
+     * @return timeout in milliseconds
+     */
+    public static long latchMs() {
+        return resolveLong(PROP_LATCH_MS, DEFAULT_LATCH_MS);
     }
 
     /**
      * Returns the effective process-join timeout.
      *
+     * <p>Resolves {@code -Dopenjiuwen.timeout.process-join-ms} on each call.</p>
+     *
      * @return timeout in milliseconds
      */
     public static long processJoinMs() {
-        return PROCESS_JOIN_MS;
+        return resolveLong(PROP_PROCESS_JOIN_MS, DEFAULT_PROCESS_JOIN_MS);
     }
 
     /**
@@ -106,14 +129,14 @@ public final class TimeoutConstants {
     /**
      * Resolve a future timeout from an optional caller timeout in seconds.
      *
-     * @param callerTimeoutSeconds caller timeout in seconds; {@code null} or non-positive uses {@link #FUTURE_MS}
+     * @param callerTimeoutSeconds caller timeout in seconds; {@code null} or non-positive uses {@link #futureMs()}
      * @return timeout in milliseconds
      */
     public static long futureMs(Double callerTimeoutSeconds) {
-        return resolveCallerMs(callerTimeoutSeconds, FUTURE_MS);
+        return resolveCallerMs(callerTimeoutSeconds, futureMs());
     }
 
-    private static long resolveLong(String key, long defaultValue) {
+    static long resolveLong(String key, long defaultValue) {
         String raw = System.getProperty(key);
         if (raw == null || raw.isBlank()) {
             return defaultValue;

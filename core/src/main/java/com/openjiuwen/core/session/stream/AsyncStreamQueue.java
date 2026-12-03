@@ -29,11 +29,12 @@ public class AsyncStreamQueue {
     public static final int DEFAULT_MAX_SIZE = 1024;
 
     /**
-     * Non-positive caller values no longer mean "block forever": {@link #receive(long)}
-     * always falls back to this timeout. Defaults to {@link TimeoutConstants#BLOCKING_QUEUE_MS}
-     * and can be overridden via {@code -Dopenjiuwen.timeout.blocking-queue-ms=...}.
+     * Builtin receive timeout. {@link #receive()} / non-positive {@link #receive(long)} fall
+     * back to {@link TimeoutConstants#blockingQueueMs()}, which honors
+     * {@code -Dopenjiuwen.timeout.blocking-queue-ms}. Prefer that method (or {@link #receive()})
+     * over this constant when the startup override must apply.
      */
-    public static final long DEFAULT_RECEIVE_TIMEOUT_MS = TimeoutConstants.BLOCKING_QUEUE_MS;
+    public static final long DEFAULT_RECEIVE_TIMEOUT_MS = TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS;
     public static final long DEFAULT_CLOSE_TIMEOUT_MS = 5000L;
 
     /**
@@ -260,7 +261,7 @@ public class AsyncStreamQueue {
     }
 
     public Object receive() {
-        return receive(DEFAULT_RECEIVE_TIMEOUT_MS);
+        return receive(TimeoutConstants.blockingQueueMs());
     }
 
     /**
@@ -283,7 +284,7 @@ public class AsyncStreamQueue {
             throw new RuntimeException("StreamQueue is already closed");
         }
 
-        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_RECEIVE_TIMEOUT_MS;
+        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : TimeoutConstants.blockingQueueMs();
         try {
             return completeReceive(streamQueue.poll(effectiveTimeoutMs, TimeUnit.MILLISECONDS));
         } catch (InterruptedException error) {

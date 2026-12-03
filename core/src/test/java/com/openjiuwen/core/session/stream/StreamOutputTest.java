@@ -192,7 +192,8 @@ class StreamOutputTest {
     void testReceiveDefaultsWiredToFrameworkTimeout() {
         assertTrue(AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS > 0,
                 "DEFAULT_RECEIVE_TIMEOUT_MS must be positive, got " + AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS);
-        assertEquals(TimeoutConstants.BLOCKING_QUEUE_MS, AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS);
+        assertEquals(TimeoutConstants.DEFAULT_BLOCKING_QUEUE_MS, AsyncStreamQueue.DEFAULT_RECEIVE_TIMEOUT_MS);
+        assertTrue(TimeoutConstants.blockingQueueMs() > 0);
     }
 
     @Test

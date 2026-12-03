@@ -82,7 +82,7 @@ public class Task {
 
     public Object waitForResult() throws Exception {
         try {
-            return doneFuture.get(TimeoutConstants.FUTURE_MS, TimeUnit.MILLISECONDS);
+            return doneFuture.get(TimeoutConstants.futureMs(), TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.ExecutionException exception) {
             Throwable cause = exception.getCause();
             if (cause instanceof Exception checkedException) {
@@ -92,11 +92,11 @@ public class Task {
         } catch (TimeoutException exception) {
             Loggers.PERFORMANCE.warning(
                     "Task.waitForResult future get timeout after {}ms, task_id={}",
-                    TimeoutConstants.FUTURE_MS, taskId);
+                    TimeoutConstants.futureMs(), taskId);
             cancel(false, "wait_for_future_timeout", "task_manager");
             throw new ExecutionError(
                     StatusCode.TASK_WAIT_FOR_FUTURE_TIMEOUT,
-                    Map.of("timeout", TimeoutConstants.FUTURE_MS, "task_id", taskId));
+                    Map.of("timeout", TimeoutConstants.futureMs(), "task_id", taskId));
         }
     }
 

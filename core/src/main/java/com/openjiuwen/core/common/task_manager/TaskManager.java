@@ -260,14 +260,14 @@ public class TaskManager {
             try {
                 TaskResult result;
                 if (timeout == null) {
-                    result = queue.poll(TimeoutConstants.BLOCKING_QUEUE_MS, TimeUnit.MILLISECONDS);
+                    result = queue.poll(TimeoutConstants.blockingQueueMs(), TimeUnit.MILLISECONDS);
                     if (result == null) {
                         Loggers.PERFORMANCE.warning(
                                 "TaskManager.asCompleted queue poll timeout after {}ms",
-                                TimeoutConstants.BLOCKING_QUEUE_MS);
+                                TimeoutConstants.blockingQueueMs());
                         throw new ExecutionError(
                                 StatusCode.TASK_MANAGER_QUEUE_TIMEOUT,
-                                Map.of("timeout", TimeoutConstants.BLOCKING_QUEUE_MS));
+                                Map.of("timeout", TimeoutConstants.blockingQueueMs()));
                     }
                 } else {
                     long remainingNanos = deadline - System.nanoTime();

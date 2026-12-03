@@ -110,11 +110,11 @@ public class StreamProcessor {
     }
 
     private StreamPayload pollPayload() throws InterruptedException {
-        StreamPayload payload = queue.poll(TimeoutConstants.BLOCKING_QUEUE_MS, TimeUnit.MILLISECONDS);
+        StreamPayload payload = queue.poll(TimeoutConstants.blockingQueueMs(), TimeUnit.MILLISECONDS);
         if (payload == null) {
             Loggers.PERFORMANCE.warning(
                     "StreamProcessor main loop queue poll timeout after {}ms, node_id={}",
-                    TimeoutConstants.BLOCKING_QUEUE_MS, nodeId);
+                    TimeoutConstants.blockingQueueMs(), nodeId);
         }
         return payload;
     }
@@ -274,7 +274,7 @@ public class StreamProcessor {
                     Object message = pollNextMessage(iteratorQueue, useTimeout);
                     if (message == null) {
                         LOGGER.warning("Receive chunk timeout {}ms of [{}.{}]",
-                                useTimeout ? timeoutMillis : TimeoutConstants.BLOCKING_QUEUE_MS, nodeId, keyPath);
+                                useTimeout ? timeoutMillis : TimeoutConstants.blockingQueueMs(), nodeId, keyPath);
                         done = true;
                         return false;
                     }
@@ -282,7 +282,7 @@ public class StreamProcessor {
                         done = true;
                         throw new GraphError(
                                 StatusCode.STREAM_PROCESSOR_QUEUE_TIMEOUT,
-                                Map.of("timeout", TimeoutConstants.BLOCKING_QUEUE_MS,
+                                Map.of("timeout", TimeoutConstants.blockingQueueMs(),
                                         "source", nodeId + "." + keyPath));
                     }
                     if (message instanceof SessionUtils.EndFrame) {
@@ -320,11 +320,11 @@ public class StreamProcessor {
         if (useTimeout) {
             return iteratorQueue.poll(timeoutMillis, TimeUnit.MILLISECONDS);
         }
-        Object message = iteratorQueue.poll(TimeoutConstants.BLOCKING_QUEUE_MS, TimeUnit.MILLISECONDS);
+        Object message = iteratorQueue.poll(TimeoutConstants.blockingQueueMs(), TimeUnit.MILLISECONDS);
         if (message == null) {
             Loggers.PERFORMANCE.warning(
                     "StreamProcessor iterator queue poll timeout after {}ms, node_id={}",
-                    TimeoutConstants.BLOCKING_QUEUE_MS, nodeId);
+                    TimeoutConstants.blockingQueueMs(), nodeId);
         }
         return message;
     }

@@ -29,7 +29,6 @@ import java.util.function.Consumer;
  */
 public class StreamWriterManager {
 
-    private static final long DEFAULT_FRAME_TIMEOUT = TimeoutConstants.BLOCKING_QUEUE_MS;
     private static final long NANOS_PER_MILLISECOND = 1_000_000L;
     private static final long MAX_WAIT_SLICE_NANOS = 1_000_000_000L;
     private static final long MODEL_CALL_GRACE_MS = 5000L;
@@ -72,7 +71,8 @@ public class StreamWriterManager {
     }
 
     public void streamOutput(Consumer<Object> consumer) {
-        streamOutput(DEFAULT_FRAME_TIMEOUT, DEFAULT_FRAME_TIMEOUT, true, consumer);
+        long defaultFrameTimeoutMs = TimeoutConstants.blockingQueueMs();
+        streamOutput(defaultFrameTimeoutMs, defaultFrameTimeoutMs, true, consumer);
     }
 
     /**
@@ -88,7 +88,8 @@ public class StreamWriterManager {
     }
 
     public Iterator<Object> streamIterator() {
-        return streamIterator(DEFAULT_FRAME_TIMEOUT, DEFAULT_FRAME_TIMEOUT, true);
+        long defaultFrameTimeoutMs = TimeoutConstants.blockingQueueMs();
+        return streamIterator(defaultFrameTimeoutMs, defaultFrameTimeoutMs, true);
     }
 
     /**
@@ -102,7 +103,8 @@ public class StreamWriterManager {
         List<Object> buffered = streamEmitter.getStreamQueue().closeAndDrain();
         streamEmitter.close();
         buffered.removeIf(StreamEmitter.END_FRAME::equals);
-        return streamIterator(DEFAULT_FRAME_TIMEOUT, DEFAULT_FRAME_TIMEOUT, false, buffered.iterator(), failure);
+        long defaultFrameTimeoutMs = TimeoutConstants.blockingQueueMs();
+        return streamIterator(defaultFrameTimeoutMs, defaultFrameTimeoutMs, false, buffered.iterator(), failure);
     }
 
     /**
@@ -258,7 +260,7 @@ public class StreamWriterManager {
     }
 
     private Object receiveOrThrow(long timeoutMs, boolean isFirstFrame) {
-        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_FRAME_TIMEOUT;
+        long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : TimeoutConstants.blockingQueueMs();
         if (!isFirstFrame) {
             return receiveSubsequentOrThrow(effectiveTimeoutMs);
         }
