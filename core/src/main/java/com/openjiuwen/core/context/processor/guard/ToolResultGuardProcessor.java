@@ -281,15 +281,19 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         return trustedTools != null && trustedTools.contains(principalName);
     }
 
+    /**
+     * Looks up the card trust declaration by the principal name. Lookup
+     * failures are deliberately NOT caught here: a broken lookup is a
+     * system failure (not the business state "undeclared") and must
+     * propagate to the fail-closed placeholder of {@link #guardOne}.
+     *
+     * @param name principal name to look up
+     * @return the three-state declaration, or {@code null} when absent
+     */
     private Boolean lookupTrusted(String name) {
         Boolean trusted = null;
         if (name != null && !name.isBlank() && guardConfig.getTrustedLookup() != null) {
-            try {
-                trusted = guardConfig.getTrustedLookup().apply(name);
-            } catch (RuntimeException ex) {
-                Loggers.TOOL.warn("[tool_result_guard] trusted lookup failure treated as undeclared: {}",
-                        ex.getMessage());
-            }
+            trusted = guardConfig.getTrustedLookup().apply(name);
         }
         return trusted;
     }

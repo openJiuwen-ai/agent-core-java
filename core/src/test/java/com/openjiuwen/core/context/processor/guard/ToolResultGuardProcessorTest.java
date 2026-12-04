@@ -67,6 +67,24 @@ class ToolResultGuardProcessorTest {
     }
 
     @Test
+    void onAddMessages_trustedLookupFailure_degradesToPlaceholder() {
+        ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
+        config.setTrustedLookup(name -> {
+            throw new IllegalStateException("lookup bug");
+        });
+        ToolResultGuardProcessor processor = armed(config);
+        ToolMessage toolMessage = new ToolMessage("原始内容", "call_1", "read_file");
+
+        List<BaseMessage> result = processor.onAddMessages(context(processor), List.of(toolMessage), false,
+                Map.of()).toCompletableFuture().join().messages();
+
+        // 查询故障≠业务上的「未声明」（那会包装原文放行）——系统故障走 fail-closed 占位
+        assertThat(result.get(0).getContent()).isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
+        ToolMessage lookupFailed = (ToolMessage) result.get(0);
+        assertThat(lookupFailed.getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
     void onAddMessages_declaredTrueAndAllowlisted_passesThrough() {
         ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
         config.setTrustedLookup(name -> "read_file".equals(name));
