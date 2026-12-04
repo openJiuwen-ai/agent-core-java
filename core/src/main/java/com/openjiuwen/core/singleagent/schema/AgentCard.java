@@ -17,10 +17,11 @@ import java.util.Map;
  *
  * <p>Mirrors Python's {@code AgentCard} in
  * {@code openjiuwen/core/single_agent/schema/agent_card.py}.</p>
+ *
+ * @since 2026-12-04
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class AgentCard extends BaseCard {
-
     @JsonProperty("input_params")
     private Object inputParams;
 
@@ -29,6 +30,17 @@ public class AgentCard extends BaseCard {
 
     @JsonProperty("interface_url")
     private String interfaceUrl;
+
+    /**
+     * Trust declaration for sub-agent result guarding (FEAT-070).
+     *
+     * <p>Three states: {@code null} = undeclared (results enter the guard
+     * pipeline), {@code TRUE} = trusted (upstream passes results through
+     * unmodified), {@code FALSE} = explicitly distrusted (results are
+     * sanitized and wrapped upstream). Serialized JSON omits the field when
+     * null, so legacy cards without the field stay undeclared.</p>
+     */
+    private Boolean isTrusted;
 
     public AgentCard() {
         super();
@@ -66,6 +78,25 @@ public class AgentCard extends BaseCard {
         this.interfaceUrl = interfaceUrl;
     }
 
+    /**
+     * Returns the trust declaration for sub-agent result guarding.
+     *
+     * @return {@code null} = undeclared, {@code TRUE} = trusted (exempt),
+     *         {@code FALSE} = explicitly distrusted
+     */
+    public Boolean getTrusted() {
+        return isTrusted;
+    }
+
+    /**
+     * Sets the trust declaration for sub-agent result guarding.
+     *
+     * @param isTrusted three-state declaration; {@code null} keeps the card undeclared
+     */
+    public void setTrusted(Boolean isTrusted) {
+        this.isTrusted = isTrusted;
+    }
+
     @Override
     public ToolInfo toolInfo() {
         return ToolInfo.builder()
@@ -91,6 +122,7 @@ public class AgentCard extends BaseCard {
         private Object inputParams;
         private Object outputParams;
         private String interfaceUrl;
+        private Boolean isTrusted;
 
         protected Builder() {
         }
@@ -125,6 +157,17 @@ public class AgentCard extends BaseCard {
             return this;
         }
 
+        /**
+         * Declares sub-agent result trust for the guard pipeline.
+         *
+         * @param isTrusted three-state declaration ({@code null} = undeclared)
+         * @return this builder
+         */
+        public Builder trusted(Boolean isTrusted) {
+            this.isTrusted = isTrusted;
+            return this;
+        }
+
         public AgentCard build() {
             AgentCard card = id == null ? new AgentCard() : new AgentCard(id, name, description);
             card.setName(name);
@@ -132,6 +175,9 @@ public class AgentCard extends BaseCard {
             card.setInputParams(inputParams);
             card.setOutputParams(outputParams);
             card.setInterfaceUrl(interfaceUrl);
+            if (isTrusted != null) {
+                card.setTrusted(isTrusted);
+            }
             return card;
         }
     }
