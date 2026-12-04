@@ -118,6 +118,29 @@ public class PulsarSubscription extends SubscriptionBase {
         return prefetch;
     }
 
+    /**
+     * Local messages the Pulsar consumer has pulled but not yet delivered.
+     *
+     * <p>Returns {@code 0} when the consumer cannot report a depth, so a health
+     * probe keeps running.</p>
+     *
+     * @return non-negative unconsumed count
+     */
+    @Override
+    public int queuedDepth() {
+        try {
+            int depth = consumer.getNumMessagesInQueue();
+            if (depth < 0) {
+                return 0;
+            }
+            return depth;
+        } catch (RuntimeException exception) {
+            LOGGER.warn("[PulsarSubscription] queued depth unavailable topic={}: {}",
+                    topic, exception.getMessage());
+            return 0;
+        }
+    }
+
     private void consumeLoop() {
         while (active) {
             try {

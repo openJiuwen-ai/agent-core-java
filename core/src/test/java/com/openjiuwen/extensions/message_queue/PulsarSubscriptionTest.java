@@ -13,6 +13,8 @@ import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DmqRequestMessa
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -98,6 +100,47 @@ class PulsarSubscriptionTest {
         subscription.deactivate();
     }
 
+    @Test
+    void queuedDepthMatchesConsumerQueueSize() {
+        FakeConsumer consumer = new FakeConsumer();
+        consumer.queuedMessages = 6;
+        PulsarSubscription subscription = new PulsarSubscription("topic-a", consumer, executor);
+
+        assertThat(subscription.queuedDepth()).isEqualTo(6);
+    }
+
+    @Test
+    void queuedDepthIsZeroWhenConsumerCannotReport() {
+        PulsarSubscription unimplemented = new PulsarSubscription("topic-a", new DepthlessConsumer(), executor);
+        assertThat(unimplemented.queuedDepth()).isZero();
+
+        FakeConsumer failing = new FakeConsumer();
+        failing.queueDepthError = new IllegalStateException("unavailable");
+        PulsarSubscription subscription = new PulsarSubscription("topic-a", failing, executor);
+        assertThat(subscription.queuedDepth()).isZero();
+    }
+
+    @Test
+    void reflectiveConsumerQueueDepthIsSafe() throws Exception {
+        Class<?> type = Class.forName(
+                "com.openjiuwen.extensions.message_queue.MessageQueuePulsar$ReflectivePulsarConsumer");
+        Constructor<?> constructor = type.getDeclaredConstructor(Object.class);
+        constructor.setAccessible(true);
+        Method depth = type.getDeclaredMethod("getNumMessagesInQueue");
+
+        Object positive = constructor.newInstance(new QueueDepthDelegate(4, false));
+        assertThat(depth.invoke(positive)).isEqualTo(4);
+
+        Object negative = constructor.newInstance(new QueueDepthDelegate(-3, false));
+        assertThat(depth.invoke(negative)).isEqualTo(0);
+
+        Object missing = constructor.newInstance(new Object());
+        assertThat(depth.invoke(missing)).isEqualTo(0);
+
+        Object failing = constructor.newInstance(new QueueDepthDelegate(4, true));
+        assertThat(depth.invoke(failing)).isEqualTo(0);
+    }
+
     private PulsarSubscription newSubscription(FakeConsumer consumer, List<Object> payloads, CountDownLatch handled) {
         PulsarSubscription subscription = new PulsarSubscription("topic-a", consumer, executor);
         subscription.setMessageHandler(payload -> {
@@ -127,6 +170,16 @@ class PulsarSubscriptionTest {
         private final AtomicInteger receiveCalls = new AtomicInteger();
         private final CountDownLatch receiving = new CountDownLatch(1);
         private final CountDownLatch timedOut = new CountDownLatch(1);
+        private int queuedMessages;
+        private RuntimeException queueDepthError;
+
+        @Override
+        public int getNumMessagesInQueue() {
+            if (queueDepthError != null) {
+                throw queueDepthError;
+            }
+            return queuedMessages;
+        }
 
         @Override
         public MessageQueuePulsar.PulsarMessage receive(long timeoutMillis) throws Exception {
@@ -154,5 +207,45 @@ class PulsarSubscriptionTest {
     }
 
     private record FakeMessage(byte[] data) implements MessageQueuePulsar.PulsarMessage {
+    }
+
+    /**
+     * Consumer that leaves {@code getNumMessagesInQueue} to the interface default.
+     */
+    private static final class DepthlessConsumer implements MessageQueuePulsar.PulsarConsumer {
+        @Override
+        public MessageQueuePulsar.PulsarMessage receive(long timeoutMillis) {
+            throw new UnsupportedOperationException("unused");
+        }
+
+        @Override
+        public void acknowledge(MessageQueuePulsar.PulsarMessage message) {
+            // Depth-only double.
+        }
+
+        @Override
+        public void close() {
+            // Depth-only double.
+        }
+    }
+
+    /**
+     * Stand-in for a runtime Pulsar consumer. The method name matches the client API.
+     */
+    private static final class QueueDepthDelegate {
+        private final int depth;
+        private final boolean shouldFail;
+
+        private QueueDepthDelegate(int depth, boolean shouldFail) {
+            this.depth = depth;
+            this.shouldFail = shouldFail;
+        }
+
+        public int getNumMessagesInQueue() {
+            if (shouldFail) {
+                throw new IllegalStateException("unavailable");
+            }
+            return depth;
+        }
     }
 }

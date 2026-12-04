@@ -26,7 +26,10 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -248,6 +251,66 @@ class MqServerAdapterBackpressureTest {
         assertThat(subscription.prefetch).isZero();
     }
 
+    @Test
+    void taskFinishedInsideSubmitDoesNotStayInRunningTasks() throws Exception {
+        MqServerAdapter adapter = newAdapter();
+        RecordingQueue mq = new RecordingQueue();
+        setField(adapter, "mq", mq);
+        setField(adapter, "active", true);
+        BackpressureController controller = new BackpressureController(
+                BackpressureConfig.builder()
+                        .isEnabled(true)
+                        .maxParallelAgents(4)
+                        .normalPrefetch(1)
+                        .build(),
+                new FixedLoadSampler(0.1d, 0.1d));
+        adapter.setBackpressureController(controller);
+        RecordingSubscription subscription = new RecordingSubscription();
+        setField(adapter, "subscription", subscription);
+        installExecutor(adapter, new InlineExecutorService());
+
+        invokeHandleMessage(adapter, newRequest("msg-fast"));
+
+        assertThat(runningTasks(adapter)).isEmpty();
+        assertThat(adapter.runningTaskCount()).isZero();
+        assertThat(adapter.status().get("running_agents")).isEqualTo(0);
+        assertThat(controller.lastStatus().runningAgents()).isZero();
+        assertThat(controller.lastStatus().isPaused()).isFalse();
+        assertThat(subscription.actions).contains("resume").doesNotContain("pause");
+        assertThat(subscription.prefetch).isEqualTo(1);
+        DmqResponseMessage response = (DmqResponseMessage) mq.produced.get(0);
+        assertThat(response.getResultType()).isNotEqualTo(ResultType.ERROR);
+        assertThat(response.getBody()).isEqualTo(Map.of("ok", true));
+    }
+
+    @Test
+    void inFlightTaskStaysRegisteredUntilItFinishes() throws Exception {
+        MqServerAdapter adapter = newAdapter();
+        RecordingQueue mq = new RecordingQueue();
+        setField(adapter, "mq", mq);
+        setField(adapter, "active", true);
+        BackpressureController controller = healthyController();
+        adapter.setBackpressureController(controller);
+        setField(adapter, "subscription", new RecordingSubscription());
+        DeferredExecutorService executor = new DeferredExecutorService();
+        installExecutor(adapter, executor);
+
+        invokeHandleMessage(adapter, newRequest("msg-held"));
+
+        assertThat(runningTasks(adapter)).containsOnlyKeys("msg-held");
+        assertThat(adapter.runningTaskCount()).isEqualTo(1);
+        assertThat(adapter.status().get("running_agents")).isEqualTo(1);
+        assertThat(controller.lastStatus().runningAgents()).isEqualTo(1);
+        assertThat(mq.produced).isEmpty();
+
+        executor.runSubmitted();
+
+        assertThat(runningTasks(adapter)).isEmpty();
+        assertThat(adapter.runningTaskCount()).isZero();
+        assertThat(adapter.status().get("running_agents")).isEqualTo(0);
+        assertThat(mq.produced).hasSize(1);
+    }
+
     private static MqServerAdapter newAdapter() {
         return new MqServerAdapter(
                 "agent-1",
@@ -298,6 +361,23 @@ class MqServerAdapterBackpressureTest {
         Field field = target.getClass().getDeclaredField(fieldName);
         field.setAccessible(true);
         field.set(target, value);
+    }
+
+    private static void installExecutor(MqServerAdapter adapter, ExecutorService executor) throws Exception {
+        Field field = MqServerAdapter.class.getDeclaredField("executor");
+        field.setAccessible(true);
+        Object current = field.get(adapter);
+        field.set(adapter, executor);
+        if (current instanceof ExecutorService previous) {
+            previous.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, MessageTask> runningTasks(MqServerAdapter adapter) throws Exception {
+        Field field = MqServerAdapter.class.getDeclaredField("runningTasks");
+        field.setAccessible(true);
+        return (Map<String, MessageTask>) field.get(adapter);
     }
 
     private static long overloadSince(BackpressureController controller) throws Exception {
@@ -405,6 +485,89 @@ class MqServerAdapterBackpressureTest {
         @Override
         public int queuedDepth() {
             return depth;
+        }
+    }
+
+    /**
+     * Runs the submitted task before {@code submit} returns, so {@code processMessage}'s
+     * {@code finally} removes the id before {@code runningTasks.put}.
+     */
+    private static final class InlineExecutorService extends AbstractExecutorService {
+        private boolean isShutdown;
+
+        @Override
+        public void shutdown() {
+            isShutdown = true;
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            isShutdown = true;
+            return List.of();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return isShutdown;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return isShutdown;
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return isShutdown;
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            command.run();
+        }
+    }
+
+    /**
+     * Holds the submitted task until the test runs it, so registration and completion
+     * stay in a fixed order.
+     */
+    private static final class DeferredExecutorService extends AbstractExecutorService {
+        private Runnable submitted;
+        private boolean isShutdown;
+
+        @Override
+        public void shutdown() {
+            isShutdown = true;
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            isShutdown = true;
+            return List.of();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return isShutdown;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return isShutdown;
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return isShutdown;
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            submitted = command;
+        }
+
+        private void runSubmitted() {
+            submitted.run();
         }
     }
 }

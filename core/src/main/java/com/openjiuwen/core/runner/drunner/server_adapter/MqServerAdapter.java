@@ -189,7 +189,13 @@ public class MqServerAdapter {
         }
 
         Future<?> future = executor.submit(() -> processMessage(message));
-        runningTasks.put(msgId, new MessageTask(message, future));
+        MessageTask submitted = new MessageTask(message, future);
+        runningTasks.put(msgId, submitted);
+        // A task that finishes inside submit() removes itself in processMessage's finally
+        // before this put. Drop only the entry just inserted, not a later replacement.
+        if (future.isDone()) {
+            runningTasks.remove(msgId, submitted);
+        }
         applyBackpressure();
         if (message.getExpireAt() != null) {
             double delay = message.getExpireAt() - nowSeconds();
