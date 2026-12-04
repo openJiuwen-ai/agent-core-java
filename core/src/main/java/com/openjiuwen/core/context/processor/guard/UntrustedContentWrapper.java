@@ -15,6 +15,8 @@ import java.util.HexFormat;
  * <<<END_UNTRUSTED_CONTENT id={id}>>>}. The id is 16 hex characters from
  * {@link SecureRandom} (cryptographically secure, G.OTH.01), unpredictable
  * and independent per wrapping; START and END share the same id.</p>
+ *
+ * @since 2026-12-04
  */
 public final class UntrustedContentWrapper {
     /** Default security notice carried in the wrapping header. */

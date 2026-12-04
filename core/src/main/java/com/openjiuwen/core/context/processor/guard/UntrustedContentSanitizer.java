@@ -136,10 +136,9 @@ public final class UntrustedContentSanitizer {
             }
             if (ch >= 0xFF01 && ch <= 0xFF5E) {
                 ch = (char) (ch - 0xFEE0);
-            } else if (ch == 0x3000) {
+            }
+            if (ch == 0x3000) {
                 ch = ' ';
-            } else {
-                // 其他字符落在全角折叠范围之外，原样保留
             }
             if (ch == '_' || Character.isWhitespace(ch)) {
                 if (!isLastSeparator) {

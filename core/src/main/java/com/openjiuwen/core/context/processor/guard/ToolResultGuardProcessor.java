@@ -104,15 +104,13 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
 
     @Override
     public CompletionStage<Boolean> triggerAddMessages(SessionModelContext context, List<BaseMessage> messages,
-                                                        Map<String, Object> kwargs) {
+            Map<String, Object> kwargs) {
         return CompletableFuture.completedFuture(isArmed() && containsToolMessage(messages));
     }
 
     @Override
     public CompletionStage<SessionModelContext.ProcessResult> onAddMessages(SessionModelContext context,
-                                                                            List<BaseMessage> messagesToAdd,
-                                                                            boolean force,
-                                                                            Map<String, Object> kwargs) {
+            List<BaseMessage> messagesToAdd, boolean isForce, Map<String, Object> kwargs) {
         List<BaseMessage> incoming = messagesToAdd == null ? List.of() : messagesToAdd;
         if (!isArmed() || incoming.isEmpty()) {
             return CompletableFuture.completedFuture(new SessionModelContext.ProcessResult(null, incoming, null));
@@ -127,15 +125,14 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
 
     @Override
     public CompletionStage<Boolean> triggerGetContextWindow(SessionModelContext context, ContextWindow window,
-                                                             Map<String, Object> kwargs) {
+            Map<String, Object> kwargs) {
         // D1=A（L2 §4.1）：防护唯一挂点=onAddMessages 入环，窗口侧不设防。
         return CompletableFuture.completedFuture(false);
     }
 
     @Override
     public CompletionStage<SessionModelContext.ProcessResult> onGetContextWindow(SessionModelContext context,
-                                                                                 ContextWindow window,
-                                                                                 Map<String, Object> kwargs) {
+            ContextWindow window, Map<String, Object> kwargs) {
         // D1=A（L2 §4.1）：空透传——「进入大模型前必已防护」由上下文内即包装版＋组装直读结构性保证。
         return CompletableFuture.completedFuture(new SessionModelContext.ProcessResult(null, null, window));
     }
@@ -195,9 +192,9 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         }
         String toolName = resolveToolName(context, toolMessage);
         String principalName = resolvePrincipalName(context, toolMessage, toolName);
-        Boolean cardTrusted = lookupTrusted(principalName);
+        Boolean isCardTrusted = lookupTrusted(principalName);
         ToolResultGuardHook.Request request = new ToolResultGuardHook.Request(toolName,
-                toolMessage.getToolCallId(), cardTrusted, isAllowlisted(principalName), content);
+                toolMessage.getToolCallId(), isCardTrusted, isAllowlisted(principalName), content);
         ToolResultGuardHook.Decision decision = callHook(hook, request);
         if (decision.isTrusted()) {
             return toolMessage;
@@ -205,7 +202,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         String guardedContent = decision.guardedContent();
         boolean isFailClosed = guardedContent == null || guardedContent.isBlank();
         String newContent = isFailClosed ? ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER : guardedContent;
-        String eventRecord = toolName + "|declared=" + cardTrusted
+        String eventRecord = toolName + "|declared=" + isCardTrusted
                 + "|allowlisted=" + isAllowlisted(principalName)
                 + "|guarded" + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
         return replaceToolMessage(toolMessage, newContent, content, eventRecord);

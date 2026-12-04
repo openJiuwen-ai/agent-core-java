@@ -45,15 +45,15 @@ public interface ToolResultGuardHook {
      *
      * @param toolName resolved tool name; empty when unresolvable
      * @param toolCallId tool call identifier; empty for multimodal messages
-     * @param cardTrusted three-state card declaration ({@code null} = undeclared):
+     * @param isCardTrusted three-state card declaration ({@code null} = undeclared):
      *        the exemption <b>application</b>, not the exemption fact
      * @param isAllowlisted host-allowlist verdict (the veto): exemption requires
-     *        {@code cardTrusted == TRUE} <b>and</b> {@code isAllowlisted == true}
+     *        {@code isCardTrusted == TRUE} <b>and</b> {@code isAllowlisted == true}
      *        (double consent, L2 §3.6); not consulted for {@code FALSE} or
      *        undeclared tools (no pardon power)
      * @param content tool-result original text
      */
-    record Request(String toolName, String toolCallId, Boolean cardTrusted, boolean isAllowlisted,
+    record Request(String toolName, String toolCallId, Boolean isCardTrusted, boolean isAllowlisted,
                    String content) {
     }
 

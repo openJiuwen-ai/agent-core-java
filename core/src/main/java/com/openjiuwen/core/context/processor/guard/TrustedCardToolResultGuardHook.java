@@ -38,7 +38,7 @@ public final class TrustedCardToolResultGuardHook implements ToolResultGuardHook
             return CompletableFuture.completedFuture(
                     new ToolResultGuardHook.Decision(false, FAIL_CLOSED_PLACEHOLDER));
         }
-        if (Boolean.TRUE.equals(request.cardTrusted()) && request.isAllowlisted()) {
+        if (Boolean.TRUE.equals(request.isCardTrusted()) && request.isAllowlisted()) {
             return CompletableFuture.completedFuture(new ToolResultGuardHook.Decision(true, null));
         }
         SanitizeResult sanitized = sanitizer.sanitize(request.content());

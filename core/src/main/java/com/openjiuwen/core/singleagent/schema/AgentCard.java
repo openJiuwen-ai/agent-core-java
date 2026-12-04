@@ -17,6 +17,8 @@ import java.util.Map;
  *
  * <p>Mirrors Python's {@code AgentCard} in
  * {@code openjiuwen/core/single_agent/schema/agent_card.py}.</p>
+ *
+ * @since 2026-12-04
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class AgentCard extends BaseCard {
@@ -89,7 +91,7 @@ public class AgentCard extends BaseCard {
     /**
      * Sets the trust declaration for sub-agent result guarding.
      *
-     * @param trusted three-state declaration; {@code null} keeps the card undeclared
+     * @param isTrusted three-state declaration; {@code null} keeps the card undeclared
      */
     public void setTrusted(Boolean isTrusted) {
         this.isTrusted = isTrusted;
@@ -158,7 +160,7 @@ public class AgentCard extends BaseCard {
         /**
          * Declares sub-agent result trust for the guard pipeline.
          *
-         * @param trusted three-state declaration ({@code null} = undeclared)
+         * @param isTrusted three-state declaration ({@code null} = undeclared)
          * @return this builder
          */
         public Builder trusted(Boolean isTrusted) {

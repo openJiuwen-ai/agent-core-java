@@ -21,6 +21,8 @@ import java.util.Objects;
  *
  * <p>Builder compatibility supports Python's {@code OpenApiClient} cards in
  * {@code openjiuwen/core/foundation/tool/mcp/client/openapi_client.py}.</p>
+ *
+ * @since 2026-12-04
  */
 public class ToolCard extends BaseCard {
     private Map<String, Object> inputParams = new LinkedHashMap<>();
@@ -135,7 +137,7 @@ public class ToolCard extends BaseCard {
     /**
      * Sets the trust declaration for tool-result guarding.
      *
-     * @param trusted three-state declaration; {@code null} keeps the card undeclared
+     * @param isTrusted three-state declaration; {@code null} keeps the card undeclared
      */
     public void setTrusted(Boolean isTrusted) {
         this.isTrusted = isTrusted;
@@ -294,7 +296,7 @@ public class ToolCard extends BaseCard {
         /**
          * Declares tool-result trust for the guard pipeline.
          *
-         * @param trusted three-state declaration ({@code null} = undeclared)
+         * @param isTrusted three-state declaration ({@code null} = undeclared)
          * @return this builder
          */
         public Builder trusted(Boolean isTrusted) {
