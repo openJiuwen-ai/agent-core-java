@@ -6,6 +6,7 @@ package com.openjiuwen.core.foundation.tool.mcp.client;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.foundation.tool.mcp.McpBase;
 import com.openjiuwen.core.foundation.tool.mcp.McpClient;
@@ -32,7 +33,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -471,6 +471,7 @@ public class StdioClient implements McpClient {
         private final Object closeLock = new Object();
         private final AtomicLong requestCounter = new AtomicLong();
         private final Thread stderrDrainThread;
+        private final ExecutorService responseReaderPool;
         private boolean closed;
 
         JsonRpcProcessSession(Process process) {
@@ -484,6 +485,8 @@ public class StdioClient implements McpClient {
             this.stdin = new BufferedOutputStream(process.getOutputStream());
             this.terminationWait = terminationWait;
             this.stderrDrainThread = startStderrDrain();
+            this.responseReaderPool = OpenJiuwenExecutors.newSingleThreadExecutor(
+                    "stdio-mcp-response-reader", true);
         }
 
         static JsonRpcProcessSession open(StdioServerParameters parameters) throws IOException {
@@ -567,6 +570,7 @@ public class StdioClient implements McpClient {
                     return;
                 }
                 closed = true;
+                responseReaderPool.shutdownNow();
                 closeQuietly(stdin);
                 closeQuietly(stdout);
                 process.destroy();
@@ -608,8 +612,7 @@ public class StdioClient implements McpClient {
         }
 
         private Thread startStderrDrain() {
-            Thread thread = new Thread(this::drainStderr, "stdio-mcp-stderr-drain");
-            thread.setDaemon(true);
+            Thread thread = OpenJiuwenExecutors.newThread(this::drainStderr, "stdio-mcp-stderr-drain", true);
             thread.start();
             return thread;
         }
@@ -661,12 +664,7 @@ public class StdioClient implements McpClient {
         }
 
         private Map<String, Object> readResponseWithTimeout(long requestId, float timeout) throws Exception {
-            ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
-                Thread thread = new Thread(task, "stdio-mcp-response-reader-" + requestId);
-                thread.setDaemon(true);
-                return thread;
-            });
-            Future<Map<String, Object>> response = executor.submit(() -> readResponse(requestId));
+            Future<Map<String, Object>> response = responseReaderPool.submit(() -> readResponse(requestId));
             try {
                 return response.get(timeoutMillis(timeout), TimeUnit.MILLISECONDS);
             } catch (TimeoutException error) {
@@ -686,8 +684,6 @@ public class StdioClient implements McpClient {
                     throw exception;
                 }
                 throw new RuntimeException(cause != null ? cause : error);
-            } finally {
-                executor.shutdownNow();
             }
         }
 
