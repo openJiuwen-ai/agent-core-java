@@ -47,7 +47,6 @@ import java.util.concurrent.TimeUnit;
  * failure is acceptable per the design.</p>
  */
 public final class ToolResultGuardProcessor extends ContextProcessor {
-
     /** Metadata key: processing record, also the idempotence marker. */
     public static final String GUARD_EVENTS_KEY = "guard_events";
 
@@ -165,7 +164,14 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         return false;
     }
 
-    /** Guards one message; any runtime failure degrades to the placeholder. */
+    /**
+     * Guards one message; any runtime failure degrades to the placeholder.
+     *
+     * @param context owning session context used for name backtracking
+     * @param message message to guard (only tool messages are processed)
+     * @param hook guard hook to invoke
+     * @return guarded replacement message, or the original when not applicable
+     */
     private BaseMessage guardOne(SessionModelContext context, BaseMessage message, ToolResultGuardHook hook) {
         if (!(message instanceof ToolMessage toolMessage) || hasGuardMarker(message)) {
             return message;
@@ -206,6 +212,10 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     /**
      * Calls the hook with timeout; hook exceptions and timeouts degrade to
      * the fail-closed decision instead of escaping (self-exception contract).
+     *
+     * @param hook guard hook to invoke
+     * @param request guard request carrying tool identity and content
+     * @return the hook decision, or the fail-closed decision on failure
      */
     private ToolResultGuardHook.Decision callHook(ToolResultGuardHook hook, ToolResultGuardHook.Request request) {
         try {
@@ -234,6 +244,11 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
      * carry per-sub-agent trust), otherwise the tool name. Both the card
      * declaration and the host allowlist are consulted on this name
      * (double consent, L2 §3.6).
+     *
+     * @param context owning session context used for call backtracking
+     * @param toolMessage tool message whose call is unwrapped
+     * @param toolName resolved tool name fallback
+     * @return the principal name used for both trust consultations
      */
     private String resolvePrincipalName(SessionModelContext context, ToolMessage toolMessage, String toolName) {
         List<BaseMessage> contextMessages = context == null ? List.of() : context.getMessages();
@@ -251,7 +266,13 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         return toolName;
     }
 
-    /** Host-allowlist veto on the principal name; blank or unknown names are never allowlisted. */
+    /**
+     * Host-allowlist veto on the principal name; blank or unknown names are
+     * never allowlisted.
+     *
+     * @param principalName principal name to look up in the host allowlist
+     * @return whether the name is allowlisted (the veto side of double consent)
+     */
     private boolean isAllowlisted(String principalName) {
         if (principalName == null || principalName.isBlank()) {
             return false;
@@ -261,16 +282,16 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     }
 
     private Boolean lookupTrusted(String name) {
-        if (name == null || name.isBlank() || guardConfig.getTrustedLookup() == null) {
-            return null;
+        Boolean trusted = null;
+        if (name != null && !name.isBlank() && guardConfig.getTrustedLookup() != null) {
+            try {
+                trusted = guardConfig.getTrustedLookup().apply(name);
+            } catch (RuntimeException ex) {
+                Loggers.TOOL.warn("[tool_result_guard] trusted lookup failure treated as undeclared: {}",
+                        ex.getMessage());
+            }
         }
-        try {
-            return guardConfig.getTrustedLookup().apply(name);
-        } catch (RuntimeException ex) {
-            Loggers.TOOL.warn("[tool_result_guard] trusted lookup failure treated as undeclared: {}",
-                    ex.getMessage());
-            return null;
-        }
+        return trusted;
     }
 
     private static boolean hasGuardMarker(BaseMessage message) {

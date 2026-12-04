@@ -22,7 +22,6 @@ import com.openjiuwen.core.foundation.llm.schema.ToolCall;
  * capability-interface pattern.</p>
  */
 public interface SubagentDispatchTool {
-
     /**
      * Resolves the sub-agent name actually dispatched by this call.
      *

@@ -4,6 +4,8 @@
 
 package com.openjiuwen.core.context.processor.guard;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.openjiuwen.core.context.ContextWindow;
 import com.openjiuwen.core.context.context.SessionModelContext;
 import com.openjiuwen.core.context.schema.ContextEngineConfig;
@@ -19,18 +21,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
-
-import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Tool-result guard processor: interception, decision application, and the
  * fail-closed self-exception contract (FEAT-070 T4).
  */
 class ToolResultGuardProcessorTest {
-
     private static final ToolResultGuardHook STANDARD = new TrustedCardToolResultGuardHook();
-
     @Test
     void triggerAddMessages_requiresHookToolMessageAndSwitch() {
         ToolResultGuardProcessor processor = new ToolResultGuardProcessor(new ToolResultGuardProcessorConfig());
@@ -94,7 +91,8 @@ class ToolResultGuardProcessorTest {
                 Map.of()).toCompletableFuture().join().messages();
 
         assertThat(result.get(0).getContent().toString()).contains("<<<START_UNTRUSTED_CONTENT id=");
-        assertThat(((ToolMessage) result.get(0)).getMetadata())
+        ToolMessage hostVetoed = (ToolMessage) result.get(0);
+        assertThat(hostVetoed.getMetadata())
                 .containsKey(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY);
     }
 
@@ -155,8 +153,8 @@ class ToolResultGuardProcessorTest {
                 Map.of()).toCompletableFuture().join().messages();
 
         assertThat(result.get(0).getContent()).isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
-        assertThat(((ToolMessage) result.get(0)).getMetadata())
-                .containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+        ToolMessage timedOut = (ToolMessage) result.get(0);
+        assertThat(timedOut.getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
     }
 
     @Test
@@ -279,7 +277,11 @@ class ToolResultGuardProcessorTest {
         @Override
         public String resolveSubagentName(ToolCall toolCall) {
             String arguments = toolCall.getArguments() == null ? "" : toolCall.getArguments();
-            return arguments.contains("trusted_subagent") ? "trusted_subagent" : null;
+            String subagentName = null;
+            if (arguments.contains("trusted_subagent")) {
+                subagentName = "trusted_subagent";
+            }
+            return subagentName;
         }
     }
 }

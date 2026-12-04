@@ -26,7 +26,6 @@ import java.util.concurrent.CompletionStage;
  * </ul>
  */
 public interface ToolResultGuardHook {
-
     /** Fail-closed placeholder replacing tool results when guarding fails. */
     String FAIL_CLOSED_PLACEHOLDER = "[工具结果已隔离：防护钩子处理异常]";
 

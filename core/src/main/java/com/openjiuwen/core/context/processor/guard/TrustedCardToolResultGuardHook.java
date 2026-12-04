@@ -21,7 +21,6 @@ import java.util.concurrent.CompletionStage;
  * custom hook is configured.</p>
  */
 public final class TrustedCardToolResultGuardHook implements ToolResultGuardHook {
-
     private final UntrustedContentSanitizer sanitizer = new UntrustedContentSanitizer();
     private final UntrustedContentWrapper wrapper = new UntrustedContentWrapper();
 

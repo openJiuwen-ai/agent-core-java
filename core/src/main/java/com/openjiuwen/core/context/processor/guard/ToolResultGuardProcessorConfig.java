@@ -23,7 +23,6 @@ import java.util.function.Function;
  * the result is guarded.</p>
  */
 public class ToolResultGuardProcessorConfig {
-
     /** Master switch: {@code false} short-circuits the whole pipeline. */
     private boolean enabled = true;
 

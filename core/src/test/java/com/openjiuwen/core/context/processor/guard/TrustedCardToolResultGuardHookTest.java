@@ -4,12 +4,19 @@
 
 package com.openjiuwen.core.context.processor.guard;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Future;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Standard guard hook: double-consent decision matrix (FEAT-070 T3; L2 §3.6 —
@@ -17,7 +24,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the veto; exemption iff {@code TRUE} declaration <b>and</b> allowlisted).
  */
 class TrustedCardToolResultGuardHookTest {
-
     private final TrustedCardToolResultGuardHook hook = new TrustedCardToolResultGuardHook();
 
     @Test
@@ -88,27 +94,35 @@ class TrustedCardToolResultGuardHookTest {
         assertThat(decision.guardedContent()).isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
     }
 
+    /**
+     * 并发压力：32 个任务并发调用钩子，全部成功且互不干扰。
+     *
+     * @throws Exception invokeAll 或结果获取被中断时抛出（测试环境不应发生）
+     */
     @Test
-    void guard_hookIsThreadSafe_underConcurrentCalls() {
+    void guard_hookIsThreadSafe_underConcurrentCalls() throws Exception {
         ToolResultGuardHook.Request request =
                 new ToolResultGuardHook.Request("tool", "call_6", null, false, "内容 " + System.nanoTime());
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(0, 32, 0L, TimeUnit.MILLISECONDS,
+                new SynchronousQueue<>());
         AtomicInteger failures = new AtomicInteger();
-
+        List<Callable<Boolean>> tasks = new ArrayList<>();
         for (int index = 0; index < 32; index++) {
-            Thread worker = new Thread(() -> {
-                try {
-                    ToolResultGuardHook.Decision decision =
-                            hook.guard(request).toCompletableFuture().join();
-                    if (!decision.trusted() && decision.guardedContent() == null) {
-                        failures.incrementAndGet();
-                    }
-                } catch (RuntimeException ex) {
+            tasks.add(() -> {
+                ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
+                return decision.trusted() || decision.guardedContent() != null;
+            });
+        }
+        try {
+            List<Future<Boolean>> results = executor.invokeAll(tasks);
+            for (Future<Boolean> result : results) {
+                if (!result.get()) {
                     failures.incrementAndGet();
                 }
-            }, "guard-hook-stress-" + index);
-            worker.start();
+            }
+        } finally {
+            executor.shutdownNow();
         }
-
         assertThat(failures.get()).isZero();
     }
 
