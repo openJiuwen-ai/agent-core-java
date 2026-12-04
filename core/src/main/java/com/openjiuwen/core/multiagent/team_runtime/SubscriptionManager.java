@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -25,6 +26,8 @@ public class SubscriptionManager {
     private final Map<String, Set<String>> subscriptions = new LinkedHashMap<>();
 
     private final Map<String, Set<String>> agentTopics = new LinkedHashMap<>();
+
+    private final Map<String, Pattern> compiledPatterns = new ConcurrentHashMap<>();
 
     public void subscribe(String agentId, String topicPattern) {
         subscriptions.computeIfAbsent(topicPattern, ignored -> new LinkedHashSet<>()).add(agentId);
@@ -76,7 +79,7 @@ public class SubscriptionManager {
     public List<String> getSubscribers(String topicId) {
         Set<String> result = new LinkedHashSet<>();
         for (Map.Entry<String, Set<String>> entry : subscriptions.entrySet()) {
-            if (matchPattern(topicId, entry.getKey())) {
+            if (matchCompiledPattern(topicId, entry.getKey())) {
                 result.addAll(entry.getValue());
             }
         }
@@ -114,6 +117,18 @@ public class SubscriptionManager {
         }
         if (pattern.indexOf('*') >= 0 || pattern.indexOf('?') >= 0) {
             return Pattern.matches(toRegex(pattern), topicId);
+        }
+        return false;
+    }
+
+    private boolean matchCompiledPattern(String topicId, String pattern) {
+        if (pattern.equals(topicId)) {
+            return true;
+        }
+        if (pattern.indexOf('*') >= 0 || pattern.indexOf('?') >= 0) {
+            Pattern compiled = compiledPatterns.computeIfAbsent(pattern,
+                    ignored -> Pattern.compile(toRegex(pattern)));
+            return compiled.matcher(topicId).matches();
         }
         return false;
     }
