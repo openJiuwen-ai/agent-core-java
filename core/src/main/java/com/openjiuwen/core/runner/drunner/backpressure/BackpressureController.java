@@ -41,6 +41,7 @@ public final class BackpressureController {
     private final LongSupplier clockMillis;
     private final Object lock = new Object();
 
+    /** Window start guarded by {@link #lock}. One evaluation uses the value returned from the update. */
     private long overloadSinceMillis = -1L;
     private volatile BackpressureStatus lastStatus = BackpressureStatus.unavailable();
 
@@ -191,7 +192,7 @@ public final class BackpressureController {
             long now) {
         Sample sample = new Sample(runningAgents, queueDepth, memory, cpu, now);
         if (!config.isEnabled()) {
-            overloadSinceMillis = -1L;
+            updateOverloadWindow(false, now);
             int prefetch = positiveOrDefault(config.getNormalPrefetch(), DEFAULT_NORMAL_PREFETCH);
             return snapshot(sample, BackpressureState.NORMAL, prefetch, false, "");
         }
@@ -206,11 +207,11 @@ public final class BackpressureController {
         boolean isMemoryOver = exceeded(sample.memory(), config.getMemoryUsageThreshold());
         boolean isCpuOver = exceeded(sample.cpu(), config.getCpuLoadThreshold());
         boolean isResourceOver = isMemoryOver || isCpuOver;
-        updateOverloadWindow(isResourceOver, sample.now());
+        long overloadSince = updateOverloadWindow(isResourceOver, sample.now());
         if (hardReason.isPresent()) {
             return new Decision(BackpressureState.REJECTING, hardReason.get());
         }
-        if (isSustainedOverload(isResourceOver, sample.now())) {
+        if (isSustainedOverload(isResourceOver, sample.now(), overloadSince)) {
             return new Decision(BackpressureState.REJECTING, resourceReason(isMemoryOver));
         }
         if (isResourceOver) {
@@ -234,11 +235,11 @@ public final class BackpressureController {
         return Optional.empty();
     }
 
-    private boolean isSustainedOverload(boolean isResourceOver, long now) {
-        if (!isResourceOver || overloadSinceMillis < 0L) {
+    private boolean isSustainedOverload(boolean isResourceOver, long now, long overloadSince) {
+        if (!isResourceOver || overloadSince < 0L) {
             return false;
         }
-        long overloadedForMillis = now - overloadSinceMillis;
+        long overloadedForMillis = now - overloadSince;
         long sustainedLimit = Math.max(0L, config.getSustainedOverloadMillis());
         return overloadedForMillis >= sustainedLimit;
     }
@@ -302,7 +303,17 @@ public final class BackpressureController {
                 sample.now());
     }
 
-    private void updateOverloadWindow(boolean isResourceOver, long now) {
+    /**
+     * Updates the shared overload window and returns the start this evaluation must use.
+     *
+     * <p>The sustained check reads that returned start, not the field again, so a concurrent
+     * sample cannot change this decision. The disabled path closes the window here as well.</p>
+     *
+     * @param isResourceOver whether memory or CPU is above its threshold
+     * @param now epoch millis of this sample
+     * @return window start in epoch millis, or {@code -1} when the window is closed
+     */
+    private long updateOverloadWindow(boolean isResourceOver, long now) {
         synchronized (lock) {
             if (isResourceOver) {
                 if (overloadSinceMillis < 0L) {
@@ -311,6 +322,7 @@ public final class BackpressureController {
             } else {
                 overloadSinceMillis = -1L;
             }
+            return overloadSinceMillis;
         }
     }
 

@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.runner.BackpressureConfig;
 import com.openjiuwen.core.runner.drunner.backpressure.BackpressureController;
+import com.openjiuwen.core.runner.drunner.backpressure.BackpressureState;
+import com.openjiuwen.core.runner.drunner.backpressure.BackpressureStatus;
 import com.openjiuwen.core.runner.drunner.backpressure.LoadSampler;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DMessageType;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DmqRequestMessage;
@@ -25,6 +27,8 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 class MqServerAdapterBackpressureTest {
     @Test
@@ -86,33 +90,118 @@ class MqServerAdapterBackpressureTest {
     }
 
     @Test
-    void statusExposesBackpressureSnapshot() throws Exception {
+    void statusExposesLastSnapshotWithoutEvaluating() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000L);
+        CountingSampler sampler = new CountingSampler(0.1d, 0.1d);
+        BackpressureController controller = new BackpressureController(
+                BackpressureConfig.builder().isEnabled(true).maxParallelAgents(32).maxQueueDepth(1).build(),
+                sampler,
+                clock::get);
+        controller.evaluate(0, 8);
+        BackpressureStatus primed = controller.lastStatus();
+        int samples = sampler.samples();
+
         MqServerAdapter adapter = newAdapter();
         RecordingSubscription subscription = new RecordingSubscription();
-        subscription.depth = 8;
+        subscription.depth = 0;
         setField(adapter, "subscription", subscription);
-        adapter.setBackpressureController(rejectingController());
+        setField(adapter, "active", true);
+        adapter.setBackpressureController(controller);
 
+        clock.set(9_000L);
+        sampler.memory = 0.99d;
         Map<String, Object> status = adapter.status();
+
+        assertThat(controller.lastStatus()).isSameAs(primed);
+        assertThat(sampler.samples()).isEqualTo(samples);
+        assertThat(overloadSince(controller)).isEqualTo(-1L);
         @SuppressWarnings("unchecked")
         Map<String, Object> backpressure = (Map<String, Object>) status.get("backpressure");
         assertThat(backpressure.get("state")).isEqualTo("REJECTING");
         assertThat(backpressure.get("reason")).isEqualTo("queue_depth");
         assertThat(backpressure.get("paused")).isEqualTo(true);
-        assertThat(status.get("queue_depth")).isEqualTo(8);
+        assertThat(backpressure.get("sampled_at_millis")).isEqualTo(1_000L);
+        assertThat(status.get("queue_depth")).isEqualTo(0);
+        assertThat(status.get("started")).isEqualTo(true);
+        assertThat(status.get("adapter_id")).isEqualTo("agent-1");
+        assertThat(status.get("running_agents")).isEqualTo(0);
+    }
+
+    @Test
+    void statusWithoutControllerReturnsUnavailable() throws Exception {
+        MqServerAdapter adapter = newAdapter();
+        RecordingSubscription subscription = new RecordingSubscription();
+        subscription.depth = 4;
+        setField(adapter, "subscription", subscription);
+        setField(adapter, "active", true);
+
+        Map<String, Object> status = adapter.status();
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> backpressure = (Map<String, Object>) status.get("backpressure");
+        assertThat(backpressure.get("reason")).isEqualTo("unavailable");
+        assertThat(backpressure.get("state")).isEqualTo("NORMAL");
+        assertThat(backpressure.get("running_agents")).isEqualTo(0);
+        assertThat(backpressure.get("queue_depth")).isEqualTo(0);
+        assertThat(status.get("queue_depth")).isEqualTo(4);
+        assertThat(status.get("running_agents")).isEqualTo(0);
+        assertThat(status.get("adapter_id")).isEqualTo("agent-1");
+        assertThat(status.get("started")).isEqualTo(true);
+        assertThat(status).doesNotContainKey("instance_id");
+    }
+
+    @Test
+    void statusDoesNotAdvanceOverloadWindow() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000L);
+        CountingSampler sampler = new CountingSampler(0.95d, 0.1d);
+        BackpressureController controller = new BackpressureController(
+                BackpressureConfig.builder()
+                        .isEnabled(true)
+                        .memoryUsageThreshold(0.85d)
+                        .cpuLoadThreshold(0.90d)
+                        .sustainedOverloadMillis(3_000L)
+                        .maxParallelAgents(32)
+                        .build(),
+                sampler,
+                clock::get);
+        controller.evaluate(1, 0);
+        assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.PAUSED);
+        assertThat(overloadSince(controller)).isEqualTo(1_000L);
+        int samples = sampler.samples();
+
+        MqServerAdapter adapter = newAdapter();
+        setField(adapter, "subscription", new RecordingSubscription());
+        adapter.setBackpressureController(controller);
+
+        clock.set(10_000L);
+        adapter.status();
+
+        assertThat(sampler.samples()).isEqualTo(samples);
+        assertThat(overloadSince(controller)).isEqualTo(1_000L);
+        assertThat(controller.lastStatus().sampledAtMillis()).isEqualTo(1_000L);
+        assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.PAUSED);
     }
 
     @Test
     void adapterIgnoresSnapshotLeftOnSharedControllerByAnotherStatusProbe() throws Exception {
-        BackpressureController shared = rejectingController();
+        CountingSampler sampler = new CountingSampler(0.1d, 0.1d);
+        BackpressureController shared = new BackpressureController(
+                BackpressureConfig.builder().isEnabled(true).maxParallelAgents(32).maxQueueDepth(1).build(),
+                sampler);
         MqServerAdapter probe = newAdapter();
         RecordingSubscription probeSubscription = new RecordingSubscription();
         probeSubscription.depth = 5;
         setField(probe, "subscription", probeSubscription);
         probe.setBackpressureController(shared);
 
-        // status() on another adapter evaluates on the shared controller and leaves a paused snapshot.
+        BackpressureStatus beforeProbe = shared.lastStatus();
+        int samples = sampler.samples();
         probe.status();
+        assertThat(shared.lastStatus()).isSameAs(beforeProbe);
+        assertThat(sampler.samples()).isEqualTo(samples);
+
+        // A real sample from another adapter leaves a paused snapshot. A status probe must not.
+        shared.evaluate(0, 5);
         assertThat(shared.lastStatus().isPaused()).isTrue();
 
         MqServerAdapter adapter = newAdapter();
@@ -136,7 +225,11 @@ class MqServerAdapterBackpressureTest {
         setField(probe, "subscription", new RecordingSubscription());
         probe.setBackpressureController(shared);
 
+        BackpressureStatus beforeProbe = shared.lastStatus();
         probe.status();
+        assertThat(shared.lastStatus()).isSameAs(beforeProbe);
+
+        shared.evaluate(0, 0);
         assertThat(shared.lastStatus().isPaused()).isFalse();
 
         MqServerAdapter adapter = newAdapter();
@@ -205,6 +298,39 @@ class MqServerAdapterBackpressureTest {
         Field field = target.getClass().getDeclaredField(fieldName);
         field.setAccessible(true);
         field.set(target, value);
+    }
+
+    private static long overloadSince(BackpressureController controller) throws Exception {
+        Field field = BackpressureController.class.getDeclaredField("overloadSinceMillis");
+        field.setAccessible(true);
+        return field.getLong(controller);
+    }
+
+    private static final class CountingSampler implements LoadSampler {
+        private final AtomicInteger samples = new AtomicInteger();
+        private double memory;
+        private final double cpu;
+
+        private CountingSampler(double memory, double cpu) {
+            this.memory = memory;
+            this.cpu = cpu;
+        }
+
+        private int samples() {
+            return samples.get();
+        }
+
+        @Override
+        public double memoryUsageRatio() {
+            samples.incrementAndGet();
+            return memory;
+        }
+
+        @Override
+        public double cpuLoadRatio() {
+            samples.incrementAndGet();
+            return cpu;
+        }
     }
 
     private static final class FixedLoadSampler implements LoadSampler {

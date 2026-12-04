@@ -13,6 +13,7 @@ import com.openjiuwen.core.runner.mq.SubscriptionBase;
 
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -179,6 +180,67 @@ class BackpressureControllerTest {
         assertThat(status.state()).isEqualTo(BackpressureState.NORMAL);
         assertThat(status.isPaused()).isFalse();
         assertThat(controller.tryAdmit(100, 10_000)).isEmpty();
+    }
+
+    @Test
+    void overloadWindowStaysWithTheEvaluationThatObservedIt() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000L);
+        FixedLoadSampler sampler = sampler(0.95d, 0.1d);
+        BackpressureConfig config = BackpressureConfig.builder()
+                .isEnabled(true)
+                .maxParallelAgents(10)
+                .memoryUsageThreshold(0.85d)
+                .cpuLoadThreshold(0.90d)
+                .maxQueueDepth(50)
+                .normalPrefetch(16)
+                .throttledPrefetch(1)
+                .sustainedOverloadMillis(3_000L)
+                .build();
+        BackpressureController controller = new BackpressureController(config, sampler, clock::get);
+
+        assertThat(controller.evaluate(1, 0).state()).isEqualTo(BackpressureState.PAUSED);
+        assertThat(overloadSince(controller)).isEqualTo(1_000L);
+
+        clock.set(3_999L);
+        assertThat(controller.evaluate(1, 0).state()).isEqualTo(BackpressureState.PAUSED);
+        assertThat(overloadSince(controller)).isEqualTo(1_000L);
+
+        clock.set(4_000L);
+        BackpressureStatus sustained = controller.evaluate(1, 0);
+        assertThat(sustained.state()).isEqualTo(BackpressureState.REJECTING);
+        assertThat(sustained.reason()).isEqualTo("memory");
+        assertThat(overloadSince(controller)).isEqualTo(1_000L);
+
+        sampler.memory = 0.2d;
+        assertThat(controller.evaluate(1, 0).state()).isEqualTo(BackpressureState.NORMAL);
+        assertThat(overloadSince(controller)).isEqualTo(-1L);
+
+        sampler.memory = 0.95d;
+        assertThat(controller.evaluate(1, 0).state()).isEqualTo(BackpressureState.PAUSED);
+        assertThat(overloadSince(controller)).isEqualTo(4_000L);
+
+        config.setEnabled(false);
+        clock.set(20_000L);
+        BackpressureStatus disabled = controller.evaluate(100, 10_000);
+        assertThat(disabled.state()).isEqualTo(BackpressureState.NORMAL);
+        assertThat(disabled.isPaused()).isFalse();
+        assertThat(overloadSince(controller)).isEqualTo(-1L);
+
+        config.setEnabled(true);
+        BackpressureStatus restarted = controller.evaluate(1, 0);
+        assertThat(restarted.state()).isEqualTo(BackpressureState.PAUSED);
+        assertThat(restarted.reason()).isEqualTo("memory");
+        assertThat(overloadSince(controller)).isEqualTo(20_000L);
+
+        clock.set(23_000L);
+        assertThat(controller.evaluate(1, 0).state()).isEqualTo(BackpressureState.REJECTING);
+        assertThat(overloadSince(controller)).isEqualTo(20_000L);
+    }
+
+    private static long overloadSince(BackpressureController controller) throws Exception {
+        Field field = BackpressureController.class.getDeclaredField("overloadSinceMillis");
+        field.setAccessible(true);
+        return field.getLong(controller);
     }
 
     private static BackpressureController controller(FixedLoadSampler sampler, long clock) {

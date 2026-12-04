@@ -129,35 +129,45 @@ public final class DistributedRunner {
     }
 
     /**
-     * Health/status payload including backpressure state and queue depth.
+     * Health/status payload including the last backpressure snapshot.
      *
-     * @param runningAgents currently executing agent tasks
-     * @param queueDepth local unconsumed depth
+     * <p>The counters stay in the signature for existing callers and are not applied.
+     * A probe must not call {@link BackpressureController#evaluate}, replace
+     * {@link BackpressureController#lastStatus()}, or move the sustained-overload window.
+     * Sampling stays on admission and {@code evaluateAndApply}.</p>
+     *
+     * @param runningAgents unused, kept for existing callers; not sampled
+     * @param queueDepth unused, kept for existing callers; not sampled
      * @return status map
      * @since 0.1.18
      */
     public static Map<String, Object> status(int runningAgents, int queueDepth) {
+        return healthFromLastSnapshot();
+    }
+
+    /**
+     * Health/status payload using the last sampled backpressure snapshot.
+     *
+     * <p>When the runner has no controller the backpressure section is unavailable.
+     * Otherwise it is {@code lastStatus().toMap()} and is not recomputed.</p>
+     *
+     * @return status map
+     * @since 0.1.18
+     */
+    public static Map<String, Object> status() {
+        return healthFromLastSnapshot();
+    }
+
+    private static Map<String, Object> healthFromLastSnapshot() {
         Map<String, Object> health = new LinkedHashMap<>();
         health.put("started", MQ.get() != null);
         health.put("instance_id", RunnerConfig.getRunnerConfig().getInstanceId());
         BackpressureController controller = BACKPRESSURE.get();
         BackpressureStatus snapshot = controller == null
                 ? BackpressureStatus.unavailable()
-                : controller.evaluate(runningAgents, queueDepth);
+                : controller.lastStatus();
         health.put("backpressure", snapshot.toMap());
         return health;
-    }
-
-    /**
-     * Health/status payload using the last sampled backpressure snapshot.
-     *
-     * @return status map
-     * @since 0.1.18
-     */
-    public static Map<String, Object> status() {
-        BackpressureController controller = BACKPRESSURE.get();
-        BackpressureStatus snapshot = controller == null ? BackpressureStatus.unavailable() : controller.lastStatus();
-        return status(snapshot.runningAgents(), snapshot.queueDepth());
     }
 
     /**

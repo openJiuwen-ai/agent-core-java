@@ -14,6 +14,7 @@ import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.runner.drunner.DistributedRunner;
 import com.openjiuwen.core.runner.drunner.backpressure.BackpressureController;
+import com.openjiuwen.core.runner.drunner.backpressure.BackpressureStatus;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DMessageType;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DmqRequestMessage;
 import com.openjiuwen.core.runner.mq.MessageQueueBase;
@@ -136,22 +137,26 @@ public class MqServerAdapter {
     }
 
     /**
-     * Reports adapter health, including a fresh backpressure sample.
+     * Reports adapter health from the last backpressure snapshot.
+     *
+     * <p>Does not sample memory or CPU. Sampling stays on {@code tryAdmit} and
+     * {@code evaluateAndApply}, so a probe cannot overwrite the decision those paths apply.
+     * Without a controller the backpressure section is unavailable.</p>
      *
      * @return status fields for this adapter
      */
     public Map<String, Object> status() {
         int depth = subscription == null ? 0 : subscription.queuedDepth();
         BackpressureController controller = backpressureController;
-        if (controller == null) {
-            return DistributedRunner.status(runningTasks.size(), depth);
-        }
+        BackpressureStatus snapshot = controller == null
+                ? BackpressureStatus.unavailable()
+                : controller.lastStatus();
         Map<String, Object> health = new LinkedHashMap<>();
         health.put("started", active);
         health.put("adapter_id", adapterId);
         health.put("running_agents", runningTasks.size());
         health.put("queue_depth", depth);
-        health.put("backpressure", controller.evaluate(runningTasks.size(), depth).toMap());
+        health.put("backpressure", snapshot.toMap());
         return health;
     }
 
