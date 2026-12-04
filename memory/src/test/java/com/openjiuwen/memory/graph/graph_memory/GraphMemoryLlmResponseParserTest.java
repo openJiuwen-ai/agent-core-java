@@ -10,12 +10,16 @@ import com.openjiuwen.core.foundation.store.graph.Relation;
 import com.openjiuwen.memory.graph.extraction.EntityTypeDefinition;
 import com.openjiuwen.memory.graph.extraction.ExtractionModels;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,6 +41,25 @@ class GraphMemoryLlmResponseParserTest {
                 .isEqualTo(new GraphStoreUtils.TimestampOffset(-1, 0));
         assertThat(GraphMemoryLlmResponseParser.parseIso("not a date"))
                 .isEqualTo(new GraphStoreUtils.TimestampOffset(-1, 0));
+    }
+
+    @Test
+    @ResourceLock(Resources.TIME_ZONE)
+    void parseIsoPreservesUtcDesignatorInNonUtcTimeZone() {
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
+            long epoch = Instant.parse("2025-09-10T15:56:53Z").getEpochSecond();
+
+            assertThat(GraphMemoryLlmResponseParser.parseIso("seen at 2025-09-10T15:56:53Z in the report"))
+                    .isEqualTo(new GraphStoreUtils.TimestampOffset(epoch, 0));
+            assertThat(GraphMemoryLlmResponseParser.parseIso("2025-09-10T15:56:53+00:00"))
+                    .isEqualTo(new GraphStoreUtils.TimestampOffset(epoch, 0));
+            assertThat(GraphMemoryLlmResponseParser.parseIso("2025-09-10T23:56:53"))
+                    .isEqualTo(new GraphStoreUtils.TimestampOffset(epoch, 0));
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 
     @Test
