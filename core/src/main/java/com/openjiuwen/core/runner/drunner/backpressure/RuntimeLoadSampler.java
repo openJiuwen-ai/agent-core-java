@@ -19,7 +19,7 @@ import java.math.RoundingMode;
 public final class RuntimeLoadSampler implements LoadSampler {
     private static final double PROCESS_CPU_UNAVAILABLE = Double.NaN;
 
-    private final boolean usesLivePlatform;
+    private final boolean isLivePlatform;
     private final MemoryMXBean suppliedHeap;
     private final OperatingSystemMXBean suppliedCpu;
 
@@ -27,20 +27,21 @@ public final class RuntimeLoadSampler implements LoadSampler {
      * Samples heap occupancy and process CPU from the running virtual machine.
      */
     public RuntimeLoadSampler() {
-        this(true, null, null);
+        this.isLivePlatform = true;
+        this.suppliedHeap = null;
+        this.suppliedCpu = null;
     }
 
+    /**
+     * Samples heap and CPU from the supplied management beans.
+     *
+     * @param memoryMxBean heap source; the running virtual machine is not queried
+     * @param operatingSystemMxBean CPU source; the running virtual machine is not queried
+     */
     RuntimeLoadSampler(MemoryMXBean memoryMxBean, OperatingSystemMXBean operatingSystemMxBean) {
-        this(false, memoryMxBean, operatingSystemMxBean);
-    }
-
-    private RuntimeLoadSampler(
-            boolean usesLivePlatform,
-            MemoryMXBean suppliedHeap,
-            OperatingSystemMXBean suppliedCpu) {
-        this.usesLivePlatform = usesLivePlatform;
-        this.suppliedHeap = suppliedHeap;
-        this.suppliedCpu = suppliedCpu;
+        this.isLivePlatform = false;
+        this.suppliedHeap = memoryMxBean;
+        this.suppliedCpu = operatingSystemMxBean;
     }
 
     /**
@@ -80,22 +81,21 @@ public final class RuntimeLoadSampler implements LoadSampler {
     }
 
     private MemoryMXBean heapBean() {
-        if (usesLivePlatform) {
+        if (isLivePlatform) {
             return ManagementFactory.getPlatformMXBean(MemoryMXBean.class);
         }
         return suppliedHeap;
     }
 
     private OperatingSystemMXBean cpuBean() {
-        if (usesLivePlatform) {
+        if (isLivePlatform) {
             return ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
         }
         return suppliedCpu;
     }
 
     private static double processCpuShare(OperatingSystemMXBean cpuSource) {
-        Class<com.sun.management.OperatingSystemMXBean> extendedOs =
-                com.sun.management.OperatingSystemMXBean.class;
+        Class<com.sun.management.OperatingSystemMXBean> extendedOs = com.sun.management.OperatingSystemMXBean.class;
         if (!extendedOs.isInstance(cpuSource)) {
             return PROCESS_CPU_UNAVAILABLE;
         }
