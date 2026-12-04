@@ -45,6 +45,8 @@ import com.openjiuwen.core.workflow.WorkflowCard;
 import com.openjiuwen.core.workflow.WorkflowExecutionState;
 import com.openjiuwen.core.workflow.WorkflowOutput;
 
+import io.opentelemetry.context.Context;
+
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -594,8 +596,9 @@ public class AbilityManager {
         }
         Semaphore permits = new Semaphore(maxParallel > 0 ? maxParallel : 3);
         List<CompletableFuture<Void>> laneFutures = new ArrayList<>();
+        Context traceContext = Context.current();
         for (List<Integer> lane : lanes.values()) {
-            laneFutures.add(OpenJiuwenExecutors.supplyToolCallAsync(() -> {
+            laneFutures.add(OpenJiuwenExecutors.supplyToolCallAsync(traceContext.wrapSupplier(() -> {
                 acquireParallelPermit(permits);
                 SessionContextHolder.restoreCurrentSession(session);
                 try {
@@ -608,7 +611,7 @@ public class AbilityManager {
                     SessionContextHolder.clearCurrentSession();
                     permits.release();
                 }
-            }));
+            })));
         }
         for (CompletableFuture<Void> future : laneFutures) {
             try {
@@ -667,7 +670,8 @@ public class AbilityManager {
             // Wrap the tool execution with a configurable timeout so that
             // a slow tool does not block the agent thread pool indefinitely.
             CompletableFuture<ExecutionResult> execution = OpenJiuwenExecutors.supplyToolCallAsync(
-                    () -> doSafeRailedExecuteOne(toolCtx, toolCall, resolver, session, tag));
+                    Context.current().wrapSupplier(() -> doSafeRailedExecuteOne(toolCtx, toolCall, resolver, session,
+                            tag)));
             CompletableFuture<ExecutionResult> timed = OpenJiuwenExecutors.withToolCallTimeout(execution);
             try {
                 return timed.join();
@@ -1159,12 +1163,10 @@ public class AbilityManager {
         long timeoutMillis = Math.max(1L, (long) Math.ceil(timeoutSeconds * 1000.0D));
         // Always submit asynchronously so orTimeout can fire while the tool body runs.
         // Hop off the current shared pool when already on it, to avoid same-pool join deadlock.
-        CompletableFuture<Object> future;
-        if (isBackgroundWorkerThread()) {
-            future = OpenJiuwenExecutors.supplyToolCallAsync(() -> invokeTool(tool, inputs, session));
-        } else {
-            future = OpenJiuwenExecutors.supplyBackgroundAsync(() -> invokeTool(tool, inputs, session));
-        }
+        var invocation = Context.current().wrapSupplier(() -> invokeTool(tool, inputs, session));
+        CompletableFuture<Object> future = isBackgroundWorkerThread()
+                ? OpenJiuwenExecutors.supplyToolCallAsync(invocation)
+                : OpenJiuwenExecutors.supplyBackgroundAsync(invocation);
         return joinTimedInvoke(future, timeoutMillis);
     }
 

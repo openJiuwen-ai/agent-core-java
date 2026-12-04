@@ -13,13 +13,23 @@ import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.runner.base.TagMatchStrategy;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.SessionContextHolder;
+import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
+import com.openjiuwen.core.singleagent.schema.AgentCard;
+
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.context.Scope;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -75,6 +85,33 @@ class AbilityManagerParallelTest {
         assertThat(String.valueOf(results.get(0).result())).contains("parallel=true");
         assertThat(String.valueOf(results.get(1).result())).contains("parallel=true");
         assertThat(elapsedMillis).isLessThan(1500L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void toolBodyKeepsTheCallingSpan(boolean isParallel) {
+        String toolId = "trace-context-" + UUID.randomUUID();
+        ToolCard card = ToolCard.builder().id(toolId).name(toolId).description("Read the current span").build();
+        LocalFunction tool = new LocalFunction(card, inputs -> Span.current().getSpanContext());
+        Runner.resourceMgr().addTool(tool, null);
+        toolIds.add(toolId);
+        manager.add(card);
+
+        var agent = new ReActAgent(AgentCard.builder().id("trace-context-agent").name("trace-context-agent").build());
+        var context = new AgentCallbackContext(agent);
+        List<ToolCall> calls = List.of(
+                ToolCall.builder().id("first").name(toolId).arguments("{}").build(),
+                ToolCall.builder().id("second").name(toolId).arguments("{}").build());
+        SpanContext parent = SpanContext.create("0123456789abcdef0123456789abcdef", "0123456789abcdef",
+                TraceFlags.getSampled(), TraceState.getDefault());
+
+        try (Scope ignored = Span.wrap(parent).makeCurrent()) {
+            assertThat(manager.execute(context, calls, isParallel, null))
+                    .extracting(AbilityManager.ExecutionResult::result).containsExactly(parent, parent);
+        }
+        assertThat(manager.execute(context, calls, isParallel, null))
+                .extracting(AbilityManager.ExecutionResult::result)
+                .containsExactly(SpanContext.getInvalid(), SpanContext.getInvalid());
     }
 
     @Test
