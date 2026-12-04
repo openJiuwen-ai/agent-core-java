@@ -17,19 +17,30 @@ import java.math.RoundingMode;
  * @since 0.1.18
  */
 public final class RuntimeLoadSampler implements LoadSampler {
-    private final MemoryMXBean memoryMxBean;
-    private final OperatingSystemMXBean operatingSystemMxBean;
+    private static final double PROCESS_CPU_UNAVAILABLE = Double.NaN;
+
+    private final boolean usesLivePlatform;
+    private final MemoryMXBean suppliedHeap;
+    private final OperatingSystemMXBean suppliedCpu;
 
     /**
-     * Samples heap and process CPU from the platform management beans.
+     * Samples heap occupancy and process CPU from the running virtual machine.
      */
     public RuntimeLoadSampler() {
-        this(ManagementFactory.getMemoryMXBean(), ManagementFactory.getOperatingSystemMXBean());
+        this(true, null, null);
     }
 
     RuntimeLoadSampler(MemoryMXBean memoryMxBean, OperatingSystemMXBean operatingSystemMxBean) {
-        this.memoryMxBean = memoryMxBean;
-        this.operatingSystemMxBean = operatingSystemMxBean;
+        this(false, memoryMxBean, operatingSystemMxBean);
+    }
+
+    private RuntimeLoadSampler(
+            boolean usesLivePlatform,
+            MemoryMXBean suppliedHeap,
+            OperatingSystemMXBean suppliedCpu) {
+        this.usesLivePlatform = usesLivePlatform;
+        this.suppliedHeap = suppliedHeap;
+        this.suppliedCpu = suppliedCpu;
     }
 
     /**
@@ -37,18 +48,19 @@ public final class RuntimeLoadSampler implements LoadSampler {
      */
     @Override
     public double memoryUsageRatio() {
-        if (memoryMxBean == null) {
+        MemoryMXBean heapSource = heapBean();
+        if (heapSource == null) {
             return Double.NaN;
         }
-        MemoryUsage heap = memoryMxBean.getHeapMemoryUsage();
-        long max = heap.getMax();
-        if (max <= 0L) {
-            max = Runtime.getRuntime().maxMemory();
+        MemoryUsage heap = heapSource.getHeapMemoryUsage();
+        long capacity = heap.getMax();
+        if (capacity <= 0L) {
+            capacity = Runtime.getRuntime().maxMemory();
         }
-        if (max <= 0L) {
+        if (capacity <= 0L) {
             return Double.NaN;
         }
-        return clampRatio((double) heap.getUsed() / (double) max);
+        return clampRatio((double) heap.getUsed() / (double) capacity);
     }
 
     /**
@@ -56,17 +68,47 @@ public final class RuntimeLoadSampler implements LoadSampler {
      */
     @Override
     public double cpuLoadRatio() {
-        if (operatingSystemMxBean == null) {
+        OperatingSystemMXBean cpuSource = cpuBean();
+        if (cpuSource == null) {
             return Double.NaN;
         }
-        if (operatingSystemMxBean instanceof com.sun.management.OperatingSystemMXBean sunOs) {
-            double processCpu = sunOs.getProcessCpuLoad();
-            if (processCpu >= 0.0d) {
-                return clampRatio(processCpu);
-            }
+        double processShare = processCpuShare(cpuSource);
+        if (!Double.isNaN(processShare)) {
+            return clampRatio(processShare);
         }
-        double systemLoad = operatingSystemMxBean.getSystemLoadAverage();
-        int processors = operatingSystemMxBean.getAvailableProcessors();
+        return loadAverageRatio(cpuSource);
+    }
+
+    private MemoryMXBean heapBean() {
+        if (usesLivePlatform) {
+            return ManagementFactory.getPlatformMXBean(MemoryMXBean.class);
+        }
+        return suppliedHeap;
+    }
+
+    private OperatingSystemMXBean cpuBean() {
+        if (usesLivePlatform) {
+            return ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
+        }
+        return suppliedCpu;
+    }
+
+    private static double processCpuShare(OperatingSystemMXBean cpuSource) {
+        Class<com.sun.management.OperatingSystemMXBean> extendedOs =
+                com.sun.management.OperatingSystemMXBean.class;
+        if (!extendedOs.isInstance(cpuSource)) {
+            return PROCESS_CPU_UNAVAILABLE;
+        }
+        double share = extendedOs.cast(cpuSource).getProcessCpuLoad();
+        if (Double.isNaN(share) || share < 0.0d) {
+            return PROCESS_CPU_UNAVAILABLE;
+        }
+        return share;
+    }
+
+    private static double loadAverageRatio(OperatingSystemMXBean cpuSource) {
+        double systemLoad = cpuSource.getSystemLoadAverage();
+        int processors = cpuSource.getAvailableProcessors();
         if (systemLoad < 0.0d || processors <= 0) {
             return Double.NaN;
         }
