@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.regex.Matcher;
@@ -120,13 +121,21 @@ public class AdoptOptimizer extends BaseOptimizer {
         int workers = Math.max(Math.min(DEFAULT_PARALLEL_NUM, badCases.size()), 1);
         ExecutorService executor = OpenJiuwenExecutors.newFixedThreadPool("dev-tools-adopt-global-gradient", workers,
                 false);
+        // JDK 21+ 上 OpenJiuwenExecutors 返回虚拟线程执行器（不限制并发），
+        // workers 作为硬并发上限由该信号量保证（对齐 APIEmbedding 的做法）。
+        Semaphore limiter = new Semaphore(workers);
         try {
             List<CompletableFuture<GradientEntry>> futures = new ArrayList<>();
             for (EvaluatedCase caseValue : badCases) {
                 futures.add(CompletableFuture.supplyAsync(() -> {
-                    String differences = analyzeOutputChange(caseValue);
-                    String reflection = analyzeDeepOutput(caseValue, differences);
-                    return new GradientEntry(caseValue.getCaseId(), differences + "\n\n" + reflection);
+                    limiter.acquireUninterruptibly();
+                    try {
+                        String differences = analyzeOutputChange(caseValue);
+                        String reflection = analyzeDeepOutput(caseValue, differences);
+                        return new GradientEntry(caseValue.getCaseId(), differences + "\n\n" + reflection);
+                    } finally {
+                        limiter.release();
+                    }
                 }, executor));
             }
             Map<String, String> gradients = new LinkedHashMap<>();
@@ -144,12 +153,23 @@ public class AdoptOptimizer extends BaseOptimizer {
         int workers = Math.max(Math.min(DEFAULT_PARALLEL_NUM, badCases.size()), 1);
         ExecutorService executor = OpenJiuwenExecutors.newFixedThreadPool("dev-tools-adopt-partial-gradient", workers,
                 false);
+        // JDK 21+ 上 OpenJiuwenExecutors 返回虚拟线程执行器（不限制并发），
+        // workers 作为硬并发上限由该信号量保证（对齐 APIEmbedding 的做法）。
+        Semaphore limiter = new Semaphore(workers);
         try {
             List<Map.Entry<String, TextualParameter>> entries = new ArrayList<>(parameters.entrySet());
             List<CompletableFuture<GradientResult>> futures = new ArrayList<>();
             for (Map.Entry<String, TextualParameter> entry : entries) {
                 futures.add(CompletableFuture.supplyAsync(
-                        () -> generateTextualGradientForLlmCalls(entry.getKey(), entry.getValue(), globalGradient),
+                        () -> {
+                            limiter.acquireUninterruptibly();
+                            try {
+                                return generateTextualGradientForLlmCalls(entry.getKey(), entry.getValue(),
+                                        globalGradient);
+                            } finally {
+                                limiter.release();
+                            }
+                        },
                         executor
                 ));
             }

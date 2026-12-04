@@ -32,6 +32,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 
 /**
  * Prompt optimization trainer.
@@ -173,10 +174,20 @@ public class Trainer {
         }
         int numWorkers = Math.min(numParallel, cases.size());
         ExecutorService executor = OpenJiuwenExecutors.newFixedThreadPool("dev-tools-tune-trainer", numWorkers, false);
+        // JDK 21+ 上 OpenJiuwenExecutors 返回虚拟线程执行器（不限制并发），
+        // numWorkers 作为硬并发上限由该信号量保证（对齐 APIEmbedding 的做法）。
+        Semaphore limiter = new Semaphore(Math.max(1, numWorkers));
         try {
             List<Future<Map<String, Object>>> futures = new ArrayList<>(cases.size());
             for (Case caseValue : cases.getCases()) {
-                futures.add(executor.submit(() -> forward(agent, caseValue)));
+                futures.add(executor.submit(() -> {
+                    limiter.acquire();
+                    try {
+                        return forward(agent, caseValue);
+                    } finally {
+                        limiter.release();
+                    }
+                }));
             }
             List<Map<String, Object>> predicts = new ArrayList<>(futures.size());
             for (Future<Map<String, Object>> future : futures) {
