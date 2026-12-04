@@ -19,6 +19,7 @@ import com.openjiuwen.agentevolving.trajectory.TracerTrajectoryExtractor;
 import com.openjiuwen.agentevolving.trajectory.UpdateKey;
 import com.openjiuwen.agentevolving.trajectory.Updates;
 import com.openjiuwen.agentevolving.updater.Updater;
+import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.operator.Operator;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
@@ -34,8 +35,8 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.logging.Logger;
 
 /**
@@ -239,11 +240,21 @@ public class Trainer {
         }
         List<Case> caseList = cases.getCases();
         int workers = Math.max(1, Math.min(numParallel, caseList.size()));
-        ExecutorService executor = Executors.newFixedThreadPool(workers);
+        ExecutorService executor = OpenJiuwenExecutors.newFixedThreadPool("agent-evolving-trainer", workers, true);
+        // JDK 21+ 上 OpenJiuwenExecutors 返回虚拟线程执行器（不限制并发），
+        // workers 作为硬并发上限由该信号量保证（对齐 APIEmbedding 的做法）。
+        Semaphore limiter = new Semaphore(workers);
         try {
             List<Future<PredictionAndSession>> futures = new ArrayList<>(caseList.size());
             for (Case caseValue : caseList) {
-                futures.add(executor.submit(buildPredictionTask(agent, caseValue)));
+                futures.add(executor.submit(() -> {
+                    limiter.acquire();
+                    try {
+                        return buildPredictionTask(agent, caseValue).call();
+                    } finally {
+                        limiter.release();
+                    }
+                }));
             }
 
             List<Map<String, Object>> predictions = new ArrayList<>(caseList.size());
