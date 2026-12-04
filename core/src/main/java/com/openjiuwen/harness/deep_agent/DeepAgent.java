@@ -86,6 +86,7 @@ import com.openjiuwen.harness.schema.DeepAgentState;
 import com.openjiuwen.harness.schema.config.DeepAgentConfig;
 import com.openjiuwen.harness.schema.config.DeepAgentConfigConverter;
 import com.openjiuwen.harness.schema.config.ModelConfigEntry;
+import com.openjiuwen.harness.schema.config.ModelConfigMapper;
 import com.openjiuwen.harness.factory.HarnessFactory;
 import com.openjiuwen.harness.security.PermissionFactory;
 import com.openjiuwen.harness.subagents.SubAgentConfig;
@@ -238,6 +239,7 @@ public class DeepAgent implements AutoCloseable {
     private LoopCoordinator loopCoordinator;
     private final Map<String, LoopCoordinator> sessionLoopCoordinators = new ConcurrentHashMap<>();
     private final Map<String, AgentSessionApi> activeInnerStreamingSessions = new ConcurrentHashMap<>();
+    private final Set<String> pendingInnerStreamCancellations = ConcurrentHashMap.newKeySet();
     private TaskLoopController loopController;
     private TaskManager taskManager;
     private TaskScheduler taskScheduler;
@@ -664,30 +666,7 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private Optional<ModelClientConfig> extractModelClientConfig(Object backendObj) {
-        if (backendObj == null) {
-            return Optional.empty();
-        }
-        if (backendObj instanceof ModelClientConfig clientConfig) {
-            return Optional.of(clientConfig);
-        }
-        if (backendObj instanceof Map<?, ?> backendMap) {
-            String provider = string(firstPresent(backendMap, new String[] {"client_provider", "clientProvider",
-                    "model_provider", "modelProvider", "provider", "backend"}));
-            String apiKey = string(firstPresent(backendMap, new String[] {"api_key", "apiKey"}));
-            String apiBase = string(firstPresent(backendMap,
-                    new String[] {"api_base", "apiBase", "base_url", "baseUrl"}));
-            if (provider == null || apiKey == null || apiBase == null) {
-                return Optional.empty();
-            }
-            return Optional.of(ModelClientConfig.builder()
-                    .clientId(string(firstPresent(backendMap, new String[] {"client_id", "clientId"})))
-                    .clientProvider(provider)
-                    .apiKey(apiKey)
-                    .apiBase(apiBase)
-                    .timeout(doubleOrDefault(firstPresent(backendMap, new String[] {"timeout"}), 60.0))
-                    .build());
-        }
-        return Optional.empty();
+        return ModelConfigMapper.toClientConfig(backendObj);
     }
 
     private static Object firstPresent(Map<?, ?> source, String[] keys) {
@@ -1471,12 +1450,12 @@ public class DeepAgent implements AutoCloseable {
                 return CompletableFuture.failedFuture(rejected);
             }
         }
+        // The synchronous branch must surface failures through the future, exactly as the
+        // supplyAsync branch above does. A fixed exception whitelist cannot cover a full inner
+        // round (model, tools, rails), so catch the whole RuntimeException/Error range instead.
         try {
             return CompletableFuture.completedFuture(work.get());
-        } catch (BaseError | AgentInterrupt | CompletionException | IllegalArgumentException | IllegalStateException
-                | UnsupportedOperationException | ClassCastException | NullPointerException
-                | IndexOutOfBoundsException | NoSuchElementException | RejectedExecutionException
-                | UncheckedIOException | SecurityException ex) {
+        } catch (RuntimeException | Error ex) {
             invokeActive = false;
             return CompletableFuture.failedFuture(ex);
         }
@@ -1572,7 +1551,9 @@ public class DeepAgent implements AutoCloseable {
         if (config.isEnableTaskLoop()) {
             return invokeWithTaskLoop(normalized, session);
         }
-        return buildDisabledTaskLoopResult(normalized);
+        // Disabling the task loop degrades to a single inner round rather than doing nothing,
+        // matching Python's _run_single_round_invoke fallback.
+        return runSingleRoundInvoke(normalized, session);
     }
 
     private Map<String, Object> invokeWithTaskLoop(Map<String, Object> normalized, AgentSessionApi session) {
@@ -1594,18 +1575,6 @@ public class DeepAgent implements AutoCloseable {
         return result;
     }
 
-    private Map<String, Object> buildDisabledTaskLoopResult(Map<String, Object> normalized) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("type", "deep_agent_result");
-        result.put("agent_name", card.getName());
-        result.put("mode", currentMode == null ? AgentMode.NORMAL.name().toLowerCase(Locale.ROOT)
-                : currentMode.name().toLowerCase(Locale.ROOT));
-        result.put("workspace", workspaceRootString());
-        result.put("inputs", normalized);
-        result.put("input", normalized);
-        return result;
-    }
-
     private static boolean isResumeInput(Map<String, Object> inputs) {
         return inputs != null && inputs.get("query") instanceof InteractiveInput;
     }
@@ -1619,9 +1588,9 @@ public class DeepAgent implements AutoCloseable {
         effective.putIfAbsent("conversation_id", session != null && session.getSessionId() != null
                 ? session.getSessionId()
                 : card.getName() + "_session");
-        // Resume rounds bypass the task loop, so bind the loop steering queue explicitly:
-        // steer() enqueues there, and without this binding the resumed round would drain a
-        // fresh empty queue and silently drop steered messages.
+        // Single-round calls bypass the task loop, so bind the loop steering queue explicitly:
+        // steer() enqueues there, and without this binding the round would drain a fresh empty
+        // queue and silently drop steered messages.
         effective.putIfAbsent("_steering_queue", loopController().getInteractionQueues().steering());
         Map<String, Object> raw = unwrapInvokeResult(invokeResumeRound(effective, session));
         Map<String, Object> result = new LinkedHashMap<>();
@@ -2508,6 +2477,7 @@ public class DeepAgent implements AutoCloseable {
             result.put("final_result", finalRound);
             copyIfPresent(finalRound, result, "output");
             copyIfPresent(finalRound, result, "result_type");
+            copyIfPresent(finalRound, result, "failure");
             copyIfPresent(finalRound, result, "state");
             copyIfPresent(finalRound, result, "interrupt_ids");
             copyIfPresent(finalRound, result, "usage_metadata");
@@ -2543,6 +2513,7 @@ public class DeepAgent implements AutoCloseable {
         String sessionId = session.getSessionId();
         activeTaskLoopSessions.remove(sessionId);
         activeInnerStreamingSessions.remove(sessionId);
+        pendingInnerStreamCancellations.remove(sessionId);
         eventQueue.unsubscribe(card.getId(), sessionId);
         taskScheduler.getSessions().remove(sessionId);
         if (sessionId != null && !TaskLoopController.DEFAULT_SESSION_ID.equals(sessionId)) {
@@ -2701,6 +2672,14 @@ public class DeepAgent implements AutoCloseable {
                 return Map.of("status", "aborted", "task_id", taskId);
             }
         }
+        AgentSessionApi innerSession = activeInnerStreamingSessions.get(session.getSessionId());
+        if (innerSession != null) {
+            pendingInnerStreamCancellations.add(session.getSessionId());
+            ReActAgent.requestCancel(innerSession);
+            // Cancellation is cooperative. Wait for this round's terminal event so
+            // completed tools publish their results before the outer stream closes.
+            eventHandler.waitCompletion(null, session.getSessionId());
+        }
         return Map.of("error", "completion_timeout", "task_id", taskId);
     }
 
@@ -2829,7 +2808,8 @@ public class DeepAgent implements AutoCloseable {
 
     private void cancelInnerStreamIfAborted(AgentSessionApi innerSession) {
         LoopCoordinator coordinator = sessionLoopCoordinators.get(innerSession.getSessionId());
-        if (coordinator != null && coordinator.isAborted()) {
+        if (coordinator != null && coordinator.isAborted()
+                || pendingInnerStreamCancellations.remove(innerSession.getSessionId())) {
             ReActAgent.requestCancel(innerSession);
         }
     }
@@ -2968,6 +2948,7 @@ public class DeepAgent implements AutoCloseable {
         result.put("is_follow_up", Boolean.TRUE.equals(inputs.get("is_follow_up")));
         result.put("output", resolveOutput(source));
         copyIfPresent(source, result, "result_type");
+        copyIfPresent(source, result, "failure");
         copyIfPresent(source, result, "interrupt_ids");
         copyIfPresent(source, result, "usage_metadata");
         copyIfPresent(source, result, "usage");
@@ -4239,7 +4220,7 @@ public class DeepAgent implements AutoCloseable {
     /**
      * Persists the user-pause boundary at the finished round: the PAUSED step
      * cursor and the pause metadata flush through the checkpoint save path on
-     * top of the just-completed round state. A round without its own outcome
+     * top of the just-completed round state. A round without its own outcomStepCheckpointRecoveryServicee
      * (answer) is marked {@code paused} so the task loop result carries the
      * pause outcome; a round that already ended as {@code interrupt} or
      * {@code error} keeps that shape and records the pause through

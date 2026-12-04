@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.singleagent.agents;
 
+import com.openjiuwen.core.common.concurrent.InterruptSignals;
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.exception.ErrorHelper;
@@ -115,6 +116,8 @@ import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.ConnectException;
+import java.net.UnknownHostException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -420,6 +423,19 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     public void updateSkillPromptBuilderSection(String renderedSystemPrompt) {
+        updateSkillPromptBuilderSection(renderedSystemPrompt, null);
+    }
+
+    /**
+     * Updates the Skill prompt section for a session.
+     *
+     * @param renderedSystemPrompt currently rendered identity/system prompt
+     * @param session session used to calculate prompt-effective Skills; null preserves the
+     *     legacy behavior of rendering all registered Skills
+     * @since 0.1.19
+     */
+    public void updateSkillPromptBuilderSection(
+            String renderedSystemPrompt, AgentSessionApi session) {
         SkillUtil skillUtil = getSkillUtil();
         if (renderedSystemPrompt == null || renderedSystemPrompt.isBlank() || skillUtil == null
                 || !skillUtil.hasSkill()) {
@@ -427,7 +443,10 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return;
         }
         warnMissingSkillReadFileTool();
-        addPersistentPromptBuilderSection(SKILLS_SECTION, skillUtil.getSkillPrompt(), SKILLS_SECTION_PRIORITY);
+        addPersistentPromptBuilderSection(
+                SKILLS_SECTION,
+                skillUtil.getSkillPrompt(session == null ? null : getEffectiveSkillNames(session)),
+                SKILLS_SECTION_PRIORITY);
     }
 
     public List<BaseMessage> buildPreviewMessages(ModelContext context) {
@@ -473,16 +492,20 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     AgentCallbackEvent.ON_MODEL_EXCEPTION,
                     new Rails.RailedOperation() {
                         /**
+                         * 重试时先读取恢复后的会话历史，让 Rail 编辑本次要发送的请求。
+                         */
+                        @Override
+                        public void beforeAttempt() {
+                            if (ctx.getRetryAttempt() > 0) {
+                                prepareModelRequest(ctx);
+                            }
+                        }
+
+                        /**
                          * {@inheritDoc}
                          */
                         @Override
                         public Object execute() {
-                            // On Rails.run retries (e.g. overflow compress+requestRetry),
-                            // rebuild from ModelContext so the provider sees the
-                            // post-recovery snapshot rather than the pre-failure one.
-                            if (ctx.getRetryAttempt() > 0) {
-                                prepareModelRequest(ctx);
-                            }
                             return doRailedModelCall(ctx);
                         }
 
@@ -2250,7 +2273,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     ctx.fire(AgentCallbackEvent.AFTER_INVOKE);
                     Object result = ctx.getExtra().getOrDefault("invoke_result", invokeInputs.getResult());
                     if (streaming && result instanceof Map<?, ?> map) {
-                        writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx));
+                        writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx), ctx);
                     }
                     return result;
                 }
@@ -2261,7 +2284,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 ctx.fire(AgentCallbackEvent.AFTER_INVOKE);
                 Object result = ctx.getExtra().getOrDefault("invoke_result", invokeInputs.getResult());
                 if (Boolean.TRUE.equals(ctx.getExtra().get("_streaming")) && result instanceof Map<?, ?> map) {
-                    writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx));
+                    writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx), ctx);
                 }
                 return result;
             }
@@ -2293,7 +2316,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     stringStringMap(ctx.getExtra().get("memory_variables"))
             );
             addPersistentPromptBuilderSection(IDENTITY_SECTION, renderedSystemPrompt, IDENTITY_SECTION_PRIORITY);
-            updateSkillPromptBuilderSection(renderedSystemPrompt);
+            updateSkillPromptBuilderSection(renderedSystemPrompt, session);
 
             int startIteration = 0;
             if (externalResume) {
@@ -2427,6 +2450,12 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                                 ctx, toolCalls, session, context);
                         activateSkillsLoadedByToolCalls(toolCalls, results, session);
                         if (isCancelRequested(ctx)) {
+                            // Future cancellation interrupts the worker, not the queue.
+                            // Clear it before publishing genuine outcomes and the terminal.
+                            Thread.interrupted();
+                            // The calls already ran. Publish their genuine outcomes rather
+                            // than leaving a tool_call unanswered on the cancelled stream.
+                            writeToolResultOutputs(ctx, session, toolCalls, results);
                             applyCancelledResult(ctx, session, invokeInputs);
                             break;
                         }
@@ -2489,7 +2518,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             Object result = ctx.getExtra().getOrDefault("invoke_result", invokeInputs.getResult());
             if (Boolean.TRUE.equals(ctx.getExtra().get("_streaming"))) {
                 if (result instanceof Map<?, ?> map) {
-                    writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx));
+                    writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx), ctx);
                 } else if (result instanceof List<?> list) {
                     for (Object schema : list) {
                         session.writeStream(schema);
@@ -2511,8 +2540,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 }
                 if (initializationComplete && streaming) {
                     try {
-                        Map<String, Object> cancelResult = cancelledInvokeResult();
-                        writeInvokeResultToStreamInternal(cancelResult, session, streamIndexRef(ctx));
+                    Map<String, Object> cancelResult = cancelledInvokeResult();
+                    writeInvokeResultToStreamInternal(cancelResult, session, streamIndexRef(ctx), ctx);
                         return cancelResult;
                     } catch (RuntimeException streamingCancelFailure) {
                         Loggers.AGENT.exception(
@@ -2537,7 +2566,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             if (initializationComplete && streaming) {
                 try {
                     Map<String, Object> errorResult = buildErrorResult(exception);
-                    writeInvokeResultToStreamInternal(errorResult, session, streamIndexRef(ctx));
+                    writeInvokeResultToStreamInternal(errorResult, session, streamIndexRef(ctx), ctx);
                     return errorResult;
                 } catch (RuntimeException streamingErrorHandlingFailure) {
                     Loggers.AGENT.exception(
@@ -2808,13 +2837,22 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private void writeInvokeResultToStreamInternal(Map<String, Object> result, AgentSessionApi session) {
-        writeInvokeResultToStreamInternal(result, session, null);
+        writeInvokeResultToStreamInternal(result, session, null, null);
     }
 
     private void writeInvokeResultToStreamInternal(
             Map<String, Object> result,
             AgentSessionApi session,
             int[] streamIndexRef
+    ) {
+        writeInvokeResultToStreamInternal(result, session, streamIndexRef, null);
+    }
+
+    private void writeInvokeResultToStreamInternal(
+            Map<String, Object> result,
+            AgentSessionApi session,
+            int[] streamIndexRef,
+            AgentCallbackContext ctx
     ) {
         if (result == null || session == null) {
             return;
@@ -2857,7 +2895,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         session.writeStream(new OutputSchema(
                 "answer",
                 0,
-                toAnswerPayload(result)
+                toAnswerPayload(result, ctx == null ? null : ctx.getTerminationReason())
         ));
     }
 
@@ -2870,12 +2908,36 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
      * @since 0.1.17
      */
     static Map<String, Object> toAnswerPayload(Map<String, Object> result) {
+        return toAnswerPayload(result, null);
+    }
+
+    /**
+     * Builds the wire payload for a final answer chunk, preserving the structured failure
+     * descriptor when the invoke result carries one, and exposing the terminal outcome so
+     * stream consumers can distinguish error-style endings without parsing the output text.
+     *
+     * @param result invoke result map
+     * @param terminationReason recorded terminal outcome, may be {@code null}
+     * @return answer payload with output, result type, and optional termination reason, failure and tool outcomes
+     * @since 0.1.18
+     */
+    static Map<String, Object> toAnswerPayload(Map<String, Object> result,
+            AgentTerminationReason terminationReason) {
         Map<String, Object> payload = new LinkedHashMap<>(Map.of(
                 "output", Objects.toString(result.get("output"), ""),
                 "result_type", Objects.toString(result.get("result_type"), "")
         ));
+        // Error-style terminal frames carry the enumerated outcome so stream
+        // consumers can distinguish failure causes; plain answer frames keep
+        // the legacy key set for wire compatibility.
+        if (terminationReason != null && !"answer".equals(result.get("result_type"))) {
+            payload.put("termination_reason", terminationReason.name());
+        }
         if (result.get("failure") instanceof Map<?, ?> failure) {
             payload.put("failure", failure);
+        }
+        if ("error".equals(result.get("result_type")) && result.get("tool_outcomes") instanceof List<?> outcomes) {
+            payload.put("tool_outcomes", new ArrayList<>(outcomes));
         }
         if (result.get("finish_reason") != null) {
             payload.put("finish_reason", result.get("finish_reason"));
@@ -2909,7 +2971,11 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         CANCEL_STREAMS.put(cancelKey, cancellation);
         CancellationFuture streamFuture = new CancellationFuture(
                 () -> runNamedStreamingInvoke(inputs, session, streamThreadName, cancellation),
-                () -> CANCEL_STREAMS.remove(cancelKey, cancellation));
+                () -> {
+                    if (CANCEL_STREAMS.remove(cancelKey, cancellation)) {
+                        finishCancelledStream(session);
+                    }
+                });
         try {
             STREAM_EXECUTOR.execute(streamFuture);
         } catch (RejectedExecutionException exception) {
@@ -2920,6 +2986,26 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         }
         cancellation.attachWorker(streamFuture);
         return OperatorStream.wrap(session.streamIterator(), cancellation::cancel);
+    }
+
+    /**
+     * Binds the current tool thread to the stream cancellation of its session.
+     *
+     * @param session stream session owning the tool invocation
+     * @return a scope that detaches the completed execution, or null when this
+     *         session has no cancellable background stream
+     */
+    public static AutoCloseable bindToolCancellation(AgentSessionApi session) {
+        if (session == null) {
+            return null;
+        }
+        StreamCancellation cancellation = CANCEL_STREAMS.get(cancelFlagKey(session));
+        if (cancellation == null) {
+            return null;
+        }
+        Runnable interruption = InterruptSignals.captureCurrentThread();
+        cancellation.attachToolExecution(interruption);
+        return () -> cancellation.detachToolExecution(interruption);
     }
 
     /**
@@ -3050,7 +3136,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             runStreamingInvoke(inputs, session, false);
         } finally {
             worker.setName(previousName);
+            cancellation.complete();
             CANCEL_STREAMS.remove(cancelFlagKey(session), cancellation);
+        }
+    }
+
+    private void finishCancelledStream(AgentSessionApi session) {
+        try {
+            writeInvokeResultToStreamInternal(cancelledInvokeResult(), session);
+        } finally {
+            closeStreamAndCommit(session);
         }
     }
 
@@ -4117,7 +4212,13 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
      * Builds the error result written to the stream when a streaming invoke fails. When the
      * failure chain carries a {@link BaseError}, its stable code, numeric code, and recoverable
      * flag are attached as a structured failure entry so remote adapters can reconstruct a
-     * programmatic failure descriptor instead of parsing the flattened output text.
+     * programmatic failure descriptor instead of parsing the flattened output text. A numeric
+     * {@code http_status} detail is exposed as optional {@code httpStatus}. Only a
+     * {@link StatusCode#MODEL_CALL_FAILED} error can expose an optional {@code transport}
+     * diagnostic from its cause chain.
+     *
+     * <p>The failure entry is a whitelist: raw details, URLs, exception text, {@code params},
+     * and credentials are never forwarded.</p>
      *
      * @param exception streaming failure
      * @return error result map with output, result type, and an optional failure entry
@@ -4157,7 +4258,34 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         failure.put("code", baseError.getStatus() == null ? "AGENT_CORE_ERROR" : baseError.getStatus().name());
         failure.put("numericCode", baseError.getCode());
         failure.put("retryable", baseError.isRecoverable());
+        addHttpStatus(failure, baseError);
+        if (baseError.getStatus() == StatusCode.MODEL_CALL_FAILED) {
+            findTransportDiagnostic(baseError).ifPresent(transport -> failure.put("transport", transport));
+        }
         return failure;
+    }
+
+    private static void addHttpStatus(Map<String, Object> failure, BaseError baseError) {
+        if (baseError.getDetails() instanceof Map<?, ?> details
+                && details.get(ModelCallClassification.DETAIL_HTTP_STATUS) instanceof Number httpStatus) {
+            failure.put("httpStatus", httpStatus);
+        }
+    }
+
+    private static Optional<String> findTransportDiagnostic(BaseError baseError) {
+        Throwable current = baseError;
+        int depth = 0;
+        while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH) {
+            if (current instanceof ConnectException) {
+                return Optional.of("connect");
+            }
+            if (current instanceof UnknownHostException) {
+                return Optional.of("unknown_host");
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return Optional.empty();
     }
 
     private static String exceptionMessage(RuntimeException exception) {
@@ -4255,6 +4383,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
 
     private static final class StreamCancellation {
         private final AtomicBoolean cancelled = new AtomicBoolean();
+        private final AtomicBoolean completed = new AtomicBoolean();
+        private final Set<Runnable> toolExecutions = ConcurrentHashMap.newKeySet();
         private Future<?> worker;
         private Iterator<?> modelIterator;
 
@@ -4288,8 +4418,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             }
         }
 
+        private void complete() {
+            completed.set(true);
+            synchronized (this) {
+                worker = null;
+                modelIterator = null;
+            }
+        }
+
         private void cancel() {
-            if (!cancelled.compareAndSet(false, true)) {
+            if (completed.get() || !cancelled.compareAndSet(false, true)) {
                 return;
             }
             Future<?> currentWorker;
@@ -4298,10 +4436,28 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 currentWorker = worker;
                 currentIterator = modelIterator;
             }
+            for (Runnable interruption : toolExecutions) {
+                interruption.run();
+            }
             if (currentWorker != null) {
                 currentWorker.cancel(true);
             }
             closeIterator(currentIterator);
+        }
+
+        private void attachToolExecution(Runnable interruption) {
+            if (isCancelled()) {
+                interruption.run();
+                return;
+            }
+            toolExecutions.add(interruption);
+            if (isCancelled()) {
+                interruption.run();
+            }
+        }
+
+        private void detachToolExecution(Runnable interruption) {
+            toolExecutions.remove(interruption);
         }
     }
 }

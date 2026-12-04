@@ -21,7 +21,7 @@
 ### 环境要求
 
 - **操作系统**：兼容Windows、Linux、macOS。
-- **Java 版本**：Java 21或更高版本。
+- **Java 版本**：Java 17或更高版本。
 - **构建工具**：Maven 3.9+。
 
 ### 安装
@@ -41,34 +41,24 @@ mvn clean install -DskipTests
 <dependency>
     <groupId>com.openjiuwen</groupId>
     <artifactId>agent-core-java</artifactId>
-    <version>0.1.7</version>
+    <version>0.1.18</version>
 </dependency>
 ```
 
 ### 样例
 
-让我们创建一个简单的WorkflowAgent，调用工作流处理金融场景业务：
-将examples文件夹拷贝至你的maven工程的src/main目录，将examples内的apiconfig.json,apiconfig_example.json复制到工程的src/resources,即可运行样例代码
+可运行示例都在 `examples/` 目录下：[examples/agent_builder](examples/agent_builder/) 是最小的 Agent 示例，
+[examples/agent_teams](examples/agent_teams/) 是团队协作示例，各目录自带编译与运行说明。
 
-```java
-// 示例代码位于 examples/workflow_agent/WorkflowAgentExample.java
-public class WorkflowAgentExample {
-    public static void main(String[] args) throws Exception {
-        WorkflowAgentExampleSupport.run(args);
-    }
-}
-```
+需要 `WorkflowAgent` 的完整讲解（工作流卡片、组件注册、`QuestionerComponent` 中断与
+`InteractiveInput` 恢复）时，见
+[执行器Runner.md](documents/zh/2.开发指南/高阶用法/执行器Runner.md)。
 
-**预期输出**
-```
-assistant> 请补充转账金额，必须是数字或带货币单位的金额描述。
-// 用户回复: 2000元
-assistant> 转账服务完成，记录的转账金额为 2000元。
-```
-
-更多完整示例请查看[examples/workflow_agent](examples/workflow_agent/)目录。
+原先 `examples/workflow_agent/` 下的金融场景示例已不在当前代码树中，此处曾展示的示例代码一并移除。
 
 ## 架构设计
+
+![openJiuwen 架构图](documents/zh/images/agent-core-java架构图.png)
 
 **openJiuwen Core Java**作为openJiuwen架构的核心引擎，核心能力包括：
 
@@ -151,6 +141,19 @@ agent-core-java/
 - [高阶用法](documents/zh/2.开发指南/高阶用法/README.md)：检索、记忆、上下文、Session、Runner、Skills 等能力。
 - [API文档](documents/zh/2.开发指南/API文档/README.md)：应用层、控制器、foundation、graph、memory、session、workflow 等包索引。
 
+## 特性开发示例
+
+以下为适合外部开发者参与的建议特性。每个特性配套一篇开发文档，说明基于 SDK 的构建过程，可作为特性开发的起点。
+
+| 特性 | 说明 | 开发文档 |
+|------|------|---------|
+| ReActAgent | 创建提示词、使用插件，构建并执行 `ReActAgent` | [documents/zh/2.开发指南/智能体/构建ReActAgent.md](documents/zh/2.开发指南/智能体/构建ReActAgent.md) |
+| DeepAgent | 在 `ReActAgent` 之上扩展工作区、Rails、Skill、Tool 和权限中断 | [documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md](documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md) |
+| AgentTeams | 按 Leader-Teammate 模式构建多智能体协作团队 | [documents/zh/2.开发指南/智能体团队/AgentTeams.md](documents/zh/2.开发指南/智能体团队/AgentTeams.md) |
+| 上下文引擎 | 创建 `ContextEngine` 和上下文、追加消息并构造窗口，通过 `ContextProcessor` 压缩或卸载消息 | [documents/zh/2.开发指南/高阶用法/上下文引擎.md](documents/zh/2.开发指南/高阶用法/上下文引擎.md) |
+| 工作流 | 创建 `Workflow` 实例、注册组件、建立连接，通过 `invoke(...)` / `stream(...)` 执行 | [documents/zh/2.开发指南/工作流/构建工作流.md](documents/zh/2.开发指南/工作流/构建工作流.md) |
+| WorkflowAgent | 用预置组件编排工作流，创建并执行 `WorkflowAgent` | [documents/zh/2.开发指南/智能体/构建WorkflowAgent.md](documents/zh/2.开发指南/智能体/构建WorkflowAgent.md) |
+
 ## 参与贡献
 
 我们欢迎所有形式的贡献，包括但不限于:
@@ -158,6 +161,13 @@ agent-core-java/
 - 改进文档
 - 提交代码
 - 分享使用经验
+
+贡献流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## Community 联系人
+
+- GitCode 账号：shenwei
+- 邮箱：ultrarelax@163.com
 
 ## 开源许可证
 

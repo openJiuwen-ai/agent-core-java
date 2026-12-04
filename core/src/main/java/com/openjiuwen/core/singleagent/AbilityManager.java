@@ -30,12 +30,13 @@ import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.SessionContextHolder;
 import com.openjiuwen.core.session.interaction.AgentInterrupt;
+import com.openjiuwen.core.singleagent.agents.ReActAgent;
+import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptException;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackEvent;
 import com.openjiuwen.core.singleagent.rail.ForceFinishRequest;
 import com.openjiuwen.core.singleagent.rail.Rails;
-import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetContext;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetState;
@@ -820,21 +821,39 @@ public class AbilityManager {
         if (parent == null || parent.hasForceFinishRequest() || toolContexts == null) {
             return;
         }
-        Map<Integer, Map<String, Object>> forceFinishRequests = new LinkedHashMap<>();
-        for (int i = 0; i < toolContexts.size(); i++) {
-            AgentCallbackContext toolCtx = toolContexts.get(i);
-            if (toolCtx == null || !toolCtx.hasForceFinishRequest()) {
+        Map<String, Object> firstResult = null;
+        List<Object> toolFailures = new ArrayList<>();
+        for (AgentCallbackContext toolCtx : toolContexts) {
+            ForceFinishRequest request = toolCtx == null ? null : toolCtx.consumeForceFinish();
+            if (request == null) {
                 continue;
             }
-            ForceFinishRequest request = toolCtx.consumeForceFinish();
-            if (request != null) {
-                forceFinishRequests.put(i, request.getResult());
+            if (firstResult != null && toolFailures.isEmpty()) {
+                continue;
             }
+            Map<String, Object> result = request.getResult();
+            if (firstResult == null) {
+                firstResult = result;
+            }
+            toolFailures.addAll(toolFailureOutcomes(result));
         }
-        if (forceFinishRequests.isEmpty()) {
+        if (firstResult == null) {
             return;
         }
-        parent.requestForceFinish(forceFinishRequests.get(forceFinishRequests.keySet().iterator().next()));
+        // The first request still decides how to end the turn. When it is a tool failure,
+        // carry the other tool failures in call order without changing its error summary.
+        if (!toolFailures.isEmpty()) {
+            firstResult = new LinkedHashMap<>(firstResult);
+            firstResult.put("tool_outcomes", toolFailures);
+        }
+        parent.requestForceFinish(firstResult);
+    }
+
+    private static List<?> toolFailureOutcomes(Map<String, Object> result) {
+        if ("error".equals(result.get("result_type")) && result.get("tool_outcomes") instanceof List<?> outcomes) {
+            return outcomes;
+        }
+        return List.of();
     }
 
     private ExecutionResult safeExecuteOne(ToolCall toolCall, ToolResolver resolver, Object session, Object tag) {
@@ -1201,6 +1220,11 @@ public class AbilityManager {
             isTenantRebound = true;
         }
         try {
+            if (session instanceof AgentSessionApi agentSession) {
+                try (AutoCloseable ignored = ReActAgent.bindToolCancellation(agentSession)) {
+                    return tool.invoke(inputs, invokeKwargs(session));
+                }
+            }
             return tool.invoke(inputs, invokeKwargs(session));
         } catch (ToolInterruptException interrupt) {
             throw interrupt;

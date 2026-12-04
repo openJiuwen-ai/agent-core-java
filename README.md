@@ -34,39 +34,67 @@ cd agent-core-java
 mvn clean install -DskipTests
 ```
 
-Then add agent-core-java as a dependency to your Maven project:
+Import the published Core POM in your application's `dependencyManagement` and
+declare the Core JAR as a dependency. Use the same Core version in both entries.
+The published POM expands the managed versions, including versions from upstream BOMs.
+The import aligns shared library versions such as Jackson, OpenTelemetry,
+Bouncy Castle, and Protobuf with Core's build.
+
 ```xml
-<dependency>
-    <groupId>com.openjiuwen</groupId>
-    <artifactId>agent-core-java</artifactId>
-    <version>0.1.12</version>
-</dependency>
+<properties>
+    <agent-core.version>0.1.18</agent-core.version>
+</properties>
+<dependencyManagement>
+    <dependencies>
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>agent-core-java</artifactId>
+            <version>${agent-core.version}</version>
+            <type>pom</type>
+            <scope>import</scope>
+        </dependency>
+    </dependencies>
+</dependencyManagement>
+<dependencies>
+    <dependency>
+        <groupId>com.openjiuwen</groupId>
+        <artifactId>agent-core-java</artifactId>
+        <version>${agent-core.version}</version>
+    </dependency>
+</dependencies>
 ```
+
+When using Runtime, import the matching Runtime POM for its application and
+service constraints. For a Spring Boot application that imports Boot's BOM,
+put the OpenJiuwen imports before it. If you inherit a Boot parent, check
+`mvn help:effective-pom` and `mvn dependency:tree -Dscope=runtime` for
+inherited management and any explicit application overrides.
+
+### Optional storage backends
+
+Applications using the Core Milvus graph store or Context Evolver's Milvus
+persistence must add `io.milvus:milvus-sdk-java:2.6.22` alongside Core.
+Context Evolver falls back to JSON in auto mode when the SDK is absent.
+Core retains the AWS SDK dependency for the public `AioBotoClient` API. Core's Retrieval module
+continues to supply its own vector store and document parser dependencies.
+
 
 ### Examples
 
-Let's create a simple WorkflowAgent that calls a workflow to handle financial scenario business:
-Copy the examples folder to the src/main directory of your Maven project, and you can run the example code:
+Runnable samples live in the `examples/` directory: [examples/agent_builder](examples/agent_builder/)
+is the smallest agent sample, [examples/agent_teams](examples/agent_teams/) shows a team sample.
+Each sample directory documents how to build and run it.
 
-```java
-// Example code located at examples/workflow_agent/WorkflowAgentExample.java
-public class WorkflowAgentExample {
-    public static void main(String[] args) throws Exception {
-        WorkflowAgentExampleSupport.run(args);
-    }
-}
-```
+For a complete `WorkflowAgent` walk-through — workflow card, component registration,
+`QuestionerComponent` interrupt and `InteractiveInput` resume — see
+[执行器Runner.md](documents/zh/2.开发指南/高阶用法/执行器Runner.md) (Chinese).
 
-**Expected Output**
-```
-assistant> Please provide the transfer amount, which must be a number or an amount description with currency unit.
-// User reply: 2000元
-assistant> Transfer service completed, recorded transfer amount is 2000元.
-```
-
-For more complete examples, please check the [examples/workflow_agent](examples/workflow_agent/) directory.
+The financial `WorkflowAgent` demo that used to live in `examples/workflow_agent/` is not part of
+the current tree, so the snippet previously shown here has been removed.
 
 ## Architecture Design
+
+![openJiuwen architecture](documents/zh/images/agent-core-java架构图.png)
 
 As the core engine of the openJiuwen architecture, **openJiuwen Core Java** has the following core capabilities:
 
@@ -146,6 +174,22 @@ Main documents include:
     - [Graph Engine API](documents/zh/2.开发指南/API文档/com.openjiuwen.core/graph.README.md)
     - [Memory System API](documents/zh/2.开发指南/API文档/com.openjiuwen.core/memory.README.md)
 
+## Feature Development Examples
+
+The following are suggested features suitable for external developers to
+participate in. Each feature comes with a development guide that explains the
+build process based on the SDK and can serve as a starting point for feature
+development.
+
+| Feature | Description | Development Guide |
+|------|------|---------|
+| ReActAgent | Create prompts, use the plugin module, and create and run a `ReActAgent` | [documents/zh/2.开发指南/智能体/构建ReActAgent.md](documents/zh/2.开发指南/智能体/构建ReActAgent.md) |
+| DeepAgent | Extend `ReActAgent` with workspace, Rails, Skill, Tool, and permission interruption | [documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md](documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md) |
+| AgentTeams | Build a multi-agent collaborative team in the Leader-Teammate mode | [documents/zh/2.开发指南/智能体团队/AgentTeams.md](documents/zh/2.开发指南/智能体团队/AgentTeams.md) |
+| Context Engine | Create a `ContextEngine` and a context, add messages and build the window, and compress or offload messages with `ContextProcessor` | [documents/zh/2.开发指南/高阶用法/上下文引擎.md](documents/zh/2.开发指南/高阶用法/上下文引擎.md) |
+| Workflow | Create a `Workflow` instance, register components, establish connections, and execute through `invoke(...)` / `stream(...)` | [documents/zh/2.开发指南/工作流/构建工作流.md](documents/zh/2.开发指南/工作流/构建工作流.md) |
+| WorkflowAgent | Orchestrate a workflow with pre-built components, and create and run a `WorkflowAgent` | [documents/zh/2.开发指南/智能体/构建WorkflowAgent.md](documents/zh/2.开发指南/智能体/构建WorkflowAgent.md) |
+
 ## Contributing
 
 We welcome all forms of contributions, including but not limited to:
@@ -153,6 +197,13 @@ We welcome all forms of contributions, including but not limited to:
 - Improving documentation
 - Submitting code
 - Sharing usage experiences
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution process.
+
+## Community Contacts
+
+- GitCode account: shenwei
+- Email: ultrarelax@163.com
 
 ## License
 
