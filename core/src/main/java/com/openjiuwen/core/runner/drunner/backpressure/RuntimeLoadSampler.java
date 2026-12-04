@@ -27,9 +27,7 @@ public final class RuntimeLoadSampler implements LoadSampler {
      * Samples heap occupancy and process CPU from the running virtual machine.
      */
     public RuntimeLoadSampler() {
-        this.isLivePlatform = true;
-        this.suppliedHeap = null;
-        this.suppliedCpu = null;
+        this(true, null, null);
     }
 
     /**
@@ -39,9 +37,14 @@ public final class RuntimeLoadSampler implements LoadSampler {
      * @param operatingSystemMxBean CPU source; the running virtual machine is not queried
      */
     RuntimeLoadSampler(MemoryMXBean memoryMxBean, OperatingSystemMXBean operatingSystemMxBean) {
-        this.isLivePlatform = false;
-        this.suppliedHeap = memoryMxBean;
-        this.suppliedCpu = operatingSystemMxBean;
+        this(false, memoryMxBean, operatingSystemMxBean);
+    }
+
+    private RuntimeLoadSampler(boolean isLivePlatform, MemoryMXBean suppliedHeap,
+            OperatingSystemMXBean suppliedCpu) {
+        this.isLivePlatform = isLivePlatform;
+        this.suppliedHeap = suppliedHeap;
+        this.suppliedCpu = suppliedCpu;
     }
 
     /**
