@@ -33,7 +33,7 @@ class TrustedCardToolResultGuardHookTest {
 
         ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
 
-        assertThat(decision.trusted()).isTrue();
+        assertThat(decision.isTrusted()).isTrue();
         assertThat(decision.guardedContent()).isNull();
     }
 
@@ -44,7 +44,7 @@ class TrustedCardToolResultGuardHookTest {
 
         ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
 
-        assertThat(decision.trusted()).isFalse();
+        assertThat(decision.isTrusted()).isFalse();
         assertThat(decision.guardedContent()).contains("来源:read_file");
     }
 
@@ -56,7 +56,7 @@ class TrustedCardToolResultGuardHookTest {
 
         ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
 
-        assertThat(decision.trusted()).isFalse();
+        assertThat(decision.isTrusted()).isFalse();
         assertThat(decision.guardedContent()).contains("<<<START_UNTRUSTED_CONTENT id=");
         assertThat(decision.guardedContent()).contains(UntrustedContentSanitizer.DEFAULT_MARKER);
         assertThat(decision.guardedContent()).contains(UntrustedContentWrapper.DEFAULT_SECURITY_NOTICE);
@@ -70,7 +70,7 @@ class TrustedCardToolResultGuardHookTest {
 
         ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
 
-        assertThat(decision.trusted()).isFalse();
+        assertThat(decision.isTrusted()).isFalse();
         assertThat(decision.guardedContent()).contains("来源:local_tool");
     }
 
@@ -82,7 +82,7 @@ class TrustedCardToolResultGuardHookTest {
 
         ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
 
-        assertThat(decision.trusted()).isFalse();
+        assertThat(decision.isTrusted()).isFalse();
         assertThat(decision.guardedContent()).isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
     }
 
@@ -90,7 +90,7 @@ class TrustedCardToolResultGuardHookTest {
     void guard_nullRequest_returnsPlaceholder() {
         ToolResultGuardHook.Decision decision = hook.guard(null).toCompletableFuture().join();
 
-        assertThat(decision.trusted()).isFalse();
+        assertThat(decision.isTrusted()).isFalse();
         assertThat(decision.guardedContent()).isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
     }
 
@@ -110,7 +110,7 @@ class TrustedCardToolResultGuardHookTest {
         for (int index = 0; index < 32; index++) {
             tasks.add(() -> {
                 ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
-                return decision.trusted() || decision.guardedContent() != null;
+                return decision.isTrusted() || decision.guardedContent() != null;
             });
         }
         try {
@@ -138,8 +138,8 @@ class TrustedCardToolResultGuardHookTest {
                 chain.guard(new ToolResultGuardHook.Request("secret_tool", "call_8", Boolean.TRUE, true, "内容"))
                         .toCompletableFuture().join();
 
-        assertThat(passedThrough.trusted()).isTrue();
-        assertThat(tightened.trusted()).isFalse();
+        assertThat(passedThrough.isTrusted()).isTrue();
+        assertThat(tightened.isTrusted()).isFalse();
     }
 
     /** Chain-style custom hook: forwards by default, short-circuits on its own rule. */

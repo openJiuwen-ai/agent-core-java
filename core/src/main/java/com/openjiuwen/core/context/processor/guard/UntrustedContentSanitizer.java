@@ -17,6 +17,8 @@ import java.util.regex.Pattern;
  * <b>original</b> text, so unmatched regions stay byte-identical. Covered
  * forged shapes: strict form (V0), zero-width insertion (V1), fullwidth
  * folding (V2), and whitespace/underscore separation (V3).</p>
+ *
+ * @since 2026-12-04
  */
 public final class UntrustedContentSanitizer {
     /** Default replacement marker for forged boundary-tag fragments. */
@@ -31,6 +33,7 @@ public final class UntrustedContentSanitizer {
     /** Opening or closing angle brackets, halfwidth or fullwidth, one to three repeats. */
     private static final String ANGLE = "[<\\uFF1C]{1,3}";
 
+    /** Closing angle brackets, halfwidth or fullwidth, one to three repeats. */
     private static final String CLOSING_ANGLE = ">\\uFF1E";
 
     /** Lenient pattern covering the V0-V3 variants, applied on the original text. */
@@ -125,7 +128,7 @@ public final class UntrustedContentSanitizer {
      */
     private static String normalize(String content) {
         StringBuilder builder = new StringBuilder(content.length());
-        boolean lastWasSeparator = false;
+        boolean isLastSeparator = false;
         for (int index = 0; index < content.length(); index++) {
             char ch = content.charAt(index);
             if (isZeroWidth(ch)) {
@@ -135,15 +138,17 @@ public final class UntrustedContentSanitizer {
                 ch = (char) (ch - 0xFEE0);
             } else if (ch == 0x3000) {
                 ch = ' ';
+            } else {
+                // 其他字符落在全角折叠范围之外，原样保留
             }
             if (ch == '_' || Character.isWhitespace(ch)) {
-                if (!lastWasSeparator) {
+                if (!isLastSeparator) {
                     builder.append(' ');
-                    lastWasSeparator = true;
+                    isLastSeparator = true;
                 }
                 continue;
             }
-            lastWasSeparator = false;
+            isLastSeparator = false;
             builder.append(Character.toLowerCase(ch));
         }
         return builder.toString();

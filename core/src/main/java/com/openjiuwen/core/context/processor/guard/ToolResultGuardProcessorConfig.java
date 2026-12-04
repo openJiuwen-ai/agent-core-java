@@ -21,10 +21,12 @@ import java.util.function.Function;
  * serialization. When a lookup is absent, the matching resolution returns
  * undeclared, which keeps the fail-closed direction: no declaration means
  * the result is guarded.</p>
+ *
+ * @since 2026-12-04
  */
 public class ToolResultGuardProcessorConfig {
     /** Master switch: {@code false} short-circuits the whole pipeline. */
-    private boolean enabled = true;
+    private boolean isEnabled = true;
 
     /** Timeout of one guard-hook invocation in milliseconds. */
     private long timeoutMs = 2000L;
@@ -46,16 +48,16 @@ public class ToolResultGuardProcessorConfig {
      * @return {@code true} when the pipeline participates in message processing
      */
     public boolean isEnabled() {
-        return enabled;
+        return isEnabled;
     }
 
     /**
      * Sets the master switch state.
      *
-     * @param enabled master switch state
+     * @param isEnabled master switch state
      */
-    public void setEnabled(boolean enabled) {
-        this.enabled = enabled;
+    public void setEnabled(boolean isEnabled) {
+        this.isEnabled = isEnabled;
     }
 
     /**

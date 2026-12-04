@@ -8,13 +8,14 @@ package com.openjiuwen.core.context.processor.guard;
  * Outcome of one sanitize pass over a tool-result content (FEAT-070).
  *
  * @param content    sanitized text; identical to the input when nothing
- *                   matched or when {@code overflow} is {@code true}
+ *                   matched or when {@code isOverflow} is {@code true}
  * @param matchCount number of forged boundary-tag fragments replaced by
  *                   the marker
- * @param overflow   {@code true} when the input exceeded the scan limit and
+ * @param isOverflow {@code true} when the input exceeded the scan limit and
  *                   must be handled by the fail-closed path downstream
+ * @since 2026-12-04
  */
-public record SanitizeResult(String content, int matchCount, boolean overflow) {
+public record SanitizeResult(String content, int matchCount, boolean isOverflow) {
     /**
      * Builds an unchanged result.
      *

@@ -19,6 +19,8 @@ import java.util.concurrent.CompletionStage;
  * always guarded" covers local tools too). Oversized content is replaced by
  * the fail-closed placeholder. Serves as the mandatory chain tail when a
  * custom hook is configured.</p>
+ *
+ * @since 2026-12-04
  */
 public final class TrustedCardToolResultGuardHook implements ToolResultGuardHook {
     private final UntrustedContentSanitizer sanitizer = new UntrustedContentSanitizer();
@@ -36,11 +38,11 @@ public final class TrustedCardToolResultGuardHook implements ToolResultGuardHook
             return CompletableFuture.completedFuture(
                     new ToolResultGuardHook.Decision(false, FAIL_CLOSED_PLACEHOLDER));
         }
-        if (Boolean.TRUE.equals(request.cardTrusted()) && request.allowlisted()) {
+        if (Boolean.TRUE.equals(request.cardTrusted()) && request.isAllowlisted()) {
             return CompletableFuture.completedFuture(new ToolResultGuardHook.Decision(true, null));
         }
         SanitizeResult sanitized = sanitizer.sanitize(request.content());
-        if (sanitized.overflow()) {
+        if (sanitized.isOverflow()) {
             return CompletableFuture.completedFuture(
                     new ToolResultGuardHook.Decision(false, FAIL_CLOSED_PLACEHOLDER));
         }

@@ -38,8 +38,7 @@ public class ToolCard extends BaseCard {
      * without the field stay undeclared and existing serialization output
      * is unchanged.</p>
      */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private Boolean trusted;
+    private Boolean isTrusted;
 
     public ToolCard() {
         super();
@@ -128,8 +127,9 @@ public class ToolCard extends BaseCard {
      * @return {@code null} = undeclared, {@code TRUE} = trusted (exempt),
      *         {@code FALSE} = explicitly distrusted
      */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public Boolean getTrusted() {
-        return trusted;
+        return isTrusted;
     }
 
     /**
@@ -137,8 +137,8 @@ public class ToolCard extends BaseCard {
      *
      * @param trusted three-state declaration; {@code null} keeps the card undeclared
      */
-    public void setTrusted(Boolean trusted) {
-        this.trusted = trusted;
+    public void setTrusted(Boolean isTrusted) {
+        this.isTrusted = isTrusted;
     }
 
     /**
@@ -191,7 +191,7 @@ public class ToolCard extends BaseCard {
                 && isParallelSafe == toolCard.isParallelSafe
                 && isStateless == toolCard.isStateless
                 && isIdempotent == toolCard.isIdempotent
-                && Objects.equals(trusted, toolCard.trusted);
+                && Objects.equals(isTrusted, toolCard.isTrusted);
     }
 
     /**
@@ -202,7 +202,7 @@ public class ToolCard extends BaseCard {
     @Override
     public int hashCode() {
         return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent,
-                trusted);
+                isTrusted);
     }
 
     /**
@@ -223,7 +223,7 @@ public class ToolCard extends BaseCard {
         private Boolean isParallelSafe;
         private Boolean isStateless;
         private Boolean isIdempotent;
-        private Boolean trusted;
+        private Boolean isTrusted;
 
         protected Builder() {
         }
@@ -297,8 +297,8 @@ public class ToolCard extends BaseCard {
          * @param trusted three-state declaration ({@code null} = undeclared)
          * @return this builder
          */
-        public Builder trusted(Boolean trusted) {
-            this.trusted = trusted;
+        public Builder trusted(Boolean isTrusted) {
+            this.isTrusted = isTrusted;
             return this;
         }
 
@@ -317,8 +317,8 @@ public class ToolCard extends BaseCard {
             if (isIdempotent != null) {
                 card.setIdempotent(isIdempotent);
             }
-            if (trusted != null) {
-                card.setTrusted(trusted);
+            if (isTrusted != null) {
+                card.setTrusted(isTrusted);
             }
             return card;
         }

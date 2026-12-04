@@ -24,6 +24,8 @@ import java.util.concurrent.CompletionStage;
  *   <li>Chained hooks keep the {@code next} reference final; chains are
  *       immutable after assembly.</li>
  * </ul>
+ *
+ * @since 2026-12-04
  */
 public interface ToolResultGuardHook {
     /** Fail-closed placeholder replacing tool results when guarding fails. */
@@ -45,23 +47,23 @@ public interface ToolResultGuardHook {
      * @param toolCallId tool call identifier; empty for multimodal messages
      * @param cardTrusted three-state card declaration ({@code null} = undeclared):
      *        the exemption <b>application</b>, not the exemption fact
-     * @param allowlisted host-allowlist verdict (the veto): exemption requires
-     *        {@code cardTrusted == TRUE} <b>and</b> {@code allowlisted == true}
+     * @param isAllowlisted host-allowlist verdict (the veto): exemption requires
+     *        {@code cardTrusted == TRUE} <b>and</b> {@code isAllowlisted == true}
      *        (double consent, L2 §3.6); not consulted for {@code FALSE} or
      *        undeclared tools (no pardon power)
      * @param content tool-result original text
      */
-    record Request(String toolName, String toolCallId, Boolean cardTrusted, boolean allowlisted,
+    record Request(String toolName, String toolCallId, Boolean cardTrusted, boolean isAllowlisted,
                    String content) {
     }
 
     /**
      * Guard decision for one tool result.
      *
-     * @param trusted {@code true} passes the original content through
+     * @param isTrusted {@code true} passes the original content through
      * @param guardedContent sanitized and wrapped text for distrusted
      *        results; ignored when {@code trusted} is {@code true}
      */
-    record Decision(boolean trusted, String guardedContent) {
+    record Decision(boolean isTrusted, String guardedContent) {
     }
 }

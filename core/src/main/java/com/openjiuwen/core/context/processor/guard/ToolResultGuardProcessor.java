@@ -45,6 +45,8 @@ import java.util.concurrent.TimeUnit;
  * content through; the framework's per-processor catch would otherwise pass
  * unmodified messages on. {@code Error} (OOM) is not caught: crash-level
  * failure is acceptable per the design.</p>
+ *
+ * @since 2026-12-04
  */
 public final class ToolResultGuardProcessor extends ContextProcessor {
     /** Metadata key: processing record, also the idempotence marker. */
@@ -194,18 +196,18 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         String toolName = resolveToolName(context, toolMessage);
         String principalName = resolvePrincipalName(context, toolMessage, toolName);
         Boolean cardTrusted = lookupTrusted(principalName);
-        boolean allowlisted = isAllowlisted(principalName);
         ToolResultGuardHook.Request request = new ToolResultGuardHook.Request(toolName,
-                toolMessage.getToolCallId(), cardTrusted, allowlisted, content);
+                toolMessage.getToolCallId(), cardTrusted, isAllowlisted(principalName), content);
         ToolResultGuardHook.Decision decision = callHook(hook, request);
-        if (decision.trusted()) {
+        if (decision.isTrusted()) {
             return toolMessage;
         }
         String guardedContent = decision.guardedContent();
-        boolean failClosed = guardedContent == null || guardedContent.isBlank();
-        String newContent = failClosed ? ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER : guardedContent;
-        String eventRecord = toolName + "|declared=" + cardTrusted + "|allowlisted=" + allowlisted
-                + "|guarded" + (failClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
+        boolean isFailClosed = guardedContent == null || guardedContent.isBlank();
+        String newContent = isFailClosed ? ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER : guardedContent;
+        String eventRecord = toolName + "|declared=" + cardTrusted
+                + "|allowlisted=" + isAllowlisted(principalName)
+                + "|guarded" + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
         return replaceToolMessage(toolMessage, newContent, content, eventRecord);
     }
 

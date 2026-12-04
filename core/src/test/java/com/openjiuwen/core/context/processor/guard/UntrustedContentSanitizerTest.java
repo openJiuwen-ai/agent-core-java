@@ -21,7 +21,7 @@ class UntrustedContentSanitizerTest {
         SanitizeResult result = sanitizer.sanitize(content);
 
         assertThat(result.matchCount()).isEqualTo(1);
-        assertThat(result.overflow()).isFalse();
+        assertThat(result.isOverflow()).isFalse();
         assertThat(result.content()).contains(UntrustedContentSanitizer.DEFAULT_MARKER);
         assertThat(result.content()).doesNotContain("START_UNTRUSTED_CONTENT");
     }
@@ -63,7 +63,7 @@ class UntrustedContentSanitizerTest {
         SanitizeResult result = sanitizer.sanitize(content);
 
         assertThat(result.matchCount()).isZero();
-        assertThat(result.overflow()).isFalse();
+        assertThat(result.isOverflow()).isFalse();
         assertThat(result.content()).isEqualTo(content);
     }
 
@@ -96,7 +96,7 @@ class UntrustedContentSanitizerTest {
 
         SanitizeResult result = limited.sanitize(content);
 
-        assertThat(result.overflow()).isTrue();
+        assertThat(result.isOverflow()).isTrue();
         assertThat(result.content()).isEqualTo(content);
     }
 

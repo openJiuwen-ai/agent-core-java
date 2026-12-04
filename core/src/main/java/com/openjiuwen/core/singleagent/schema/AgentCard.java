@@ -38,7 +38,7 @@ public class AgentCard extends BaseCard {
      * sanitized and wrapped upstream). Serialized JSON omits the field when
      * null, so legacy cards without the field stay undeclared.</p>
      */
-    private Boolean trusted;
+    private Boolean isTrusted;
 
     public AgentCard() {
         super();
@@ -83,7 +83,7 @@ public class AgentCard extends BaseCard {
      *         {@code FALSE} = explicitly distrusted
      */
     public Boolean getTrusted() {
-        return trusted;
+        return isTrusted;
     }
 
     /**
@@ -91,8 +91,8 @@ public class AgentCard extends BaseCard {
      *
      * @param trusted three-state declaration; {@code null} keeps the card undeclared
      */
-    public void setTrusted(Boolean trusted) {
-        this.trusted = trusted;
+    public void setTrusted(Boolean isTrusted) {
+        this.isTrusted = isTrusted;
     }
 
     @Override
@@ -120,7 +120,7 @@ public class AgentCard extends BaseCard {
         private Object inputParams;
         private Object outputParams;
         private String interfaceUrl;
-        private Boolean trusted;
+        private Boolean isTrusted;
 
         protected Builder() {
         }
@@ -161,8 +161,8 @@ public class AgentCard extends BaseCard {
          * @param trusted three-state declaration ({@code null} = undeclared)
          * @return this builder
          */
-        public Builder trusted(Boolean trusted) {
-            this.trusted = trusted;
+        public Builder trusted(Boolean isTrusted) {
+            this.isTrusted = isTrusted;
             return this;
         }
 
@@ -173,8 +173,8 @@ public class AgentCard extends BaseCard {
             card.setInputParams(inputParams);
             card.setOutputParams(outputParams);
             card.setInterfaceUrl(interfaceUrl);
-            if (trusted != null) {
-                card.setTrusted(trusted);
+            if (isTrusted != null) {
+                card.setTrusted(isTrusted);
             }
             return card;
         }
