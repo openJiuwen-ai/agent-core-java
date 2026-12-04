@@ -54,7 +54,7 @@ public interface ToolResultGuardHook {
      * @param content tool-result original text
      */
     record Request(String toolName, String toolCallId, Boolean isCardTrusted, boolean isAllowlisted,
-                   String content) {
+            String content) {
     }
 
     /**

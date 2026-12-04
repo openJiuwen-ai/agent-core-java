@@ -20,6 +20,8 @@ import com.openjiuwen.core.foundation.llm.schema.ToolCall;
  * an inquiry protocol of the protection domain, not a concern of the tool
  * execution hierarchy. Probing uses {@code instanceof}, the standard Java
  * capability-interface pattern.</p>
+ *
+ * @since 2026-12-04
  */
 public interface SubagentDispatchTool {
     /**

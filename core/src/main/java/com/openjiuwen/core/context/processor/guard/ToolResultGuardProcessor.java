@@ -290,11 +290,11 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
      * @return the three-state declaration, or {@code null} when absent
      */
     private Boolean lookupTrusted(String name) {
-        Boolean trusted = null;
+        Boolean isTrusted = null;
         if (name != null && !name.isBlank() && guardConfig.getTrustedLookup() != null) {
-            trusted = guardConfig.getTrustedLookup().apply(name);
+            isTrusted = guardConfig.getTrustedLookup().apply(name);
         }
-        return trusted;
+        return isTrusted;
     }
 
     private static boolean hasGuardMarker(BaseMessage message) {

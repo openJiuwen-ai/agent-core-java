@@ -30,6 +30,7 @@ public class ToolCard extends BaseCard {
     private boolean isParallelSafe = true;
     private boolean isStateless;
     private boolean isIdempotent;
+
     /**
      * Trust declaration for tool-result guarding (FEAT-070).
      *
