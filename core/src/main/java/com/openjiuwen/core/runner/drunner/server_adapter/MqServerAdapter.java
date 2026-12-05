@@ -35,8 +35,10 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
@@ -188,11 +190,17 @@ public class MqServerAdapter {
             cancelTask(msgId, true).join();
         }
 
-        Future<?> future = executor.submit(() -> processMessage(message));
+        // MessageTask needs the Future, and the body needs that MessageTask.
+        // Build both before execute, then publish the entry after the body may have finished.
+        AtomicReference<MessageTask> slot = new AtomicReference<>();
+        Runnable body = () -> processMessage(message, slot.get());
+        FutureTask<Void> future = new FutureTask<>(body, null);
         MessageTask submitted = new MessageTask(message, future);
+        slot.set(submitted);
+        executor.execute(() -> runMessageBody(future, body));
         runningTasks.put(msgId, submitted);
-        // A task that finishes inside submit() removes itself in processMessage's finally
-        // before this put. Drop only the entry just inserted, not a later replacement.
+        // The body may finish before this put and miss itself in finally.
+        // Drop only the entry just inserted, not a later replacement.
         if (future.isDone()) {
             runningTasks.remove(msgId, submitted);
         }
@@ -206,8 +214,22 @@ public class MqServerAdapter {
         LOGGER.info("[{}] Submitted task message_id={}", adapterId, msgId);
     }
 
-    private void processMessage(DmqRequestMessage message) {
+    // FutureTask.run skips a task cancelled before it starts, so finally would not run.
+    // Enter the body anyway; a newer registration of the same id must stay put.
+    private static void runMessageBody(FutureTask<Void> future, Runnable body) {
+        if (future.isCancelled()) {
+            body.run();
+            return;
+        }
+        future.run();
+    }
+
+    private void processMessage(DmqRequestMessage message, MessageTask self) {
         try {
+            if (self.task().isCancelled()) {
+                LOGGER.info("[{}] Task {} cancelled", adapterId, message.getMessageId());
+                return;
+            }
             Map<String, Object> payload = toPayloadMap(message.getBody());
             if (message.isEnableStream()) {
                 int seq = 0;
@@ -241,7 +263,8 @@ public class MqServerAdapter {
             mq.produceMessage(message.getReplyTopic(),
                     MqMessageUtils.buildErrorResponse(message, adapterId, remoteError));
         } finally {
-            runningTasks.remove(message.getMessageId());
+            // Only this attempt. A replacement under the same id must stay registered.
+            runningTasks.remove(message.getMessageId(), self);
             applyBackpressure();
         }
     }

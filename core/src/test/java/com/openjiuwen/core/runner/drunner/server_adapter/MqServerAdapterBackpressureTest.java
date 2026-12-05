@@ -24,9 +24,11 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -311,6 +313,60 @@ class MqServerAdapterBackpressureTest {
         assertThat(mq.produced).hasSize(1);
     }
 
+    @Test
+    void oldFinallyDoesNotRemoveReplacementTask() throws Exception {
+        MqServerAdapter adapter = newAdapter();
+        RecordingQueue mq = new RecordingQueue();
+        setField(adapter, "mq", mq);
+        setField(adapter, "active", true);
+        adapter.setBackpressureController(healthyController());
+        RecordingSubscription subscription = new RecordingSubscription();
+        setField(adapter, "subscription", subscription);
+        DeferredExecutorService executor = new DeferredExecutorService();
+        installExecutor(adapter, executor);
+
+        invokeHandleMessage(adapter, newRequest("msg-dup"));
+
+        assertThat(runningTasks(adapter)).containsOnlyKeys("msg-dup");
+        MessageTask first = runningTasks(adapter).get("msg-dup");
+        assertThat(first.task().isDone()).isFalse();
+        assertThat(adapter.runningTaskCount()).isEqualTo(1);
+
+        invokeHandleMessage(adapter, newRequest("msg-dup"));
+
+        MessageTask second = runningTasks(adapter).get("msg-dup");
+        assertThat(executor.commands()).hasSize(2);
+        assertThat(second).isNotNull().isNotSameAs(first);
+        assertThat(second.message()).isNotSameAs(first.message());
+        assertThat(first.task().isCancelled()).isTrue();
+        assertThat(second.task().isCancelled()).isFalse();
+        assertThat(adapter.runningTaskCount()).isEqualTo(1);
+
+        // Duplicate path cancels the first future and returns. Its finally still runs
+        // when that runnable starts, and must not take the new task with it.
+        int actionsBeforeOldFinally = subscription.actions.size();
+        executor.commands().get(0).run();
+
+        assertThat(subscription.actions).hasSizeGreaterThan(actionsBeforeOldFinally);
+        assertThat(runningTasks(adapter)).containsOnlyKeys("msg-dup");
+        assertThat(runningTasks(adapter).get("msg-dup")).isSameAs(second);
+        assertThat(adapter.runningTaskCount()).isEqualTo(1);
+        assertThat(adapter.status().get("running_agents")).isEqualTo(1);
+        assertThat(second.task().isCancelled()).isFalse();
+
+        invokeTimeoutCancel(adapter, "msg-dup");
+
+        assertThat(runningTasks(adapter).get("msg-dup")).isSameAs(second);
+        assertThat(second.task().isCancelled()).isTrue();
+        assertThat(adapter.runningTaskCount()).isEqualTo(1);
+
+        executor.commands().get(1).run();
+
+        assertThat(runningTasks(adapter)).isEmpty();
+        assertThat(adapter.runningTaskCount()).isZero();
+        assertThat(adapter.status().get("running_agents")).isEqualTo(0);
+    }
+
     private static MqServerAdapter newAdapter() {
         return new MqServerAdapter(
                 "agent-1",
@@ -352,9 +408,16 @@ class MqServerAdapterBackpressureTest {
     }
 
     private static void invokeProcessMessage(MqServerAdapter adapter, DmqRequestMessage message) throws Exception {
-        Method method = MqServerAdapter.class.getDeclaredMethod("processMessage", DmqRequestMessage.class);
+        Method method = MqServerAdapter.class.getDeclaredMethod(
+                "processMessage", DmqRequestMessage.class, MessageTask.class);
         method.setAccessible(true);
-        method.invoke(adapter, message);
+        method.invoke(adapter, message, new MessageTask(message, CompletableFuture.completedFuture(null)));
+    }
+
+    private static void invokeTimeoutCancel(MqServerAdapter adapter, String messageId) throws Exception {
+        Method method = MqServerAdapter.class.getDeclaredMethod("timeoutCancel", String.class);
+        method.setAccessible(true);
+        method.invoke(adapter, messageId);
     }
 
     private static void setField(Object target, String fieldName, Object value) throws Exception {
@@ -528,10 +591,11 @@ class MqServerAdapterBackpressureTest {
     }
 
     /**
-     * Holds the submitted task until the test runs it, so registration and completion
-     * stay in a fixed order.
+     * Holds every submitted task until the test runs it, so registration and completion
+     * stay in a fixed order. Later submits do not drop earlier runnables.
      */
     private static final class DeferredExecutorService extends AbstractExecutorService {
+        private final List<Runnable> commands = new ArrayList<>();
         private Runnable submitted;
         private boolean isShutdown;
 
@@ -564,10 +628,15 @@ class MqServerAdapterBackpressureTest {
         @Override
         public void execute(Runnable command) {
             submitted = command;
+            commands.add(command);
         }
 
         private void runSubmitted() {
             submitted.run();
+        }
+
+        private List<Runnable> commands() {
+            return commands;
         }
     }
 }
