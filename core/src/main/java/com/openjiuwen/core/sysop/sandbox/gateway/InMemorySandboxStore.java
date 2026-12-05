@@ -8,7 +8,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /**
  * Mirrors Python's {@code InMemorySandboxStore} in
@@ -42,6 +44,13 @@ public final class InMemorySandboxStore extends AbstractSandboxStore {
 
     @Override
     public synchronized List<SandboxRecord> evictExpired(int idleTtlSeconds, double now) {
+        return evictExpired(idleTtlSeconds, now, key -> true);
+    }
+
+    @Override
+    public synchronized List<SandboxRecord> evictExpired(
+            int idleTtlSeconds, double now, Predicate<String> mayEvict) {
+        Objects.requireNonNull(mayEvict, "mayEvict");
         List<String> expiredKeys = new ArrayList<>();
         for (Map.Entry<String, SandboxRecord> entry : records.entrySet()) {
             if ((now - entry.getValue().getLastUsedTs()) > idleTtlSeconds) {
@@ -51,7 +60,13 @@ public final class InMemorySandboxStore extends AbstractSandboxStore {
 
         List<SandboxRecord> expiredRecords = new ArrayList<>(expiredKeys.size());
         for (String key : expiredKeys) {
-            expiredRecords.add(records.remove(key));
+            if (!mayEvict.test(key)) {
+                continue;
+            }
+            SandboxRecord removed = records.remove(key);
+            if (removed != null) {
+                expiredRecords.add(removed);
+            }
         }
         return expiredRecords;
     }

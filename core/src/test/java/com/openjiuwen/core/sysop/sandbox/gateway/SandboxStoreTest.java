@@ -86,4 +86,19 @@ class SandboxStoreTest {
         assertSame(exact, store.get("exact").orElseThrow());
         assertTrue(store.get("expired").isEmpty());
     }
+
+    @Test
+    void evictExpiredPredicateSkipsKeysBeforeRemoval() {
+        InMemorySandboxStore store = new InMemorySandboxStore();
+        SandboxRecord skipped = new SandboxRecord("skipped", "u1", SandboxStatus.RUNNING, "l1", "s1", "c1", 0.0d, 50.0d, Map.of());
+        SandboxRecord removed = new SandboxRecord("removed", "u2", SandboxStatus.RUNNING, "l2", "s2", "c2", 0.0d, 50.0d, Map.of());
+        store.set("skipped", skipped);
+        store.set("removed", removed);
+
+        List<SandboxRecord> evicted = store.evictExpired(10, 101.0d, key -> !"skipped".equals(key));
+
+        assertEquals(List.of(removed), evicted);
+        assertSame(skipped, store.get("skipped").orElseThrow());
+        assertTrue(store.get("removed").isEmpty());
+    }
 }
