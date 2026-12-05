@@ -110,9 +110,10 @@ class MqServerAdapterCompatibilityTest {
     }
 
     private static void invokeProcessMessage(MqServerAdapter adapter, DmqRequestMessage message) throws Exception {
-        Method method = MqServerAdapter.class.getDeclaredMethod("processMessage", DmqRequestMessage.class);
+        Method method = MqServerAdapter.class.getDeclaredMethod(
+                "processMessage", DmqRequestMessage.class, MessageTask.class);
         method.setAccessible(true);
-        method.invoke(adapter, message);
+        method.invoke(adapter, message, new MessageTask(message, CompletableFuture.completedFuture(null)));
     }
 
     private static void setField(Object target, String fieldName, Object value) throws Exception {

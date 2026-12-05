@@ -26,11 +26,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class FakeSubscription extends SubscriptionBase {
 
     private static final int QUEUE_CAPACITY = 10_000;
+    private static final int DEFAULT_PREFETCH = 32;
+    private static final long PAUSED_POLL_INTERVAL_MILLIS = 50L;
     private static final LoggerProtocol LOGGER = Loggers.RUNNER;
 
     private final String topic;
     private final BlockingQueue<byte[]> queue = new LinkedBlockingQueue<>(QUEUE_CAPACITY);
     private final AtomicBoolean active = new AtomicBoolean(false);
+    private final AtomicBoolean paused = new AtomicBoolean(false);
+    private volatile int prefetch = DEFAULT_PREFETCH;
     private volatile AsyncMessageHandler<Object, Object> handler;
     private volatile ExecutorService executor;
 
@@ -48,6 +52,7 @@ public class FakeSubscription extends SubscriptionBase {
         if (!active.compareAndSet(false, true)) {
             return;
         }
+        paused.set(false);
         executor = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "fake-mq-consume-" + topic);
             thread.setDaemon(true);
@@ -71,6 +76,39 @@ public class FakeSubscription extends SubscriptionBase {
         return active.get();
     }
 
+    @Override
+    public void pause() {
+        paused.set(true);
+    }
+
+    @Override
+    public void resume() {
+        paused.set(false);
+    }
+
+    @Override
+    public boolean isPaused() {
+        return paused.get();
+    }
+
+    @Override
+    public void setPrefetch(int prefetch) {
+        this.prefetch = Math.max(0, prefetch);
+        if (this.prefetch == 0) {
+            paused.set(true);
+        }
+    }
+
+    @Override
+    public int getPrefetch() {
+        return prefetch;
+    }
+
+    @Override
+    public int queuedDepth() {
+        return queue.size();
+    }
+
     public String getTopic() {
         return topic;
     }
@@ -85,8 +123,15 @@ public class FakeSubscription extends SubscriptionBase {
     private void consumeLoop() {
         try {
             while (active.get()) {
+                if (paused.get()) {
+                    TimeUnit.MILLISECONDS.sleep(PAUSED_POLL_INTERVAL_MILLIS);
+                    continue;
+                }
                 byte[] raw = queue.poll(200L, TimeUnit.MILLISECONDS);
-                if (raw == null || !active.get()) {
+                if (raw == null || !active.get() || paused.get()) {
+                    if (raw != null) {
+                        queue.offer(raw);
+                    }
                     continue;
                 }
                 Object payload = MessageSerializer.deserializeMessage(raw);
