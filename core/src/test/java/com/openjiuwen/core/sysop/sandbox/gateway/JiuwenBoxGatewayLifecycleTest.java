@@ -5,6 +5,7 @@
 package com.openjiuwen.core.sysop.sandbox.gateway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -13,6 +14,11 @@ import static org.mockito.Mockito.when;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.sysop.config.GatewayInvokeRequest;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
+import com.openjiuwen.core.sysop.config.SandboxLauncherConfig;
+import com.openjiuwen.core.sysop.sandbox.SandboxRegistry;
+import com.openjiuwen.core.sysop.sandbox.launchers.LaunchedSandbox;
+import com.openjiuwen.core.sysop.sandbox.launchers.PreDeploymentLauncher;
+import com.openjiuwen.core.sysop.sandbox.launchers.SandboxLauncher;
 import com.openjiuwen.extensions.sys_operation.sandbox.JiuwenBoxSandboxProfile;
 
 import org.junit.jupiter.api.AfterEach;
@@ -27,6 +33,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -48,6 +58,8 @@ class JiuwenBoxGatewayLifecycleTest {
                         gateway.releaseSandbox(isolationKey, "delete").join().code());
             }
         }
+        SandboxRegistry.registerLauncher("pre_deploy", PreDeploymentLauncher.class);
+        PauseAwarePreDeployLauncher.reset();
     }
 
     @Test
@@ -77,7 +89,7 @@ class JiuwenBoxGatewayLifecycleTest {
 
     @Test
     void idleEvictionDeletesTheResolvedPhysicalId() throws IOException, InterruptedException {
-        List<HttpRequest> requests = new ArrayList<>();
+        List<HttpRequest> requests = new CopyOnWriteArrayList<>();
         AtomicInteger createCalls = new AtomicInteger();
         SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, createCalls));
         config.getLauncherConfig().setIdleTtlSeconds(-1);
@@ -87,9 +99,15 @@ class JiuwenBoxGatewayLifecycleTest {
         GatewayResponse released = gateway.releaseSandbox("session:idle:second", "delete").join();
 
         assertEquals(2, createCalls.get());
-        assertEquals(
-                List.of("/api/v1/sandboxes/physical-1", "/api/v1/sandboxes/physical-2"),
-                pathsForMethod(requests, "DELETE", null));
+        assertTrue(awaitDeletePaths(requests, 2, 5, TimeUnit.SECONDS),
+                "TTL and the explicit release must both issue their DELETE: "
+                        + pathsForMethod(requests, "DELETE", null));
+        List<String> deletePaths = pathsForMethod(requests, "DELETE", null);
+        assertEquals(2, deletePaths.size(), "each generation must be deleted exactly once: " + deletePaths);
+        assertTrue(deletePaths.contains("/api/v1/sandboxes/physical-1"),
+                "TTL must delete the first resolved physical id: " + deletePaths);
+        assertTrue(deletePaths.contains("/api/v1/sandboxes/physical-2"),
+                "the explicit release must delete the second resolved physical id: " + deletePaths);
         assertEquals(StatusCode.SUCCESS.getCode(), released.code());
     }
 
@@ -133,6 +151,153 @@ class JiuwenBoxGatewayLifecycleTest {
         assertEquals(List.of("/api/v1/sandboxes/physical-1", "/api/v1/sandboxes/physical-1"),
                 pathsForMethod(requests, "DELETE", null));
         assertTrue(store.get("session:interrupted").isEmpty());
+    }
+
+    @Test
+    void pauseThenDeleteUsesRetainedProviderDeleter() throws IOException, InterruptedException {
+        List<HttpRequest> requests = new ArrayList<>();
+        AtomicInteger createCalls = new AtomicInteger();
+        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, createCalls));
+        String isolationKey = "session:pause-delete";
+        isolationKeys.add(isolationKey);
+
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.handleRequest(config, shellRequest(isolationKey)).join().code());
+        assertTrue(pathsForMethod(requests, "DELETE", null).isEmpty());
+
+        GatewayResponse paused = gateway.releaseSandbox(isolationKey, "pause").join();
+        assertEquals(StatusCode.SUCCESS.getCode(), paused.code());
+        assertEquals(Boolean.TRUE, paused.data());
+        assertTrue(pathsForMethod(requests, "DELETE", null).isEmpty(),
+                "a successful pause must not issue a physical DELETE");
+        assertEquals(SandboxStatus.PAUSED, store.get(isolationKey).orElseThrow().getStatus());
+
+        GatewayResponse deleted = gateway.releaseSandbox(isolationKey, "delete").join();
+        assertEquals(StatusCode.SUCCESS.getCode(), deleted.code());
+        assertEquals(Boolean.TRUE, deleted.data());
+        assertEquals(List.of("/api/v1/sandboxes/physical-1"),
+                pathsForMethod(requests, "DELETE", null),
+                "delete without resume must use the retained provider capability for physical-1");
+        assertTrue(store.get(isolationKey).isEmpty());
+    }
+
+    @Test
+    void pauseThenTtlUsesRetainedProviderDeleter() throws IOException, InterruptedException {
+        List<HttpRequest> requests = new ArrayList<>();
+        AtomicInteger createCalls = new AtomicInteger();
+        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, createCalls));
+        String isolationKey = "session:pause-ttl";
+        isolationKeys.add(isolationKey);
+
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.handleRequest(config, shellRequest(isolationKey)).join().code());
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.releaseSandbox(isolationKey, "pause").join().code());
+        SandboxRecord record = store.get(isolationKey).orElseThrow();
+        record.setLastUsedTs(0);
+        store.set(isolationKey, record);
+        config.getLauncherConfig().setIdleTtlSeconds(1);
+
+        gateway.evictIdle(System.currentTimeMillis() / 1000.0, config).join();
+
+        assertEquals(List.of("/api/v1/sandboxes/physical-1"),
+                pathsForMethod(requests, "DELETE", null),
+                "TTL after pause must use the retained provider capability for physical-1");
+        assertTrue(store.get(isolationKey).isEmpty());
+    }
+
+    @Test
+    void endpointOnlyResumeThenDeleteUsesOriginalDeleter() throws IOException, InterruptedException {
+        SandboxRegistry.registerLauncher("pre_deploy", PauseAwarePreDeployLauncher.class);
+        PauseAwarePreDeployLauncher.reset();
+        List<HttpRequest> requests = new ArrayList<>();
+        AtomicInteger createCalls = new AtomicInteger();
+        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, createCalls));
+        String isolationKey = "session:endpoint-resume-delete";
+        isolationKeys.add(isolationKey);
+
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.handleRequest(config, shellRequest(isolationKey)).join().code());
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.releaseSandbox(isolationKey, "pause").join().code());
+        assertTrue(PauseAwarePreDeployLauncher.pausedSandboxIds.contains("physical-1"));
+
+        SandboxEndpoint resumed = gateway.getEndpoint(config, isolationKey).join();
+
+        assertEquals("physical-1", resumed.sandboxId());
+        assertTrue(PauseAwarePreDeployLauncher.resumedSandboxIds.contains("physical-1"),
+                "getEndpoint must resume the paused physical sandbox");
+        assertEquals(1, createCalls.get(), "endpoint-only resume must not construct a new provider/sandbox");
+        assertEquals(SandboxStatus.RUNNING, store.get(isolationKey).orElseThrow().getStatus());
+
+        GatewayResponse deleted = gateway.releaseSandbox(isolationKey, "delete").join();
+        assertEquals(StatusCode.SUCCESS.getCode(), deleted.code());
+        assertEquals(List.of("/api/v1/sandboxes/physical-1"),
+                pathsForMethod(requests, "DELETE", null),
+                "the retained deleter must survive an endpoint-only resume without a new provider");
+        assertTrue(store.get(isolationKey).isEmpty());
+    }
+
+    @Test
+    void normalRequestAfterPauseResumesAndBuildsNewProvider() throws IOException, InterruptedException {
+        SandboxRegistry.registerLauncher("pre_deploy", PauseAwarePreDeployLauncher.class);
+        PauseAwarePreDeployLauncher.reset();
+        List<HttpRequest> requests = new ArrayList<>();
+        AtomicInteger createCalls = new AtomicInteger();
+        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, createCalls));
+        String isolationKey = "session:request-resume";
+        isolationKeys.add(isolationKey);
+
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.handleRequest(config, shellRequest(isolationKey)).join().code());
+        Object oldProvider = gateway.getOrCreateProvider(config, isolationKey, "shell").join();
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.releaseSandbox(isolationKey, "pause").join().code());
+
+        Object newProvider = gateway.getOrCreateProvider(config, isolationKey, "shell").join();
+
+        assertNotSame(oldProvider, newProvider,
+                "a normal request must not reuse the provider cached before pause");
+        assertTrue(PauseAwarePreDeployLauncher.resumedSandboxIds.contains("physical-1"),
+                "a normal request must go through the PAUSED -> resume path");
+        GatewayResponse response = gateway.handleRequest(config, shellRequest(isolationKey)).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), response.code());
+        assertEquals(List.of(
+                        "/api/v1/sandboxes/physical-1/exec",
+                        "/api/v1/sandboxes/physical-1/exec"),
+                pathsForMethod(requests, "POST", "/exec"));
+    }
+
+    @Test
+    void failedDeleteAfterPauseRestoresRecordAndRetainedDeleterForRetry()
+            throws IOException, InterruptedException {
+        List<HttpRequest> requests = new ArrayList<>();
+        AtomicInteger createCalls = new AtomicInteger();
+        AtomicBoolean interruptNextDelete = new AtomicBoolean(true);
+        SandboxGatewayConfig config = gatewayConfig(
+                mockHttpClient(requests, createCalls, interruptNextDelete));
+        String isolationKey = "session:pause-delete-retry";
+        isolationKeys.add(isolationKey);
+
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.handleRequest(config, shellRequest(isolationKey)).join().code());
+        assertEquals(StatusCode.SUCCESS.getCode(),
+                gateway.releaseSandbox(isolationKey, "pause").join().code());
+
+        GatewayResponse failed = gateway.releaseSandbox(isolationKey, "delete").join();
+        assertEquals(StatusCode.ERROR.getCode(), failed.code());
+        assertEquals(Boolean.FALSE, failed.data());
+        assertTrue(store.get(isolationKey).isPresent(),
+                "a failed delete must keep the record for retry");
+        assertEquals(SandboxStatus.PAUSED, store.get(isolationKey).orElseThrow().getStatus());
+
+        GatewayResponse retried = gateway.releaseSandbox(isolationKey, "delete").join();
+        assertEquals(StatusCode.SUCCESS.getCode(), retried.code());
+        assertEquals(Boolean.TRUE, retried.data());
+        assertEquals(List.of("/api/v1/sandboxes/physical-1", "/api/v1/sandboxes/physical-1"),
+                pathsForMethod(requests, "DELETE", null),
+                "the retained deleter must be restored with the record after the failure");
+        assertTrue(store.get(isolationKey).isEmpty());
     }
 
     private static SandboxGatewayConfig gatewayConfig(HttpClient httpClient) {
@@ -204,11 +369,72 @@ class JiuwenBoxGatewayLifecycleTest {
         return response;
     }
 
+    private static boolean awaitDeletePaths(
+            List<HttpRequest> requests, int expected, long timeout, TimeUnit unit) {
+        long deadline = System.nanoTime() + unit.toNanos(timeout);
+        while (System.nanoTime() < deadline) {
+            if (pathsForMethod(requests, "DELETE", null).size() >= expected) {
+                return true;
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                return pathsForMethod(requests, "DELETE", null).size() >= expected;
+            }
+        }
+        return pathsForMethod(requests, "DELETE", null).size() >= expected;
+    }
+
     private static List<String> pathsForMethod(List<HttpRequest> requests, String method, String pathSuffix) {
         return requests.stream()
                 .filter(request -> method.equals(request.method()))
                 .map(request -> request.uri().getPath())
                 .filter(path -> pathSuffix == null || path.endsWith(pathSuffix))
                 .toList();
+    }
+
+    /**
+     * Pre-deploy launcher that models a real paused state and an observable resume. Launch only
+     * resolves the configured service URL; the JiuwenBox provider performs the physical creation.
+     */
+    public static final class PauseAwarePreDeployLauncher extends SandboxLauncher {
+        private static final Set<String> pausedSandboxIds = ConcurrentHashMap.newKeySet();
+        private static final List<String> resumedSandboxIds = new CopyOnWriteArrayList<>();
+
+        static void reset() {
+            pausedSandboxIds.clear();
+            resumedSandboxIds.clear();
+        }
+
+        @Override
+        public CompletableFuture<LaunchedSandbox> launch(
+                SandboxLauncherConfig config,
+                int timeoutSeconds,
+                String isolationKey) {
+            String baseUrl = config.getBaseUrl() != null && !config.getBaseUrl().isBlank()
+                    ? config.getBaseUrl()
+                    : config.getGatewayUrl();
+            return CompletableFuture.completedFuture(new LaunchedSandbox(baseUrl));
+        }
+
+        @Override
+        public CompletableFuture<Void> pause(String sandboxId) {
+            pausedSandboxIds.add(sandboxId);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletableFuture<Void> resume(String sandboxId) {
+            resumedSandboxIds.add(sandboxId);
+            pausedSandboxIds.remove(sandboxId);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletableFuture<SandboxStatus> checkStatus(String sandboxId) {
+            return CompletableFuture.completedFuture(
+                    pausedSandboxIds.contains(sandboxId) ? SandboxStatus.PAUSED : SandboxStatus.RUNNING);
+        }
     }
 }
