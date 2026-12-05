@@ -134,7 +134,7 @@ public class PulsarSubscription extends SubscriptionBase {
                 return 0;
             }
             return depth;
-        } catch (RuntimeException exception) {
+        } catch (IllegalStateException | UnsupportedOperationException exception) {
             LOGGER.warn("[PulsarSubscription] queued depth unavailable topic={}: {}",
                     topic, exception.getMessage());
             return 0;
