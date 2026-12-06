@@ -58,6 +58,8 @@ public final class GraphMemoryLlmResponseParser {
                     }
                 } else if (matcher.group().endsWith("Z")) {
                     isoString += "Z";
+                } else {
+                    // Keep timestamps without a zone in the JVM's local time.
                 }
                 return GraphStoreUtils.iso2timestamp(isoString);
             }
