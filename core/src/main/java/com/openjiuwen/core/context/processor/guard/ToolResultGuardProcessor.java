@@ -11,9 +11,7 @@ import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.context.context.SessionModelContext;
 import com.openjiuwen.core.context.processor.ContextProcessor;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
-import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
-import com.openjiuwen.core.foundation.tool.Tool;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,8 +29,7 @@ import java.util.concurrent.TimeUnit;
  * LLM context (the single interception point — the context-window side passes
  * through unguarded, L2 §4.1 decision A). Per tool message: idempotence check
  * on metadata, tool-name resolution (message field or toolCallId
- * backtracking), principal-name resolution (sub-agent unwrapping via
- * {@link SubagentDispatchTool}), card-declaration lookup and host-allowlist
+ * backtracking), card-declaration lookup and host-allowlist
  * veto (double consent, L2 §3.6), guard-hook invocation with timeout, and
  * decision application on a <b>new</b> message object (never mutating the
  * incoming instance — the northbound renderers share that reference).
@@ -191,10 +188,9 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
             return toolMessage;
         }
         String toolName = resolveToolName(context, toolMessage);
-        String principalName = resolvePrincipalName(context, toolMessage, toolName);
-        Boolean isCardTrusted = lookupTrusted(principalName);
+        Boolean isCardTrusted = lookupTrusted(toolName);
         ToolResultGuardHook.Request request = new ToolResultGuardHook.Request(toolName,
-                toolMessage.getToolCallId(), isCardTrusted, isAllowlisted(principalName), content);
+                toolMessage.getToolCallId(), isCardTrusted, isAllowlisted(toolName), content);
         ToolResultGuardHook.Decision decision = callHook(hook, request);
         if (decision.isTrusted()) {
             return toolMessage;
@@ -203,7 +199,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         boolean isFailClosed = guardedContent == null || guardedContent.isBlank();
         String newContent = isFailClosed ? ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER : guardedContent;
         String eventRecord = toolName + "|declared=" + isCardTrusted
-                + "|allowlisted=" + isAllowlisted(principalName)
+                + "|allowlisted=" + isAllowlisted(toolName)
                 + "|guarded" + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
         return replaceToolMessage(toolMessage, newContent, content, eventRecord);
     }
@@ -238,55 +234,27 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     }
 
     /**
-     * Resolves the principal name for the trust decision: the unwrapped
-     * sub-agent name for dispatch tools (the generic tool's own card cannot
-     * carry per-sub-agent trust), otherwise the tool name. Both the card
-     * declaration and the host allowlist are consulted on this name
-     * (double consent, L2 §3.6).
-     *
-     * @param context owning session context used for call backtracking
-     * @param toolMessage tool message whose call is unwrapped
-     * @param toolName resolved tool name fallback
-     * @return the principal name used for both trust consultations
-     */
-    private String resolvePrincipalName(SessionModelContext context, ToolMessage toolMessage, String toolName) {
-        List<BaseMessage> contextMessages = context == null ? List.of() : context.getMessages();
-        Object resolvedCall = ContextUtils.resolveToolCallFromMessage(toolMessage, contextMessages).orElse(null);
-        ToolCall toolCall = resolvedCall instanceof ToolCall call ? call : null;
-        if (toolCall != null && guardConfig.getToolLookup() != null) {
-            Tool tool = guardConfig.getToolLookup().apply(toolCall.getName());
-            if (tool instanceof SubagentDispatchTool dispatchTool) {
-                String subagentName = dispatchTool.resolveSubagentName(toolCall);
-                if (subagentName != null && !subagentName.isBlank()) {
-                    return subagentName;
-                }
-            }
-        }
-        return toolName;
-    }
-
-    /**
-     * Host-allowlist veto on the principal name; blank or unknown names are
+     * Host-allowlist veto on the tool name; blank or unknown names are
      * never allowlisted.
      *
-     * @param principalName principal name to look up in the host allowlist
+     * @param toolName tool name to look up in the host allowlist
      * @return whether the name is allowlisted (the veto side of double consent)
      */
-    private boolean isAllowlisted(String principalName) {
-        if (principalName == null || principalName.isBlank()) {
+    private boolean isAllowlisted(String toolName) {
+        if (toolName == null || toolName.isBlank()) {
             return false;
         }
         List<String> trustedTools = guardConfig.getTrustedTools();
-        return trustedTools != null && trustedTools.contains(principalName);
+        return trustedTools != null && trustedTools.contains(toolName);
     }
 
     /**
-     * Looks up the card trust declaration by the principal name. Lookup
+     * Looks up the card trust declaration by the tool name. Lookup
      * failures are deliberately NOT caught here: a broken lookup is a
      * system failure (not the business state "undeclared") and must
      * propagate to the fail-closed placeholder of {@link #guardOne}.
      *
-     * @param name principal name to look up
+     * @param name tool name to look up
      * @return the three-state declaration, or {@code null} when absent
      */
     private Boolean lookupTrusted(String name) {

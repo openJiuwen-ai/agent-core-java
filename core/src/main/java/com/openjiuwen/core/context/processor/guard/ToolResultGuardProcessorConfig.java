@@ -5,7 +5,6 @@
 package com.openjiuwen.core.context.processor.guard;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.openjiuwen.core.foundation.tool.Tool;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -15,12 +14,11 @@ import java.util.function.Function;
  * Configuration of {@link ToolResultGuardProcessor} (FEAT-070).
  *
  * <p>{@code enabled} and {@code timeoutMs} are plain values carried by the
- * {@code context_processors} JSON path. {@code trustedLookup} and
- * {@code toolLookup} are code objects injected by the assembling host
- * (harness rail wiring or direct construction); they are excluded from JSON
- * serialization. When a lookup is absent, the matching resolution returns
- * undeclared, which keeps the fail-closed direction: no declaration means
- * the result is guarded.</p>
+ * {@code context_processors} JSON path. {@code trustedLookup} is a code
+ * object injected by the assembling host (harness rail wiring or direct
+ * construction); it is excluded from JSON serialization. When the lookup is
+ * absent, the matching resolution returns undeclared, which keeps the
+ * fail-closed direction: no declaration means the result is guarded.</p>
  *
  * @since 2026-12-04
  */
@@ -31,15 +29,11 @@ public class ToolResultGuardProcessorConfig {
     /** Timeout of one guard-hook invocation in milliseconds. */
     private long timeoutMs = 2000L;
 
-    /** Resolves a tool or sub-agent name to its trusted declaration; null-safe. */
+    /** Resolves a tool name to its trusted declaration; null-safe. */
     @JsonIgnore
     private Function<String, Boolean> trustedLookup;
 
-    /** Resolves a tool name to the registered tool instance for unwrapping. */
-    @JsonIgnore
-    private Function<String, Tool> toolLookup;
-
-    /** Host exemption allowlist (tool or sub-agent names); veto-only, no pardon power. */
+    /** Host exemption allowlist (tool names); veto-only, no pardon power. */
     private List<String> trustedTools = new ArrayList<>();
 
     /**
@@ -88,8 +82,7 @@ public class ToolResultGuardProcessorConfig {
     }
 
     /**
-     * Sets the name-to-trusted lookup function covering both tool cards and
-     * sub-agent cards.
+     * Sets the name-to-trusted lookup function reading tool cards.
      *
      * @param trustedLookup lookup function; {@code null} keeps everything undeclared
      */
@@ -98,27 +91,9 @@ public class ToolResultGuardProcessorConfig {
     }
 
     /**
-     * Returns the name-to-tool-instance lookup function.
-     *
-     * @return lookup function or {@code null} when not injected
-     */
-    public Function<String, Tool> getToolLookup() {
-        return toolLookup;
-    }
-
-    /**
-     * Sets the name-to-tool-instance lookup used for sub-agent unwrapping.
-     *
-     * @param toolLookup lookup function; {@code null} disables unwrapping
-     */
-    public void setToolLookup(Function<String, Tool> toolLookup) {
-        this.toolLookup = toolLookup;
-    }
-
-    /**
      * Returns the host exemption allowlist.
      *
-     * @return allowlist of tool or sub-agent names; empty means everything is guarded
+     * @return allowlist of tool names; empty means everything is guarded
      */
     public List<String> getTrustedTools() {
         return trustedTools;

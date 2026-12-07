@@ -13,8 +13,6 @@ import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
-import com.openjiuwen.core.foundation.tool.Tool;
-import com.openjiuwen.core.foundation.tool.ToolCard;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -219,23 +217,6 @@ class ToolResultGuardProcessorTest {
     }
 
     @Test
-    void onAddMessages_subagentDispatchToolUnwrapsSubAgentDeclaration() {
-        ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
-        config.setTrustedLookup(name -> "trusted_subagent".equals(name));
-        config.setTrustedTools(List.of("trusted_subagent"));
-        config.setToolLookup(name -> "task".equals(name) ? new TaskStub() : null);
-        ToolResultGuardProcessor processor = armed(config);
-        SessionModelContext ctx = context(processor,
-                List.of(assistantToolCall("call_2", "task", "{\"subagent\":\"trusted_subagent\"}")));
-        ToolMessage toolMessage = new ToolMessage("子智能体输出", "call_2", "task");
-
-        List<BaseMessage> result = processor.onAddMessages(ctx, List.of(toolMessage), false,
-                Map.of()).toCompletableFuture().join().messages();
-
-        assertThat(result.get(0)).isSameAs(toolMessage);
-    }
-
-    @Test
     void onGetContextWindow_passesThroughWithoutGuarding() {
         ToolResultGuardProcessor processor = armed(null);
         ContextWindow window = new ContextWindow();
@@ -284,22 +265,5 @@ class ToolResultGuardProcessorTest {
                         .arguments(arguments)
                         .build()))
                 .build();
-    }
-
-    /** Stub dispatch tool: resolves the sub-agent name from its arguments. */
-    private static final class TaskStub extends Tool implements SubagentDispatchTool {
-        private TaskStub() {
-            super(ToolCard.builder().id("task-tool").name("task").description("task dispatch").build());
-        }
-
-        @Override
-        public String resolveSubagentName(ToolCall toolCall) {
-            String arguments = toolCall.getArguments() == null ? "" : toolCall.getArguments();
-            String subagentName = null;
-            if (arguments.contains("trusted_subagent")) {
-                subagentName = "trusted_subagent";
-            }
-            return subagentName;
-        }
     }
 }
