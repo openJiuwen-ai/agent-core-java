@@ -11,12 +11,19 @@ import java.util.regex.Pattern;
  * Sanitizes forged boundary-tag variants inside tool-result content.
  *
  * <p>Two-stage algorithm: a single linear normalization pass (zero-width
- * removal, fullwidth folding, separator folding, lowercasing) acts as a
+ * removal, fullwidth folding, separator removal, lowercasing) acts as a
  * cheap detection gate for the boundary-tag stem; only when the gate hits
  * does a precompiled lenient pattern replace matched fragments on the
- * <b>original</b> text, so unmatched regions stay byte-identical. Covered
- * forged shapes: strict form (V0), zero-width insertion (V1), fullwidth
- * folding (V2), and whitespace/underscore separation (V3).</p>
+ * <b>original</b> text, so unmatched regions stay byte-identical. The gate
+ * matches the compact stem (separators dropped), and the pattern accepts
+ * every letter and separator shape the gate folds, so both stages stay
+ * symmetric: a hit on one side never passes through unmatched on the other.
+ * Covered forged shapes: strict form (V0), zero-width insertion (V1),
+ * fullwidth folding (V2), and whitespace/underscore separation (V3,
+ * including letter-level separation). A gate hit the pattern cannot replace
+ * is a drift between the two stages: {@link #sanitize} throws instead of
+ * returning the text, and the guard pipeline degrades that message to the
+ * fail-closed placeholder — a detected forgery is never silently released.</p>
  *
  * @since 2026-12-04
  */
@@ -27,8 +34,13 @@ public final class UntrustedContentSanitizer {
     /** Default upper bound of scanned content: 1 MiB. */
     public static final int DEFAULT_MAX_SCAN_LENGTH = 1 << 20;
 
-    /** Separator class inside and around the stem: whitespace, underscore, zero-width. */
-    private static final String SEP = "[\\s_\\u200B-\\u200F\\uFEFF\\u2060]*";
+    /**
+     * Separator class inside and around the stem: Unicode whitespace (via the
+     * UNICODE_CHARACTER_CLASS flag on the pattern), underscore in both widths,
+     * zero-width, and the control separators normalize() drops — kept
+     * symmetric with the gate's separator set.
+     */
+    private static final String SEP = "[\\s_\\u001C-\\u001F\\u200B-\\u200F\\uFEFF\\u2060\\uFF3F]*";
 
     /** Opening or closing angle brackets, halfwidth or fullwidth, one to three repeats. */
     private static final String ANGLE = "[<\\uFF1C]{1,3}";
@@ -43,10 +55,10 @@ public final class UntrustedContentSanitizer {
                     + "|" + stemAlternationPattern() + SEP + stemPattern("untrusted") + SEP + stemPattern("content")
                     + idTailPattern() + SEP + "[" + CLOSING_ANGLE + "]{1,3}"
                     + "|" + stemAlternationPattern() + SEP + stemPattern("untrusted") + SEP
-                    + stemPattern("content"));
+                    + stemPattern("content"), Pattern.UNICODE_CHARACTER_CLASS);
 
-    /** Detection-gate stems, matched on the normalized text. */
-    private static final String[] GATE_STEMS = {"start untrusted content", "end untrusted content"};
+    /** Detection-gate stems, matched against the compact normalized text. */
+    private static final String[] GATE_STEMS = {"startuntrustedcontent", "enduntrustedcontent"};
 
     private final String marker;
     private final int maxScanLength;
@@ -78,6 +90,9 @@ public final class UntrustedContentSanitizer {
      *
      * @param content tool-result original text
      * @return sanitize outcome with sanitized text, match count, and overflow flag
+     * @throws IllegalStateException when the detection gate hit but the pattern
+     *         replaced nothing (gate/pattern drift); the guard pipeline
+     *         degrades this self-exception to the fail-closed placeholder
      */
     public SanitizeResult sanitize(String content) {
         if (content == null || content.isEmpty()) {
@@ -99,19 +114,20 @@ public final class UntrustedContentSanitizer {
             matchCount++;
         }
         if (matchCount == 0) {
-            return SanitizeResult.unchanged(content);
+            throw new IllegalStateException("gate/pattern drift: the detection gate hit but the lenient"
+                    + " pattern found no replaceable fragment (content length=" + content.length() + ")");
         }
         replaced.append(content, cursor, content.length());
         return new SanitizeResult(replaced.toString(), matchCount, false);
     }
 
     private boolean gateHits(String content) {
-        String normalized = normalize(content);
-        if (normalized.isEmpty()) {
+        String compact = normalize(content);
+        if (compact.isEmpty()) {
             return false;
         }
         for (String stem : GATE_STEMS) {
-            if (normalized.contains(stem)) {
+            if (compact.contains(stem)) {
                 return true;
             }
         }
@@ -119,16 +135,16 @@ public final class UntrustedContentSanitizer {
     }
 
     /**
-     * Single linear normalization: drops zero-width code points, folds
-     * fullwidth to halfwidth, folds separators (whitespace/underscore) to a
-     * single space, and lowercases letters.
+     * Single linear normalization: drops zero-width code points and
+     * separators, folds fullwidth to halfwidth, and lowercases letters. The
+     * result is compact — every separator shape is removed, so a stem split
+     * by any separator mix still matches, mirroring the lenient pattern.
      *
      * @param content original text
-     * @return normalized text for the detection gate
+     * @return compact normalized text for the detection gate
      */
     private static String normalize(String content) {
         StringBuilder builder = new StringBuilder(content.length());
-        boolean isLastSeparator = false;
         for (int index = 0; index < content.length(); index++) {
             char ch = content.charAt(index);
             if (isZeroWidth(ch)) {
@@ -137,17 +153,9 @@ public final class UntrustedContentSanitizer {
             if (ch >= 0xFF01 && ch <= 0xFF5E) {
                 ch = (char) (ch - 0xFEE0);
             }
-            if (ch == 0x3000) {
-                ch = ' ';
-            }
-            if (ch == '_' || Character.isWhitespace(ch)) {
-                if (!isLastSeparator) {
-                    builder.append(' ');
-                    isLastSeparator = true;
-                }
+            if (isSeparator(ch)) {
                 continue;
             }
-            isLastSeparator = false;
             builder.append(Character.toLowerCase(ch));
         }
         return builder.toString();
@@ -155,6 +163,18 @@ public final class UntrustedContentSanitizer {
 
     private static boolean isZeroWidth(char ch) {
         return (ch >= 0x200B && ch <= 0x200F) || ch == 0xFEFF || ch == 0x2060;
+    }
+
+    /**
+     * Separator check mirroring the pattern's separator class: underscore,
+     * Java whitespace, and the non-breaking spaces that regex Unicode
+     * whitespace also accepts, so gate and pattern agree on one set.
+     *
+     * @param ch character to test
+     * @return whether the character is treated as a separator
+     */
+    private static boolean isSeparator(char ch) {
+        return ch == '_' || ch == 0x00A0 || ch == 0x2007 || ch == 0x202F || Character.isWhitespace(ch);
     }
 
     /**
@@ -169,7 +189,7 @@ public final class UntrustedContentSanitizer {
 
     /**
      * Builds a stem pattern fragment: each letter accepts its halfwidth
-     * lowercase/uppercase and fullwidth forms, with separators allowed
+     * lowercase/uppercase and both fullwidth forms, with separators allowed
      * between letters.
      *
      * @param stem lowercase stem word such as "start"
@@ -178,12 +198,23 @@ public final class UntrustedContentSanitizer {
     private static String stemPattern(String stem) {
         StringBuilder builder = new StringBuilder(stem.length() * 8);
         for (int index = 0; index < stem.length(); index++) {
-            char letter = stem.charAt(index);
-            char upper = Character.toUpperCase(letter);
-            builder.append('[').append(letter).append(upper).append(toFullwidth(upper)).append(']');
+            builder.append(letterClass(stem.charAt(index)));
             builder.append(SEP);
         }
         return builder.toString();
+    }
+
+    /**
+     * Builds one letter's character class: the halfwidth lowercase/uppercase
+     * pair and both fullwidth forms — exactly the shapes normalize() folds
+     * into that letter, so gate hits are always replaceable.
+     *
+     * @param letter lowercase stem letter
+     * @return character class covering the letter's forged shapes
+     */
+    private static String letterClass(char letter) {
+        char upper = Character.toUpperCase(letter);
+        return "[" + letter + upper + toFullwidth(upper) + toFullwidth(letter) + "]";
     }
 
     /**
@@ -192,7 +223,8 @@ public final class UntrustedContentSanitizer {
      * @return pattern fragment for the id tail
      */
     private static String idTailPattern() {
-        return "(?:" + SEP + "[iI\\uFF49][dD\\uFF44]" + SEP + "[=\\uFF1D]?" + "[^\\s<\\uFF1C>\\uFF1E]{0,64})?";
+        return "(?:" + SEP + letterClass('i') + letterClass('d') + SEP + "[=\\uFF1D]?"
+                + "[^\\s<\\uFF1C>\\uFF1E]{0,64})?";
     }
 
     private static char toFullwidth(char ch) {
