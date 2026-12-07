@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * Configuration of {@link ToolResultGuardProcessor} (FEAT-070).
+ * Configuration of {@link ToolResultGuardProcessor}.
  *
  * <p>{@code enabled} and {@code timeoutMs} are plain values carried by the
  * {@code context_processors} JSON path. {@code trustedLookup} is a code
@@ -100,7 +100,7 @@ public class ToolResultGuardProcessorConfig {
     }
 
     /**
-     * Sets the host exemption allowlist (double consent, L2 §3.6): exemption
+     * Sets the host exemption allowlist (double consent): exemption
      * requires a {@code TRUE} card declaration <b>and</b> a name in this list;
      * the list has no pardon power over {@code FALSE} or undeclared tools.
      *

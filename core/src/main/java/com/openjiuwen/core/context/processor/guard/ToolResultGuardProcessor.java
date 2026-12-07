@@ -22,15 +22,15 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Tool-result guard processor: the unified interception point of the FEAT-070
- * pipeline.
+ * Tool-result guard processor: the unified interception point of the
+ * tool-result guard pipeline.
  *
  * <p>Intercepts every {@code addMessages} batch before tool results enter the
  * LLM context (the single interception point — the context-window side passes
- * through unguarded, L2 §4.1 decision A). Per tool message: idempotence check
+ * through unguarded). Per tool message: idempotence check
  * on metadata, tool-name resolution (message field or toolCallId
  * backtracking), card-declaration lookup and host-allowlist
- * veto (double consent, L2 §3.6), guard-hook invocation with timeout, and
+ * veto (double consent), guard-hook invocation with timeout, and
  * decision application on a <b>new</b> message object (never mutating the
  * incoming instance — the northbound renderers share that reference).
  * Idempotence key: the message's own {@code guard_events} metadata; when the
@@ -123,14 +123,14 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     @Override
     public CompletionStage<Boolean> triggerGetContextWindow(SessionModelContext context, ContextWindow window,
             Map<String, Object> kwargs) {
-        // D1=A（L2 §4.1）：防护唯一挂点=onAddMessages 入环，窗口侧不设防。
+        // 防护唯一挂点=onAddMessages 入环，窗口侧不设防。
         return CompletableFuture.completedFuture(false);
     }
 
     @Override
     public CompletionStage<SessionModelContext.ProcessResult> onGetContextWindow(SessionModelContext context,
             ContextWindow window, Map<String, Object> kwargs) {
-        // D1=A（L2 §4.1）：空透传——「进入大模型前必已防护」由上下文内即包装版＋组装直读结构性保证。
+        // 空透传——「进入大模型前必已防护」由上下文内即包装版＋组装直读结构性保证。
         return CompletableFuture.completedFuture(new SessionModelContext.ProcessResult(null, null, window));
     }
 

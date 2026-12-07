@@ -5,7 +5,7 @@
 package com.openjiuwen.core.context.processor.guard;
 
 /**
- * Outcome of one sanitize pass over a tool-result content (FEAT-070).
+ * Outcome of one sanitize pass over a tool-result content.
  *
  * @param content    sanitized text; identical to the input when nothing
  *                   matched or when {@code isOverflow} is {@code true}

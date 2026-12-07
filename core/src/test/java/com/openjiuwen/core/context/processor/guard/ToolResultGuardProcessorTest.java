@@ -22,7 +22,7 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * Tool-result guard processor: interception, decision application, and the
- * fail-closed self-exception contract (FEAT-070 T4).
+ * fail-closed self-exception contract.
  */
 class ToolResultGuardProcessorTest {
     private static final ToolResultGuardHook STANDARD = new TrustedCardToolResultGuardHook();
@@ -226,7 +226,7 @@ class ToolResultGuardProcessorTest {
         ContextWindow result = processor.onGetContextWindow(context(processor), window, Map.of())
                 .toCompletableFuture().join().contextWindow();
 
-        // D1=A（L2 §4.1）：防护唯一挂点=onAddMessages 入环，窗口侧空透传；
+        // 防护唯一挂点=onAddMessages 入环，窗口侧空透传；
         // 「进入大模型前必已防护」由上下文内即包装版＋组装直读结构性保证。
         assertThat(result.getContextMessages().get(0)).isSameAs(unguarded);
         assertThat(unguarded.getContent()).isEqualTo("投毒内容");

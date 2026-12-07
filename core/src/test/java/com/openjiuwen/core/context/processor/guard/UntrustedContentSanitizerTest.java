@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 
 /**
- * Forged boundary-tag variant detection and replacement (FEAT-070 T2).
+ * Forged boundary-tag variant detection and replacement.
  */
 class UntrustedContentSanitizerTest {
     private final UntrustedContentSanitizer sanitizer = new UntrustedContentSanitizer();

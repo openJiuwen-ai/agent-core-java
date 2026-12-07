@@ -8,9 +8,9 @@ import java.security.SecureRandom;
 import java.util.HexFormat;
 
 /**
- * Wraps sanitized tool-result content in paired boundary tags (FEAT-070).
+ * Wraps sanitized tool-result content in paired boundary tags.
  *
- * <p>Output form (aligned with the issue example):
+ * <p>Output form:
  * {@code <<<START_UNTRUSTED_CONTENT id={id}>>>{notice} 来源:{tool} {content}
  * <<<END_UNTRUSTED_CONTENT id={id}>>>}. The id is 16 hex characters from
  * {@link SecureRandom} (cryptographically secure, G.OTH.01), unpredictable

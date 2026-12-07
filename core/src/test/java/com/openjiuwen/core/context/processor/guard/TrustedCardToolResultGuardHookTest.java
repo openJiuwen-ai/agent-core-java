@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Standard guard hook: double-consent decision matrix (FEAT-070 T3; L2 §3.6 —
+ * Standard guard hook: double-consent decision matrix —
  * the card declaration is the exemption application, the host allowlist is
  * the veto; exemption iff {@code TRUE} declaration <b>and</b> allowlisted).
  */

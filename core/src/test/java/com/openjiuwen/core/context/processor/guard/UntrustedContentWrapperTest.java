@@ -14,7 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Paired boundary-tag wrapping (FEAT-070 T2).
+ * Paired boundary-tag wrapping.
  */
 class UntrustedContentWrapperTest {
     private static final Pattern ID_PATTERN =

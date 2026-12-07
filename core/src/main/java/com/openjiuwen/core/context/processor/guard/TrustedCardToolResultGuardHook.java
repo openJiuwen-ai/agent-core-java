@@ -9,14 +9,14 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * Standard guard hook: card-declaration-based whitelist plus sanitize-and-wrap
- * for everything else (FEAT-070).
+ * for everything else.
  *
- * <p>Stateless and thread-safe. Decision matrix (double consent, L2 §3.6):
+ * <p>Stateless and thread-safe. Decision matrix (double consent):
  * exemption requires a {@code TRUE} card declaration (the application)
  * <b>and</b> a host-allowlist hit (the veto); {@code FALSE} and undeclared
  * ({@code null}) tools short-circuit to sanitize-and-wrap without consulting
- * the allowlist (no pardon power — the issue rule "undeclared results are
- * always guarded" covers local tools too). Oversized content is replaced by
+ * the allowlist (no pardon power — undeclared results are always
+ * guarded, local tools included). Oversized content is replaced by
  * the fail-closed placeholder. Serves as the mandatory chain tail when a
  * custom hook is configured.</p>
  *

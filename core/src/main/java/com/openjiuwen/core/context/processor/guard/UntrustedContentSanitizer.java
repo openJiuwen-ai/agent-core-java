@@ -8,7 +8,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Sanitizes forged boundary-tag variants inside tool-result content (FEAT-070).
+ * Sanitizes forged boundary-tag variants inside tool-result content.
  *
  * <p>Two-stage algorithm: a single linear normalization pass (zero-width
  * removal, fullwidth folding, separator folding, lowercasing) acts as a

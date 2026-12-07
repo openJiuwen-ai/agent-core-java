@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 /**
- * Three-state trusted declaration on {@link ToolCard} (FEAT-070).
+ * Three-state trusted declaration on {@link ToolCard}.
  *
  * <p>Verifies the null/TRUE/FALSE states, JSON round-trip compatibility with
  * legacy cards that carry no trusted field, and equals/hashCode coverage of

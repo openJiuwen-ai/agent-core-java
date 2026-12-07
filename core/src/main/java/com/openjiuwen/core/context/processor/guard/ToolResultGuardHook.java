@@ -7,7 +7,7 @@ package com.openjiuwen.core.context.processor.guard;
 import java.util.concurrent.CompletionStage;
 
 /**
- * Guard hook deciding how a tool result enters the LLM context (FEAT-070).
+ * Guard hook deciding how a tool result enters the LLM context.
  *
  * <p>Extension point: hosts may chain a custom hook in front of the standard
  * implementation ({@link TrustedCardToolResultGuardHook}); the framework
@@ -49,7 +49,7 @@ public interface ToolResultGuardHook {
      *        the exemption <b>application</b>, not the exemption fact
      * @param isAllowlisted host-allowlist verdict (the veto): exemption requires
      *        {@code isCardTrusted == TRUE} <b>and</b> {@code isAllowlisted == true}
-     *        (double consent, L2 §3.6); not consulted for {@code FALSE} or
+     *        (double consent); not consulted for {@code FALSE} or
      *        undeclared tools (no pardon power)
      * @param content tool-result original text
      */

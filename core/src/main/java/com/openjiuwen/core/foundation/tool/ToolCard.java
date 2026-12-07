@@ -32,7 +32,7 @@ public class ToolCard extends BaseCard {
     private boolean isIdempotent;
 
     /**
-     * Trust declaration for tool-result guarding (FEAT-070).
+     * Trust declaration for tool-result guarding.
      *
      * <p>Three states: {@code null} = undeclared (results enter the guard
      * pipeline), {@code TRUE} = trusted (results pass through unmodified),
