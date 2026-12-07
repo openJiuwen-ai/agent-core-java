@@ -18,6 +18,8 @@
 
 ## 快速开始
 
+![集群模式演示](documents/zh/images/cluster-mode.gif)
+
 ### 环境要求
 
 - **操作系统**：兼容Windows、Linux、macOS。

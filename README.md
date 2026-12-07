@@ -18,6 +18,8 @@
 
 ## Quick Start
 
+![Cluster mode demo](documents/zh/images/cluster-mode.gif)
+
 ### Environment Requirements
 
 - **Operating System**: Compatible with Windows, Linux, macOS.
