@@ -34,7 +34,7 @@ public class P2PAbilityManager extends AbilityManager {
 
     private final CommunicableAgent supervisor;
     private final int maxParallelSubAgents;
-    private Semaphore agentSemaphore;
+    private final Semaphore agentSemaphore;
 
     public P2PAbilityManager(CommunicableAgent supervisor) {
         this(supervisor, 10);
@@ -44,6 +44,7 @@ public class P2PAbilityManager extends AbilityManager {
         super();
         this.supervisor = Objects.requireNonNull(supervisor, "supervisor must not be null");
         this.maxParallelSubAgents = Math.max(1, maxParallelSubAgents);
+        this.agentSemaphore = new Semaphore(this.maxParallelSubAgents);
     }
 
     public int getMaxParallelSubAgents() {
@@ -51,9 +52,6 @@ public class P2PAbilityManager extends AbilityManager {
     }
 
     protected Semaphore getSemaphore() {
-        if (agentSemaphore == null) {
-            agentSemaphore = new Semaphore(maxParallelSubAgents);
-        }
         return agentSemaphore;
     }
 
