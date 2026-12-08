@@ -101,6 +101,7 @@ import com.openjiuwen.core.singleagent.rail.ForceFinishRequest;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.Rails;
+import com.openjiuwen.core.singleagent.rail.UserMessageInputs;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetState;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.singleagent.skills.SkillUtil;
@@ -1736,6 +1737,80 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         return text.toString();
     }
 
+    /**
+     * Join one batch of consumed inputs into the conversation after {@code on_user_message}.
+     *
+     * <p>The event sees the individual parts. A rail may drop, rewrite, or prepend
+     * entries. An empty list writes nothing. {@code prefix} is not a part, so a
+     * rail inserting at index 0 still lands after the steering marker.</p>
+     */
+    private void admitUserMessage(AgentCallbackContext ctx, ModelContext context, List<String> parts,
+                                   String source, String prefix) {
+        List<String> admitted = fireUserMessage(ctx, parts, source);
+        if (admitted.isEmpty()) {
+            return;
+        }
+        context.addMessages(new UserMessage(prefix + String.join("\n", admitted)))
+                .toCompletableFuture()
+                .join();
+    }
+
+    /**
+     * Admit a new query or a resumed workflow interrupt. Multimodal input keeps
+     * its structured message when no rail changes the extracted text.
+     */
+    private void admitEntryUserMessage(AgentCallbackContext ctx, ModelContext context, Object inputs,
+                                        Object userInput, String source) {
+        if (isMultimodalContentInput(inputs, userInput)) {
+            String extracted = extractOriginalQueryText(inputs, userInput);
+            List<String> parts = new ArrayList<>();
+            parts.add(extracted);
+            List<String> admitted = fireUserMessage(ctx, parts, source);
+            if (admitted.isEmpty()) {
+                return;
+            }
+            if (admitted.size() == 1 && extracted.equals(admitted.get(0))) {
+                context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                return;
+            }
+            context.addMessages(new UserMessage(String.join("\n", admitted))).toCompletableFuture().join();
+            return;
+        }
+        List<String> parts = new ArrayList<>();
+        parts.add(extractUserText(userInput));
+        admitUserMessage(ctx, context, parts, source, "");
+    }
+
+    private List<String> fireUserMessage(AgentCallbackContext ctx, List<String> parts, String source) {
+        Object previousInputs = ctx.getInputs();
+        UserMessageInputs messageInputs = new UserMessageInputs(parts, source);
+        ctx.setInputs(messageInputs);
+        try {
+            ctx.fire(AgentCallbackEvent.ON_USER_MESSAGE);
+        } finally {
+            ctx.setInputs(previousInputs);
+        }
+        List<String> admitted = messageInputs.getParts();
+        return admitted == null ? List.of() : admitted;
+    }
+
+    /**
+     * Honor a force-finish requested while admitting user input, before the model call.
+     *
+     * @return {@code true} when the turn was ended
+     */
+    private boolean applyAdmittedForceFinish(AgentCallbackContext ctx, AgentSessionApi session,
+                                              InvokeInputs invokeInputs) {
+        ForceFinishRequest finish = ctx.consumeForceFinish();
+        if (finish == null) {
+            return false;
+        }
+        contextEngine.saveContexts(session);
+        invokeInputs.setResult(finish.getResult() == null ? Map.of() : finish.getResult());
+        ctx.finish(AgentTerminationReason.FORCE_FINISH);
+        return true;
+    }
+
     private UserMessage buildEntryUserMessage(Object inputs, Object userInput) {
         if (!isMultimodalContentInput(inputs, userInput)) {
             return new UserMessage(extractUserText(userInput));
@@ -2319,6 +2394,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             updateSkillPromptBuilderSection(renderedSystemPrompt, session);
 
             int startIteration = 0;
+            boolean finishPendingBeforeAdmit = ctx.hasForceFinishRequest();
             if (externalResume) {
                 ctx.enterIteration(externalPending.getIteration());
                 Object resumeResult = handleExternalToolResume(externalPending, inputs, ctx, context, session,
@@ -2333,7 +2409,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     startIteration = popInt(ctx.getExtra(), InterruptConstants.RESUME_START_ITERATION_KEY, 0);
                 } else if (interruptionState instanceof InterruptionState workflowState) {
                     ctx.enterIteration(workflowState.getIteration());
-                    context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                    admitEntryUserMessage(ctx, context, inputs, userInput, "resume");
                     Object resumeResult = handleResume(interruptionState, userInput, ctx, context, session,
                             invokeInputs);
                     if (resumeResult == null) {
@@ -2341,9 +2417,12 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     }
                 }
             } else {
-                context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                admitEntryUserMessage(ctx, context, inputs, userInput, "query");
             }
 
+            if (!finishPendingBeforeAdmit && invokeInputs.getResult() == null) {
+                applyAdmittedForceFinish(ctx, session, invokeInputs);
+            }
             if (invokeInputs.getResult() == null) {
                 Set<String> acceptedToolCallIds = currentTurnToolCallIds(context);
                 for (int iteration = startIteration; iteration < ctx.getMaxIterations(); iteration++) {
@@ -2368,11 +2447,14 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                             applyCancelledResult(ctx, session, invokeInputs);
                             break;
                         }
+                        boolean finishPendingBeforeSteering = ctx.hasForceFinishRequest();
                         List<String> steering = ctx.drainSteering();
                         if (!steering.isEmpty()) {
-                            context.addMessages(new UserMessage("[STEERING] " + String.join("\n", steering)))
-                                    .toCompletableFuture()
-                                    .join();
+                            admitUserMessage(ctx, context, steering, "steering", "[STEERING] ");
+                        }
+                        if (!finishPendingBeforeSteering
+                                && applyAdmittedForceFinish(ctx, session, invokeInputs)) {
+                            break;
                         }
                         List<ToolInfo> tools = listEffectiveToolInfo(session);
                         Object modelResult;

@@ -10,6 +10,7 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackEvent;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.core.singleagent.rail.UserMessageInputs;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 
 import java.lang.reflect.Method;
@@ -36,7 +37,8 @@ public abstract class DeepAgentRail extends AgentRail {
 
     private static final Set<String> INPUT_KEYS = Set.of(
             "tool_call", "tool_name", "tool_args", "tool_result", "tool_msg",
-            "messages", "tools", "model_context", "response"
+            "messages", "tools", "model_context", "response",
+            "parts", "source"
     );
 
     private static final Set<AgentCallbackEvent> INNER_CALLBACK_EVENTS = Set.of(
@@ -45,7 +47,8 @@ public abstract class DeepAgentRail extends AgentRail {
             AgentCallbackEvent.ON_MODEL_EXCEPTION,
             AgentCallbackEvent.BEFORE_TOOL_CALL,
             AgentCallbackEvent.AFTER_TOOL_CALL,
-            AgentCallbackEvent.ON_TOOL_EXCEPTION
+            AgentCallbackEvent.ON_TOOL_EXCEPTION,
+            AgentCallbackEvent.ON_USER_MESSAGE
     );
 
     private DeepAgent owner;
@@ -141,6 +144,9 @@ public abstract class DeepAgentRail extends AgentRail {
     public void afterTaskIteration(CallbackContext ctx) {
     }
 
+    public void onUserMessage(CallbackContext ctx) {
+    }
+
     /**
      * Inner ReAct only receives model/tool callbacks. Outer {@code beforeInvoke}/{@code afterInvoke}
      * and task-iteration hooks stay on the DeepAgent {@link CallbackContext} path so they are not
@@ -157,6 +163,8 @@ public abstract class DeepAgentRail extends AgentRail {
                 this::beforeToolCall);
         addCallbackContextAdapter(callbacks, AgentCallbackEvent.AFTER_TOOL_CALL, "afterToolCall",
                 this::afterToolCall);
+        addCallbackContextAdapter(callbacks, AgentCallbackEvent.ON_USER_MESSAGE, "onUserMessage",
+                this::onUserMessage);
         callbacks.keySet().retainAll(INNER_CALLBACK_EVENTS);
         return callbacks;
     }
@@ -226,6 +234,11 @@ public abstract class DeepAgentRail extends AgentRail {
         }
         if (inputs instanceof ModelCallInputs modelInputs) {
             putModelCallInputs(values, modelInputs);
+            return;
+        }
+        if (inputs instanceof UserMessageInputs messageInputs) {
+            values.put("parts", messageInputs.getParts());
+            values.put("source", messageInputs.getSource());
         }
     }
 
@@ -274,6 +287,7 @@ public abstract class DeepAgentRail extends AgentRail {
         applyRejection(extra, callback);
         applyToolCallRewrites(context.getInputs(), callback);
         applyModelCallRewrites(context.getInputs(), callback);
+        applyUserMessageRewrites(context.getInputs(), callback);
         applyForceFinish(context, callback);
     }
 
@@ -331,6 +345,27 @@ public abstract class DeepAgentRail extends AgentRail {
         Object tools = callback.get("tools");
         if (tools instanceof List<?> list && tools != modelInputs.getTools()) {
             modelInputs.setTools(new ArrayList<>(list));
+        }
+        Object response = callback.get("response");
+        if (response != null && response != modelInputs.getResponse()) {
+            modelInputs.setResponse(response);
+        }
+    }
+
+    private static void applyUserMessageRewrites(Object inputs, CallbackContext callback) {
+        if (!(inputs instanceof UserMessageInputs messageInputs)) {
+            return;
+        }
+        Object parts = callback.get("parts");
+        if (!(parts instanceof List<?> list) || parts == messageInputs.getParts()) {
+            return;
+        }
+        List<String> target = messageInputs.getParts();
+        target.clear();
+        for (Object item : list) {
+            if (item != null) {
+                target.add(String.valueOf(item));
+            }
         }
     }
 

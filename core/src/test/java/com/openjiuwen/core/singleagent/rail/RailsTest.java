@@ -7,6 +7,8 @@ package com.openjiuwen.core.singleagent.rail;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -226,6 +228,27 @@ class RailsTest {
         assertThat(context.consumeForceFinishSignal()).isTrue();
         assertThat(context.getException()).isNull();
         assertThat(context.events).containsExactly(before, onException, after);
+    }
+
+    @Test
+    void afterModelCallReplacementBecomesTheModelResult() {
+        RecordingContext context = new RecordingContext();
+        ModelCallInputs inputs = new ModelCallInputs();
+        AssistantMessage original = new AssistantMessage("secret-value");
+        AssistantMessage redacted = new AssistantMessage("[REDACTED]");
+        context.setInputs(inputs);
+        context.onAfter = () -> inputs.setResponse(redacted);
+
+        Object result = runModelOperation(context, () -> {
+            inputs.setResponse(original);
+            return original;
+        });
+
+        assertThat(result).isSameAs(redacted);
+        assertThat(context.events).containsExactly(
+                AgentCallbackEvent.BEFORE_MODEL_CALL,
+                AgentCallbackEvent.AFTER_MODEL_CALL
+        );
     }
 
     private static Object runModelOperation(RecordingContext context, Rails.RailedOperation operation) {
