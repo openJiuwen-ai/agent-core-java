@@ -74,7 +74,15 @@ import java.util.stream.Stream;
  */
 public final class Runner {
 
-    private static final RunnerImpl GLOBAL_RUNNER = new RunnerImpl(RunnerConfig.DEFAULT_RUNNER_CONFIG);
+    /**
+     * Adopts the process-global config when service adapters already wrote it
+     * before this class initializes (fresh-JVM ordering: middleware writes the
+     * checkpointer config, then the first Runner touch triggers this static
+     * initializer). Falls back to a copy of the default so the global slot is
+     * never populated with the shared DEFAULT single instance, which would
+     * let later mutations leak back into the default.
+     */
+    private static final RunnerImpl GLOBAL_RUNNER = new RunnerImpl(RunnerConfig.adoptGlobalOrDefault());
 
     public static final ResourceMgr resourceMgr = GLOBAL_RUNNER.resourceMgr();
     public static final LocalMessageQueue pubsub = GLOBAL_RUNNER.pubsub();
@@ -450,7 +458,7 @@ public final class Runner {
 
         private RunnerImpl(String runnerId, RunnerConfig config) {
             this.runnerId = runnerId == null || runnerId.isBlank() ? "global" : runnerId;
-            RunnerConfig.setRunnerConfig(config == null ? RunnerConfig.DEFAULT_RUNNER_CONFIG : config);
+            RunnerConfig.setRunnerConfig(config == null ? RunnerConfig.DEFAULT_RUNNER_CONFIG.copy() : config);
         }
 
         private ResourceMgr resourceMgr() {
