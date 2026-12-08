@@ -91,6 +91,16 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     }
 
     /**
+     * Injects the card trust lookup; wiring-time convenience for the
+     * assembling rail.
+     *
+     * @param trustedLookup name-to-declaration function; {@code null} keeps everything undeclared
+     */
+    public void setTrustedLookup(java.util.function.Function<String, Boolean> trustedLookup) {
+        this.guardConfig.setTrustedLookup(trustedLookup);
+    }
+
+    /**
      * Returns the registered guard hook.
      *
      * @return guard hook or {@code null} when not registered
@@ -201,6 +211,8 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         String eventRecord = toolName + "|declared=" + isCardTrusted
                 + "|allowlisted=" + isAllowlisted(toolName)
                 + "|guarded" + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
+        Loggers.TOOL.info("[tool_result_guard] toolCallId={} tool={} failClosed={} {}",
+                toolMessage.getToolCallId(), toolName, isFailClosed, eventRecord);
         return replaceToolMessage(toolMessage, newContent, content, eventRecord);
     }
 

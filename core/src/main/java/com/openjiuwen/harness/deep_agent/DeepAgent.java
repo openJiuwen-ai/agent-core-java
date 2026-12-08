@@ -19,6 +19,8 @@ import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.UsageMetadata;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.ToolCard;
+import com.openjiuwen.core.context.ContextEngine;
+import com.openjiuwen.harness.rails.context_engineer.ContextProcessorRail;
 import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
 import com.openjiuwen.core.controller.ControllerConfig;
 import com.openjiuwen.core.controller.modules.EventQueue;
@@ -135,6 +137,7 @@ import java.math.RoundingMode;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -915,6 +918,7 @@ public class DeepAgent implements AutoCloseable {
         // Sync MCP servers already registered externally (e.g. ResourceMgr.addMcpServer).
         syncMcpServersFromResourceMgr();
         registerPermissionRailIfNeeded();
+        registerGuardRailIfNeeded();
         if (config.isEnableTaskLoop()) {
             ensureTaskLoopRuntime();
         }
@@ -959,6 +963,47 @@ public class DeepAgent implements AutoCloseable {
         if (agent != null && railsBoundToAgent.add(rail)) {
             agent.registerRail(rail).toCompletableFuture().join();
         }
+    }
+
+    private void registerGuardRailIfNeeded() {
+        boolean guardOn = config.isGuardEnabled() || config.getGuardHook() != null;
+        if (!guardOn) {
+            return;
+        }
+        Map<String, Object> guardConfig = new LinkedHashMap<>();
+        guardConfig.put("enabled", config.isGuardEnabled());
+        guardConfig.put("trustedTools", config.getGuardTrustedTools());
+        guardConfig.put("timeoutMs", config.getGuardTimeoutMs());
+        guardConfig.put("maxContentBytes", config.getGuardMaxContentBytes());
+        ContextEngine.ProcessorSpec guardSpec =
+                new ContextEngine.ProcessorSpec("ToolResultGuardProcessor", guardConfig);
+        ContextProcessorRail rail = new ContextProcessorRail(List.of(guardSpec), false, null);
+        rail.setGuardAssembly(config.getGuardHook(), guardTrustedLookup(),
+                (int) config.getGuardMaxContentBytes());
+        rail.init(this);
+        registeredRails.add(rail);
+        if (agent != null) {
+            agent.registerRail(rail).toCompletableFuture().join();
+        }
+    }
+
+    /**
+     * Builds the name-to-trusted-declaration lookup wired from the agent's
+     * tool-card registry.
+     *
+     * @return the lookup function, or {@code null} when the agent is absent
+     */
+    private Function<String, Boolean> guardTrustedLookup() {
+        if (agent == null) {
+            return null;
+        }
+        return name -> {
+            if (name == null || name.isBlank()) {
+                return null;
+            }
+            ToolCard toolCard = agent.getAbilityManager().getTools().get(name);
+            return toolCard == null ? null : toolCard.getTrusted();
+        };
     }
 
     /**
