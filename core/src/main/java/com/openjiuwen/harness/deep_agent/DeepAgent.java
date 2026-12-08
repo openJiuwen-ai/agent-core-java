@@ -970,17 +970,19 @@ public class DeepAgent implements AutoCloseable {
         if (!guardOn) {
             return;
         }
-        Map<String, Object> guardConfig = new LinkedHashMap<>();
-        guardConfig.put("enabled", config.isGuardEnabled());
-        guardConfig.put("trustedTools", config.getGuardTrustedTools());
-        guardConfig.put("timeoutMs", config.getGuardTimeoutMs());
-        guardConfig.put("maxContentBytes", config.getGuardMaxContentBytes());
+        com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig guardConfig =
+                new com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig();
+        guardConfig.setEnabled(config.isGuardEnabled());
+        guardConfig.setTrustedTools(config.getGuardTrustedTools());
+        guardConfig.setTimeoutMs(config.getGuardTimeoutMs());
+        guardConfig.setGuardHook(config.getGuardHook() != null
+                ? config.getGuardHook()
+                : new com.openjiuwen.core.context.processor.guard.TrustedCardToolResultGuardHook());
+        guardConfig.setTrustedLookup(guardTrustedLookup());
         ContextEngine.ProcessorSpec guardSpec =
                 new ContextEngine.ProcessorSpec("ToolResultGuardProcessor", guardConfig);
         ContextProcessorRail rail = new ContextProcessorRail(List.of(guardSpec), false, null);
-        rail.setGuardAssembly(config.getGuardHook(), guardTrustedLookup(),
-                (int) config.getGuardMaxContentBytes());
-        rail.init(this);
+        rail.init(agent != null ? agent : this);
         registeredRails.add(rail);
         if (agent != null) {
             agent.registerRail(rail).toCompletableFuture().join();

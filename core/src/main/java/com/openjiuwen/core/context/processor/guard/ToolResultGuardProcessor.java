@@ -115,11 +115,11 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     @Override
     public CompletionStage<Boolean> triggerAddMessages(SessionModelContext context, List<BaseMessage> messages,
             Map<String, Object> kwargs) {
-        if (guardConfig.isEnabled() && guardHook == null) {
+        if (guardConfig.isEnabled() && effectiveHook() == null) {
             throw ErrorHelper.buildError(StatusCode.CONTEXT_EXECUTION_ERROR,
                     "error_msg",
-                    "ToolResultGuardProcessor is enabled but no guard hook is registered — "
-                            + "configure the hook or set enabled=false");
+                    "ToolResultGuardProcessor is enabled but no guard hook is available — "
+                            + "set the hook on the processor or in its config");
         }
         return CompletableFuture.completedFuture(isArmed() && containsToolMessage(messages));
     }
@@ -131,7 +131,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         if (!isArmed() || incoming.isEmpty()) {
             return CompletableFuture.completedFuture(new SessionModelContext.ProcessResult(null, incoming, null));
         }
-        ToolResultGuardHook hook = guardHook;
+        ToolResultGuardHook hook = effectiveHook();
         List<BaseMessage> guarded = new ArrayList<>(incoming.size());
         for (BaseMessage message : incoming) {
             guarded.add(guardOne(context, message, hook));
@@ -164,7 +164,21 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     }
 
     private boolean isArmed() {
-        return guardConfig.isEnabled() && guardHook != null;
+        return guardConfig.isEnabled() && effectiveHook() != null;
+    }
+
+    /**
+     * Returns the effective guard hook: the explicitly set one wins, then the
+     * one carried by the config (set by the assembling host, survives
+     * in-memory config passing to every processor instance).
+     *
+     * @return guard hook or {@code null} when neither source provides one
+     */
+    private ToolResultGuardHook effectiveHook() {
+        if (guardHook != null) {
+            return guardHook;
+        }
+        return guardConfig.getGuardHook();
     }
 
     private static boolean containsToolMessage(List<BaseMessage> messages) {

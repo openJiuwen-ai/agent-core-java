@@ -33,6 +33,10 @@ public class ToolResultGuardProcessorConfig {
     @JsonIgnore
     private Function<String, Boolean> trustedLookup;
 
+    /** Guard hook carried by the assembling host; survives in-memory config passing. */
+    @JsonIgnore
+    private ToolResultGuardHook guardHook;
+
     /** Host exemption allowlist (tool names); veto-only, no pardon power. */
     private List<String> trustedTools = new ArrayList<>();
 
@@ -88,6 +92,25 @@ public class ToolResultGuardProcessorConfig {
      */
     public void setTrustedLookup(Function<String, Boolean> trustedLookup) {
         this.trustedLookup = trustedLookup;
+    }
+
+    /**
+     * Returns the guard hook carried by the assembling host.
+     *
+     * @return guard hook or {@code null} when not set
+     */
+    public ToolResultGuardHook getGuardHook() {
+        return guardHook;
+    }
+
+    /**
+     * Sets the guard hook; injected by the assembling host (e.g. DeepAgent),
+     * survives in-memory config passing to every processor instance.
+     *
+     * @param guardHook guard hook; {@code null} means no hook in config
+     */
+    public void setGuardHook(ToolResultGuardHook guardHook) {
+        this.guardHook = guardHook;
     }
 
     /**

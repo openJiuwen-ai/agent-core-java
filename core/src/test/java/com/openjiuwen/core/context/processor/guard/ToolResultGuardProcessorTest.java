@@ -35,7 +35,7 @@ class ToolResultGuardProcessorTest {
         // Enabled but no hook → fail-fast, not silent bypass
         assertThatThrownBy(() -> processor.triggerAddMessages(null, messages, Map.of()))
                 .isInstanceOf(RuntimeException.class)
-                .hasMessageContaining("enabled but no guard hook is registered");
+                .hasMessageContaining("enabled but no guard hook is available");
 
         processor.setGuardHook(STANDARD);
         assertThat(processor.triggerAddMessages(null, messages, Map.of())
