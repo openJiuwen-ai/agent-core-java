@@ -5,6 +5,7 @@
 package com.openjiuwen.core.context.processor.guard;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.openjiuwen.core.context.ContextWindow;
 import com.openjiuwen.core.context.context.SessionModelContext;
@@ -27,12 +28,14 @@ import java.util.concurrent.CompletableFuture;
 class ToolResultGuardProcessorTest {
     private static final ToolResultGuardHook STANDARD = new TrustedCardToolResultGuardHook();
     @Test
-    void triggerAddMessages_requiresHookToolMessageAndSwitch() {
+    void triggerAddMessages_enabledWithoutHook_throwsFailFast() {
         ToolResultGuardProcessor processor = new ToolResultGuardProcessor(new ToolResultGuardProcessorConfig());
         List<BaseMessage> messages = List.of(new ToolMessage("content", "call_1"));
 
-        assertThat(processor.triggerAddMessages(null, messages, Map.of())
-                .toCompletableFuture().join()).isFalse();
+        // Enabled but no hook → fail-fast, not silent bypass
+        assertThatThrownBy(() -> processor.triggerAddMessages(null, messages, Map.of()))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("enabled but no guard hook is registered");
 
         processor.setGuardHook(STANDARD);
         assertThat(processor.triggerAddMessages(null, messages, Map.of())
@@ -42,6 +45,33 @@ class ToolResultGuardProcessorTest {
         assertThat(processor.triggerAddMessages(null,
                 List.of(new com.openjiuwen.core.foundation.llm.schema.UserMessage("user", "hi")), Map.of())
                 .toCompletableFuture().join()).isFalse();
+    }
+
+    @Test
+    void triggerAddMessages_disabledWithoutHook_passesThrough() {
+        ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
+        config.setEnabled(false);
+        ToolResultGuardProcessor processor = new ToolResultGuardProcessor(config);
+        List<BaseMessage> messages = List.of(new ToolMessage("content", "call_1"));
+
+        // Disabled → no hook check, pass through
+        assertThat(processor.triggerAddMessages(null, messages, Map.of())
+                .toCompletableFuture().join()).isFalse();
+    }
+
+    @Test
+    void processor_fromMapConfig_readsGuardSettings() {
+        Map<String, Object> mapConfig = new java.util.LinkedHashMap<>();
+        mapConfig.put("enabled", true);
+        mapConfig.put("trustedTools", List.of("read_file"));
+        mapConfig.put("timeoutMs", 5000L);
+
+        ToolResultGuardProcessor processor = new ToolResultGuardProcessor(mapConfig);
+        processor.setGuardHook(STANDARD);
+
+        assertThat(processor.triggerAddMessages(null,
+                List.of(new ToolMessage("content", "call_1")), Map.of())
+                .toCompletableFuture().join()).isTrue();
     }
 
     @Test

@@ -5,6 +5,9 @@
 package com.openjiuwen.core.context.processor.guard;
 
 import com.openjiuwen.core.common.logging.Loggers;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.common.exception.ErrorHelper;
+import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ContextWindow;
 import com.openjiuwen.core.context.context.ContextUtils;
@@ -112,6 +115,12 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     @Override
     public CompletionStage<Boolean> triggerAddMessages(SessionModelContext context, List<BaseMessage> messages,
             Map<String, Object> kwargs) {
+        if (guardConfig.isEnabled() && guardHook == null) {
+            throw ErrorHelper.buildError(StatusCode.CONTEXT_EXECUTION_ERROR,
+                    "error_msg",
+                    "ToolResultGuardProcessor is enabled but no guard hook is registered — "
+                            + "configure the hook or set enabled=false");
+        }
         return CompletableFuture.completedFuture(isArmed() && containsToolMessage(messages));
     }
 
@@ -299,9 +308,14 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         return replaced;
     }
 
+    private static final ObjectMapper CONFIG_MAPPER = new ObjectMapper();
+
     private static ToolResultGuardProcessorConfig asConfig(Object config) {
         if (config instanceof ToolResultGuardProcessorConfig typed) {
             return typed;
+        }
+        if (config instanceof Map<?, ?> map) {
+            return CONFIG_MAPPER.convertValue(map, ToolResultGuardProcessorConfig.class);
         }
         return new ToolResultGuardProcessorConfig();
     }
