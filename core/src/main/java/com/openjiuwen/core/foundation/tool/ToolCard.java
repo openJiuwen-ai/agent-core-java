@@ -21,8 +21,6 @@ import java.util.Objects;
  *
  * <p>Builder compatibility supports Python's {@code OpenApiClient} cards in
  * {@code openjiuwen/core/foundation/tool/mcp/client/openapi_client.py}.</p>
- *
- * @since 2026-12-04
  */
 public class ToolCard extends BaseCard {
     private Map<String, Object> inputParams = new LinkedHashMap<>();

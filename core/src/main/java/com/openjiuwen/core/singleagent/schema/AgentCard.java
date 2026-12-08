@@ -17,8 +17,6 @@ import java.util.Map;
  *
  * <p>Mirrors Python's {@code AgentCard} in
  * {@code openjiuwen/core/single_agent/schema/agent_card.py}.</p>
- *
- * @since 2026-12-04
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class AgentCard extends BaseCard {
