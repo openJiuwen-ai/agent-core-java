@@ -151,6 +151,25 @@ class PregelBuilderTest {
     }
 
     @Test
+    void builderAllowsBarrierTargetAddedAfterEdge() throws Exception {
+        AtomicInteger collected = new AtomicInteger();
+        Pregel graph = new PregelBuilder()
+                .addNode("a", ignored -> Boolean.TRUE)
+                .addNode("b", ignored -> Boolean.TRUE)
+                .addEdge(PregelConstants.START, List.of("a", "b"))
+                .addEdge(List.of("a", "b"), "collect")
+                .addNode("collect", ignored -> {
+                    collected.incrementAndGet();
+                    return Boolean.TRUE;
+                })
+                .build();
+
+        graph.run(new PregelConfig("session-1", "graph-1", 5));
+
+        assertEquals(1, collected.get());
+    }
+
+    @Test
     void builderAllowsTargetAddedAfterStaticEdge() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         Pregel graph = new PregelBuilder()
