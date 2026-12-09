@@ -968,8 +968,8 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private void registerGuardRailIfNeeded() {
-        boolean guardOn = config.isGuardEnabled() || config.getGuardHook() != null;
-        if (!guardOn || (guardRail != null && registeredRails.contains(guardRail))) {
+        boolean isGuardOn = config.isGuardEnabled() || config.getGuardHook() != null;
+        if (!isGuardOn || (guardRail != null && registeredRails.contains(guardRail))) {
             return;
         }
         com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig guardConfig =
@@ -1003,6 +1003,31 @@ public class DeepAgent implements AutoCloseable {
      */
     private boolean guardRailRegistered() {
         return guardRail != null && registeredRails.contains(guardRail);
+    }
+
+    /**
+     * Merges the guard fields of a runtime config into the internal config
+     * (the configure() field-merge step for guard). Guard fields are opt-in
+     * (default off): the switch is copied unconditionally (taskLoop-style
+     * merge semantics), the optional values under null guards — an explicitly
+     * enabled guard survives this merge.
+     *
+     * @param runtimeConfig incoming config whose guard fields are copied
+     */
+    private void mergeGuardConfig(DeepAgentConfig runtimeConfig) {
+        config.setGuardEnabled(runtimeConfig.isGuardEnabled());
+        if (runtimeConfig.getGuardTrustedTools() != null) {
+            config.setGuardTrustedTools(new ArrayList<>(runtimeConfig.getGuardTrustedTools()));
+        }
+        if (runtimeConfig.getGuardTimeoutMs() > 0) {
+            config.setGuardTimeoutMs(runtimeConfig.getGuardTimeoutMs());
+        }
+        if (runtimeConfig.getGuardMaxContentBytes() > 0) {
+            config.setGuardMaxContentBytes(runtimeConfig.getGuardMaxContentBytes());
+        }
+        if (runtimeConfig.getGuardHook() != null) {
+            config.setGuardHook(runtimeConfig.getGuardHook());
+        }
     }
 
     /**
@@ -4502,22 +4527,7 @@ public class DeepAgent implements AutoCloseable {
         config.setTaskLoopEnabled(runtimeConfig.isEnableTaskLoop());
         config.setTaskPlanningEnabled(runtimeConfig.isEnableTaskPlanning());
         config.setEnableSkillDiscovery(runtimeConfig.isEnableSkillDiscovery());
-        // Guard fields are opt-in (default off): copy the switch unconditionally
-        // (taskLoop-style merge semantics) and the optional values under null
-        // guards, so an explicitly enabled guard survives this config merge.
-        config.setGuardEnabled(runtimeConfig.isGuardEnabled());
-        if (runtimeConfig.getGuardTrustedTools() != null) {
-            config.setGuardTrustedTools(new ArrayList<>(runtimeConfig.getGuardTrustedTools()));
-        }
-        if (runtimeConfig.getGuardTimeoutMs() > 0) {
-            config.setGuardTimeoutMs(runtimeConfig.getGuardTimeoutMs());
-        }
-        if (runtimeConfig.getGuardMaxContentBytes() > 0) {
-            config.setGuardMaxContentBytes(runtimeConfig.getGuardMaxContentBytes());
-        }
-        if (runtimeConfig.getGuardHook() != null) {
-            config.setGuardHook(runtimeConfig.getGuardHook());
-        }
+        mergeGuardConfig(runtimeConfig);
         if (runtimeConfig.getWorkspacePath() != null && !runtimeConfig.getWorkspacePath().isBlank()) {
             config.setWorkspacePath(runtimeConfig.getWorkspacePath());
             this.workspace = new Workspace(

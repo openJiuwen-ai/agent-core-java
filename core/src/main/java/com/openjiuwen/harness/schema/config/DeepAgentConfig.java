@@ -113,7 +113,7 @@ public class DeepAgentConfig {
      * Tool-result guard master switch; false bypasses the guard pipeline.
      */
     @Builder.Default
-    private boolean guardEnabled = false;
+    private boolean isGuardEnabled = false;
     /**
      * Host exemption allowlist (double consent): exemption requires a TRUE card
      * declaration AND a name in this list; empty means everything is guarded.

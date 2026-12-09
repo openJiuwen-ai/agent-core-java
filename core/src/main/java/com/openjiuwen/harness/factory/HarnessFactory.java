@@ -262,7 +262,7 @@ public final class HarnessFactory {
                 .isTaskLoopEnabled(source.isEnableTaskLoop())
                 .isTaskPlanningEnabled(source.isEnableTaskPlanning())
                 .isEnableKvCacheAffinity(source.isEnableKvCacheAffinity())
-                .guardEnabled(source.isGuardEnabled())
+                .isGuardEnabled(source.isGuardEnabled())
                 .guardTrustedTools(source.getGuardTrustedTools() != null
                         ? source.getGuardTrustedTools() : new ArrayList<>())
                 .guardTimeoutMs(source.getGuardTimeoutMs())
