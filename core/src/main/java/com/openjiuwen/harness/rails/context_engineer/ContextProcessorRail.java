@@ -80,7 +80,6 @@ public class ContextProcessorRail extends AgentRail {
     private boolean hasGuardAssembly;
     private com.openjiuwen.core.context.processor.guard.ToolResultGuardHook guardHook;
     private Function<String, Boolean> guardTrustedLookup;
-    private int guardMaxScanLength;
 
     /**
      * Processor specs keyed by model id. Evicts after 60 minutes idle; max 100 entries.
@@ -151,14 +150,12 @@ public class ContextProcessorRail extends AgentRail {
      *
      * @param guardHook custom hook (chain head) or {@code null} for the standard hook
      * @param guardTrustedLookup name-to-declaration function or {@code null} for undeclared
-     * @param guardMaxScanLength sanitizer scan limit in bytes; non-positive uses the default
      */
     public void setGuardAssembly(
             com.openjiuwen.core.context.processor.guard.ToolResultGuardHook guardHook,
-            Function<String, Boolean> guardTrustedLookup, int guardMaxScanLength) {
+            Function<String, Boolean> guardTrustedLookup) {
         this.guardHook = guardHook;
         this.guardTrustedLookup = guardTrustedLookup;
-        this.guardMaxScanLength = guardMaxScanLength;
         this.hasGuardAssembly = true;
     }
 

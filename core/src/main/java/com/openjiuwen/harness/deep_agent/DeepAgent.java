@@ -973,6 +973,13 @@ public class DeepAgent implements AutoCloseable {
         if (!isGuardOn || (guardRail != null && registeredRails.contains(guardRail))) {
             return;
         }
+        if (config.getGuardHook() != null && !config.isGuardEnabled()) {
+            // Intentional off state (switch off keeps the pipeline closed),
+            // surfaced as a warning so a leftover hook config is not mistaken
+            // for an active guard.
+            Loggers.TOOL.warn("[tool_result_guard] guard hook configured but guardEnabled"
+                    + "=false - the guard pipeline stays off and the hook has no effect");
+        }
         com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig guardConfig =
                 new com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig();
         guardConfig.setEnabled(config.isGuardEnabled());
@@ -992,12 +999,10 @@ public class DeepAgent implements AutoCloseable {
         List<ContextEngine.ProcessorSpec> combinedSpecs = existingContextProcessors();
         combinedSpecs.add(guardSpec);
         ContextProcessorRail rail = new ContextProcessorRail(combinedSpecs, false, null);
-        rail.init(agent != null ? agent : this);
+        rail.init(agent);
         registeredRails.add(rail);
         this.guardRail = rail;
-        if (agent != null) {
-            agent.registerRail(rail).toCompletableFuture().join();
-        }
+        agent.registerRail(rail).toCompletableFuture().join();
     }
 
     /**
@@ -1007,23 +1012,11 @@ public class DeepAgent implements AutoCloseable {
      * @return snapshot of the current processor specs (never {@code null})
      */
     private List<ContextEngine.ProcessorSpec> existingContextProcessors() {
-        if (agent == null || !(agent.getConfig() instanceof ReActAgentConfig reactConfig)) {
+        if (!(agent.getConfig() instanceof ReActAgentConfig reactConfig)) {
             return new ArrayList<>();
         }
         List<ContextEngine.ProcessorSpec> current = reactConfig.getContextProcessors();
         return current == null ? new ArrayList<>() : new ArrayList<>(current);
-    }
-
-    /**
-     * Checks whether a guard processor is already wired into a registered
-     * context-processor rail, so re-running the registration sequence (e.g.
-     * configure() called after initialization) never registers the guard rail
-     * twice.
-     *
-     * @return whether a ToolResultGuardProcessor is already registered
-     */
-    private boolean guardRailRegistered() {
-        return guardRail != null && registeredRails.contains(guardRail);
     }
 
     /**

@@ -5,6 +5,7 @@
 package com.openjiuwen.core.context.processor.guard;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +23,7 @@ import java.util.function.Function;
  *
  * @since 2026-12-04
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class ToolResultGuardProcessorConfig {
     /** Master switch: {@code false} short-circuits the whole pipeline. */
     private boolean isEnabled = true;

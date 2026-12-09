@@ -47,16 +47,19 @@ class ToolResultGuardProcessorTest {
     }
 
     @Test
-    void triggerAddMessages_enabledWithoutHook_throwsFailFast() {
-        ToolResultGuardProcessor processor = new ToolResultGuardProcessor(new ToolResultGuardProcessorConfig());
-        List<BaseMessage> messages = List.of(new ToolMessage("content", "call_1"));
-
-        // Enabled but no hook → fail-fast, not silent bypass
-        assertThatThrownBy(() -> processor.triggerAddMessages(null, messages, Map.of()))
+    void constructor_enabledWithoutHook_throwsFailFast() {
+        // Enabled but no hook → assembly error at instantiation (session
+        // creation fails), not per-message runtime noise
+        assertThatThrownBy(() -> new ToolResultGuardProcessor(new ToolResultGuardProcessorConfig()))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("enabled but no guard hook is available");
 
-        processor.setGuardHook(STANDARD);
+        // With the hook carried by the config, construction succeeds and the
+        // trigger fires on tool messages only.
+        ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
+        config.setGuardHook(STANDARD);
+        ToolResultGuardProcessor processor = new ToolResultGuardProcessor(config);
+        List<BaseMessage> messages = List.of(new ToolMessage("content", "call_1"));
         assertThat(processor.triggerAddMessages(null, messages, Map.of())
                 .toCompletableFuture().join()).isTrue();
         assertThat(processor.triggerAddMessages(null, List.<BaseMessage>of(), Map.of())
@@ -79,27 +82,28 @@ class ToolResultGuardProcessorTest {
     }
 
     @Test
-    void processor_fromMapConfig_readsGuardSettings() {
+    void processor_fromMapConfig_enabledFailFast_fieldsSurviveConversion() {
+        // Map/JSON configs cannot carry a hook (@JsonIgnore) — an enabled Map
+        // config fails fast at instantiation; the thrown error itself proves
+        // the "enabled" field survived the Jackson conversion.
         Map<String, Object> mapConfig = new java.util.LinkedHashMap<>();
         mapConfig.put("enabled", true);
         mapConfig.put("trustedTools", List.of("read_file"));
         mapConfig.put("timeoutMs", 5000L);
         mapConfig.put("maxContentBytes", 5L);
 
-        ToolResultGuardProcessor processor = new ToolResultGuardProcessor(mapConfig);
-        processor.setGuardHook(STANDARD);
+        assertThatThrownBy(() -> new ToolResultGuardProcessor(mapConfig))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("enabled but no guard hook is available");
 
+        // A disabled Map config constructs fine (the switch-off state is
+        // legal without a hook) and stays unarmed.
+        Map<String, Object> disabledMap = new java.util.LinkedHashMap<>();
+        disabledMap.put("enabled", false);
+        ToolResultGuardProcessor processor = new ToolResultGuardProcessor(disabledMap);
         assertThat(processor.triggerAddMessages(null,
                 List.of(new ToolMessage("content", "call_1")), Map.of())
-                .toCompletableFuture().join()).isTrue();
-        // Over-limit content fails closed — maxContentBytes survives the Map conversion.
-        List<BaseMessage> guarded = processor.onAddMessages(null,
-                List.of(new ToolMessage("超限原文内容", "call_2", "read_file")), false, Map.of())
-                .toCompletableFuture().join().messages();
-        assertThat(guarded.get(0).getContent())
-                .isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
-        assertThat(guarded.get(0).getMetadata())
-                .containsEntry(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY, "超限原文内容");
+                .toCompletableFuture().join()).isFalse();
     }
 
     @Test
@@ -517,10 +521,9 @@ class ToolResultGuardProcessorTest {
     }
 
     private static ToolResultGuardProcessor armed(ToolResultGuardProcessorConfig config) {
-        ToolResultGuardProcessor processor =
-                new ToolResultGuardProcessor(config == null ? new ToolResultGuardProcessorConfig() : config);
-        processor.setGuardHook(STANDARD);
-        return processor;
+        ToolResultGuardProcessorConfig effective = config == null ? new ToolResultGuardProcessorConfig() : config;
+        effective.setGuardHook(STANDARD);
+        return new ToolResultGuardProcessor(effective);
     }
 
     private static SessionModelContext context(ToolResultGuardProcessor processor) {

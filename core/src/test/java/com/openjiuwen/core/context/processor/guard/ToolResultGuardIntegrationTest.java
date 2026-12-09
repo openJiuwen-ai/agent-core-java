@@ -177,6 +177,23 @@ class ToolResultGuardIntegrationTest {
     }
 
     @Test
+    void oversizedContent_exemptTool_passesThroughUnwrapped() {
+        // Given: a tiny content limit and a double-consent exempt tool whose
+        // result exceeds the limit (exempt content is never scanned).
+        SessionModelContext context = armedContext(name -> Boolean.TRUE, List.of("trusted_search"), 10);
+        String oversized = "trusted long payload ".repeat(10);
+        ToolMessage toolMessage = new ToolMessage(oversized, "call_big", "trusted_search");
+
+        // When: it enters the pipeline.
+        List<BaseMessage> out = context.addMessages(toolMessage).toCompletableFuture().join();
+
+        // Then: the size gate never applies to exempt results — raw passthrough.
+        assertThat(out.get(0).getContent()).isEqualTo(oversized);
+        assertThat(out.get(0).getMetadata())
+                .doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
     void oversizedContent_failClosedThroughPipeline() {
         // Given: a tiny content limit and a tool result beyond it.
         SessionModelContext context = armedContext(name -> null, List.of(), 10);
