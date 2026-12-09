@@ -7,8 +7,10 @@ package com.openjiuwen.harness.deep_agent;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 
+import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.processor.guard.ToolResultGuardHook;
 import com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessor;
+import com.openjiuwen.core.context.processor.offloader.ToolResultBudgetProcessorConfig;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
@@ -18,6 +20,7 @@ import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.ToolCard;
 import com.openjiuwen.core.foundation.tool.function.LocalFunction;
+import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.harness.HarnessResourceTestCleanup;
 import com.openjiuwen.harness.schema.config.DeepAgentConfig;
 import org.junit.jupiter.api.AfterEach;
@@ -112,6 +115,32 @@ class DeepAgentGuardIntegrationTest {
         ToolMessage guarded = toolResultOf(secondRound, scripted.lastToolCallId());
         assertThat(guarded.getContent().toString()).contains(WRAP_MARKER);
         assertThat(guarded.getContent().toString()).doesNotContain(FORGED_TAG);
+    }
+
+    @Test
+    void userContextProcessors_surviveGuardRailRegistration() {
+        // Given: a user-registered context processor installed before the guard
+        // rail is wired (guard switch on).
+        ScriptedGuardModel scripted = new ScriptedGuardModel();
+        DeepAgentConfig config = baseGuardConfig();
+        DeepAgent agent = new DeepAgent();
+        ReActAgentConfig reactConfig = (ReActAgentConfig) agent.getAgent().getConfig();
+        reactConfig.setContextProcessors(new ArrayList<>(List.of(
+                new ContextEngine.ProcessorSpec("ToolResultBudgetProcessor",
+                        new ToolResultBudgetProcessorConfig()))));
+        agent.configure(config);
+        agent.getAgent().setLlm(scripted.model());
+        registerTool(agent, "untrusted_web", null);
+
+        // When: the registration sequence wires the guard rail.
+        agent.ensureInitialized();
+
+        // Then: the guard spec is merged in — the user-registered processor
+        // survives (a guard-only list would have replaced it entirely).
+        List<ContextEngine.ProcessorSpec> specs = reactConfig.getContextProcessors();
+        assertThat(specs)
+                .extracting(ContextEngine.ProcessorSpec::processorType)
+                .contains("ToolResultBudgetProcessor", "ToolResultGuardProcessor");
     }
 
     @Test

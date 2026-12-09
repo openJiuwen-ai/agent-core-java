@@ -985,13 +985,33 @@ public class DeepAgent implements AutoCloseable {
         guardConfig.setTrustedLookup(guardTrustedLookup());
         ContextEngine.ProcessorSpec guardSpec =
                 new ContextEngine.ProcessorSpec("ToolResultGuardProcessor", guardConfig);
-        ContextProcessorRail rail = new ContextProcessorRail(List.of(guardSpec), false, null);
+        // Merge the guard spec into the currently installed processors instead
+        // of replacing them: rail.init overwrites the whole context-processors
+        // list, so a guard-only list would silently drop user-registered
+        // processors (compressors, offloaders) wired earlier in the sequence.
+        List<ContextEngine.ProcessorSpec> combinedSpecs = existingContextProcessors();
+        combinedSpecs.add(guardSpec);
+        ContextProcessorRail rail = new ContextProcessorRail(combinedSpecs, false, null);
         rail.init(agent != null ? agent : this);
         registeredRails.add(rail);
         this.guardRail = rail;
         if (agent != null) {
             agent.registerRail(rail).toCompletableFuture().join();
         }
+    }
+
+    /**
+     * Returns a copy of the context-processor specs currently installed on the
+     * inner agent, an empty list when none are wired yet.
+     *
+     * @return snapshot of the current processor specs (never {@code null})
+     */
+    private List<ContextEngine.ProcessorSpec> existingContextProcessors() {
+        if (agent == null || !(agent.getConfig() instanceof ReActAgentConfig reactConfig)) {
+            return new ArrayList<>();
+        }
+        List<ContextEngine.ProcessorSpec> current = reactConfig.getContextProcessors();
+        return current == null ? new ArrayList<>() : new ArrayList<>(current);
     }
 
     /**
