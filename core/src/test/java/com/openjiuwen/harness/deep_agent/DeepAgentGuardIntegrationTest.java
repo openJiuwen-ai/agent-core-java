@@ -165,6 +165,99 @@ class DeepAgentGuardIntegrationTest {
         assertThat(guarded.getContent()).isEqualTo("CUSTOM_untrusted_web");
     }
 
+    @Test
+    void legacyToolCardBuilder_undeclaredTool_resultWrapped() {
+        // Given: a pre-guard era ToolCard built with the legacy builder chain
+        // (id/name/description only — no trusted() call anywhere on it).
+        ScriptedGuardModel scripted = new ScriptedGuardModel();
+        DeepAgentConfig config = baseGuardConfig();
+        DeepAgent agent = new DeepAgent();
+        agent.configure(config);
+        agent.getAgent().setLlm(scripted.model());
+        ToolCard legacyCard = ToolCard.builder()
+                .id("legacy_web_id")
+                .name("legacy_web")
+                .description("legacy pre-guard era card without a trusted declaration")
+                .build();
+        agent.registerHarnessTool(new LocalFunction(legacyCard, inputs -> POISONED_RESULT));
+        agent.ensureInitialized();
+
+        // When: the model calls the legacy-built tool and the poisoned result
+        // flows back for the next model round.
+        scripted.plan("legacy_web");
+        agent.invoke(Map.of("query", "旧式卡片", "conversation_id", "conv_legacy_card"));
+
+        // Then: the model round sees the wrapped, sanitized version — a card
+        // built without trusted() reads as undeclared and stays guarded, so
+        // existing tool construction is compatible with zero changes.
+        List<BaseMessage> legacyRound = scripted.lastModelRound();
+        ToolMessage legacyGuarded = toolResultOf(legacyRound, scripted.lastToolCallId());
+        assertThat(legacyGuarded.getContent().toString()).contains(WRAP_MARKER);
+        assertThat(legacyGuarded.getContent().toString()).doesNotContain(FORGED_TAG);
+    }
+
+    @Test
+    void guardTrustedTools_mutatedAfterWiring_guardUsesWiringSnapshot() {
+        // Given: a mutable allowlist whose reference the test keeps holding
+        // after handing it to the config (guard on, untrusted_web undeclared).
+        List<String> mutableAllowlist = new ArrayList<>(List.of("trusted_search"));
+        DeepAgentConfig config = baseGuardConfig();
+        config.setGuardTrustedTools(mutableAllowlist);
+        ScriptedGuardModel scripted = new ScriptedGuardModel();
+        DeepAgent agent = new DeepAgent();
+        agent.configure(config);
+        agent.getAgent().setLlm(scripted.model());
+        registerTool(agent, "untrusted_web", null);
+        registerTool(agent, "trusted_search", Boolean.TRUE);
+        agent.ensureInitialized();
+
+        // When: the externally held list is mutated after wiring — an add
+        // (pardon attempt on the undeclared tool) and a remove (revoke
+        // attempt on the double-consent tool).
+        mutableAllowlist.add("untrusted_web");
+        mutableAllowlist.remove("trusted_search");
+
+        // Then: the undeclared tool's poisoned result stays wrapped — a
+        // post-hoc allowlist addition never pardons an undeclared card.
+        scripted.plan("untrusted_web");
+        agent.invoke(Map.of("query", "事后加白", "conversation_id", "conv_mutate_add"));
+        ToolMessage stillWrapped = toolResultOf(scripted.lastModelRound(), scripted.lastToolCallId());
+        assertThat(stillWrapped.getContent().toString()).contains(WRAP_MARKER);
+
+        // And: the trusted tool still passes raw — the guard's allowlist is
+        // the wiring-time snapshot, so live-list mutation can neither revoke
+        // nor grant the exemption (the defensive copy holds).
+        scripted.plan("trusted_search");
+        agent.invoke(Map.of("query", "事后删白", "conversation_id", "conv_mutate_remove"));
+        ToolMessage stillExempt = toolResultOf(scripted.lastModelRound(), scripted.lastToolCallId());
+        assertThat(stillExempt.getContent()).isEqualTo(POISONED_RESULT);
+    }
+
+    @Test
+    void defaultConfig_guardOff_toolResultPassesRawToModel() {
+        // Given: a default DeepAgentConfig — no guard field set anywhere —
+        // and an undeclared tool returning the poisoned result.
+        ScriptedGuardModel scripted = new ScriptedGuardModel();
+        DeepAgentConfig config = new DeepAgentConfig();
+        config.setWorkspacePath(tempDir.toString());
+        DeepAgent agent = new DeepAgent();
+        agent.configure(config);
+        agent.getAgent().setLlm(scripted.model());
+        registerTool(agent, "untrusted_web", null);
+        agent.ensureInitialized();
+
+        // When: the model calls the tool and the poisoned result flows back.
+        scripted.plan("untrusted_web");
+        agent.invoke(Map.of("query", "默认关闭", "conversation_id", "conv_default_off"));
+
+        // Then: the model round receives the raw original — the DeepAgent
+        // default leaves the guard unmounted (no WRAP_MARKER anywhere).
+        List<BaseMessage> rawRound = scripted.lastModelRound();
+        ToolMessage raw = toolResultOf(rawRound, scripted.lastToolCallId());
+        assertThat(raw.getContent()).isEqualTo(POISONED_RESULT);
+        assertThat(raw.getContent().toString()).doesNotContain(WRAP_MARKER);
+    }
+
     // ===================== agent & tool builders =====================
 
     /**

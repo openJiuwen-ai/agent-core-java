@@ -7,6 +7,7 @@ package com.openjiuwen.core.context.processor.guard;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.openjiuwen.core.common.logging.Slf4jLogCapture;
 import com.openjiuwen.core.context.ContextWindow;
 import com.openjiuwen.core.context.context.SessionModelContext;
 import com.openjiuwen.core.context.schema.ContextEngineConfig;
@@ -14,6 +15,8 @@ import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -27,6 +30,22 @@ import java.util.concurrent.CompletableFuture;
  */
 class ToolResultGuardProcessorTest {
     private static final ToolResultGuardHook STANDARD = new TrustedCardToolResultGuardHook();
+
+    /** SLF4J logger name behind Loggers.TOOL (Loggers.java: LogManager.getLogger("tool")). */
+    private static final String TOOL_LOG_NAME = "tool";
+
+    private Slf4jLogCapture toolLogCapture;
+
+    @BeforeEach
+    void attachToolLogCaptureBefore() {
+        toolLogCapture = new Slf4jLogCapture(TOOL_LOG_NAME);
+    }
+
+    @AfterEach
+    void detachToolLogCaptureAfter() {
+        toolLogCapture.close();
+    }
+
     @Test
     void triggerAddMessages_enabledWithoutHook_throwsFailFast() {
         ToolResultGuardProcessor processor = new ToolResultGuardProcessor(new ToolResultGuardProcessorConfig());
@@ -354,6 +373,60 @@ class ToolResultGuardProcessorTest {
     }
 
     @Test
+    void onAddMessages_sanitizeStepException_degradesToPlaceholder() {
+        ToolResultGuardProcessor processor = armed(null);
+        processor.setGuardHook(request -> {
+            // 分步复刻标准钩子：消毒步真实执行并按标准语义消费结果，随后抛出模拟消毒处理异常
+            SanitizeResult sanitized = new UntrustedContentSanitizer().sanitize(request.content());
+            if (sanitized.isOverflow()) {
+                return CompletableFuture.completedFuture(
+                        new ToolResultGuardHook.Decision(false, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER));
+            }
+            throw new IllegalStateException("sanitize step bug after real sanitize pass");
+        });
+        ToolMessage toolMessage = new ToolMessage("投毒内容", "call_1", "web_search");
+
+        List<BaseMessage> result = processor.onAddMessages(context(processor), List.of(toolMessage), false,
+                Map.of()).toCompletableFuture().join().messages();
+
+        // 消毒步异常 → fail-closed 占位；原文留在 metadata 可追溯
+        assertThat(result.get(0).getContent()).isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
+        assertThat(result.get(0).getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+        assertThat(result.get(0).getMetadata())
+                .containsEntry(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY, "投毒内容");
+        // 原消息对象不动：content 不变、guard_events 未写入
+        assertThat(toolMessage.getContent()).isEqualTo("投毒内容");
+        assertThat(toolMessage.getMetadata()).doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
+    void onAddMessages_wrapStepException_degradesToPlaceholder() {
+        ToolResultGuardProcessor processor = armed(null);
+        processor.setGuardHook(request -> {
+            // 分步复刻标准钩子：消毒成功（结果已按标准语义消费），wrap 调用前抛出模拟包装处理异常
+            SanitizeResult sanitized = new UntrustedContentSanitizer().sanitize(request.content());
+            if (sanitized.isOverflow()) {
+                return CompletableFuture.completedFuture(
+                        new ToolResultGuardHook.Decision(false, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER));
+            }
+            throw new IllegalStateException("wrap step bug before UntrustedContentWrapper.wrap");
+        });
+        ToolMessage toolMessage = new ToolMessage("投毒内容", "call_1", "web_search");
+
+        List<BaseMessage> result = processor.onAddMessages(context(processor), List.of(toolMessage), false,
+                Map.of()).toCompletableFuture().join().messages();
+
+        // 包装步异常 → fail-closed 占位；原文留在 metadata 可追溯
+        assertThat(result.get(0).getContent()).isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
+        assertThat(result.get(0).getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+        assertThat(result.get(0).getMetadata())
+                .containsEntry(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY, "投毒内容");
+        // 原消息对象不动：content 不变、guard_events 未写入
+        assertThat(toolMessage.getContent()).isEqualTo("投毒内容");
+        assertThat(toolMessage.getMetadata()).doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
     void onAddMessages_blankGuardedContentIsIllegalDecision() {
         ToolResultGuardProcessor processor = armed(null);
         processor.setGuardHook(request ->
@@ -419,6 +492,28 @@ class ToolResultGuardProcessorTest {
         assertThat(result.get(0)).isSameAs(toolMessage);
         assertThat(toolMessage.getContent()).isEqualTo("[PERMISSION_DENIED] Operation not allowed");
         assertThat(toolMessage.getMetadata()).doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
+    void guardEventInfoLine_containsToolCallIdAndToolName() {
+        // Given: an armed processor and one poisoned tool result.
+        ToolResultGuardProcessor processor = armed(null);
+        ToolMessage toolMessage = new ToolMessage("投毒内容", "call_1", "web_search");
+
+        // When: the poisoned message passes through the guard pipeline.
+        List<BaseMessage> result = processor.onAddMessages(context(processor), List.of(toolMessage), false,
+                Map.of()).toCompletableFuture().join().messages();
+        assertThat(result.get(0).getContent().toString()).contains("<<<START_UNTRUSTED_CONTENT id=");
+
+        // Then: the INFO event line on the Loggers.TOOL-backed "tool" logger
+        // records the toolCallId value and the resolved tool name.
+        List<String> guardEventLines = toolLogCapture.formattedMessages().stream()
+                .filter(message -> message.contains("[tool_result_guard]"))
+                .toList();
+        assertThat(guardEventLines).isNotEmpty();
+        assertThat(guardEventLines.get(guardEventLines.size() - 1))
+                .contains("toolCallId=call_1")
+                .contains("tool=web_search");
     }
 
     private static ToolResultGuardProcessor armed(ToolResultGuardProcessorConfig config) {
