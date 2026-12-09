@@ -106,6 +106,7 @@ public class PregelBuilder {
     }
 
     public Pregel build(Store store, Consumer<PregelLoop> afterStepCallback) {
+        validateStaticEdgeTargets();
         return new Pregel(nodes, channels, PregelConstants.START, store, afterStepCallback);
     }
 
@@ -115,6 +116,18 @@ public class PregelBuilder {
 
     public List<Channel> getChannels() {
         return new ArrayList<>(channels);
+    }
+
+    private void validateStaticEdgeTargets() {
+        for (PregelNode node : nodes.values()) {
+            for (IRouter router : node.getRouters()) {
+                if (router instanceof StaticRouter staticRouter) {
+                    for (String target : staticRouter.getTargets()) {
+                        requireNode(target);
+                    }
+                }
+            }
+        }
     }
 
     private PregelNode requireNode(String name) {
