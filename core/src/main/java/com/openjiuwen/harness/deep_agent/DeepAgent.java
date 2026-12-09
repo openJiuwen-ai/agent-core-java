@@ -167,6 +167,8 @@ public class DeepAgent implements AutoCloseable {
     private volatile boolean invokeActive;
     private volatile boolean autoInvokeScheduled;
     private AgentMode currentMode;
+    /** Guard context-processor rail registered by this instance, for re-registration idempotence. */
+    private ContextProcessorRail guardRail;
 
     /**
      * Instance-unique owner token for global resource registration. It is
@@ -967,7 +969,7 @@ public class DeepAgent implements AutoCloseable {
 
     private void registerGuardRailIfNeeded() {
         boolean guardOn = config.isGuardEnabled() || config.getGuardHook() != null;
-        if (!guardOn) {
+        if (!guardOn || (guardRail != null && registeredRails.contains(guardRail))) {
             return;
         }
         com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig guardConfig =
@@ -984,9 +986,22 @@ public class DeepAgent implements AutoCloseable {
         ContextProcessorRail rail = new ContextProcessorRail(List.of(guardSpec), false, null);
         rail.init(agent != null ? agent : this);
         registeredRails.add(rail);
+        this.guardRail = rail;
         if (agent != null) {
             agent.registerRail(rail).toCompletableFuture().join();
         }
+    }
+
+    /**
+     * Checks whether a guard processor is already wired into a registered
+     * context-processor rail, so re-running the registration sequence (e.g.
+     * configure() called after initialization) never registers the guard rail
+     * twice.
+     *
+     * @return whether a ToolResultGuardProcessor is already registered
+     */
+    private boolean guardRailRegistered() {
+        return guardRail != null && registeredRails.contains(guardRail);
     }
 
     /**
@@ -4486,6 +4501,22 @@ public class DeepAgent implements AutoCloseable {
         config.setTaskLoopEnabled(runtimeConfig.isEnableTaskLoop());
         config.setTaskPlanningEnabled(runtimeConfig.isEnableTaskPlanning());
         config.setEnableSkillDiscovery(runtimeConfig.isEnableSkillDiscovery());
+        // Guard fields are opt-in (default off): copy the switch unconditionally
+        // (taskLoop-style merge semantics) and the optional values under null
+        // guards, so an explicitly enabled guard survives this config merge.
+        config.setGuardEnabled(runtimeConfig.isGuardEnabled());
+        if (runtimeConfig.getGuardTrustedTools() != null) {
+            config.setGuardTrustedTools(new ArrayList<>(runtimeConfig.getGuardTrustedTools()));
+        }
+        if (runtimeConfig.getGuardTimeoutMs() > 0) {
+            config.setGuardTimeoutMs(runtimeConfig.getGuardTimeoutMs());
+        }
+        if (runtimeConfig.getGuardMaxContentBytes() > 0) {
+            config.setGuardMaxContentBytes(runtimeConfig.getGuardMaxContentBytes());
+        }
+        if (runtimeConfig.getGuardHook() != null) {
+            config.setGuardHook(runtimeConfig.getGuardHook());
+        }
         if (runtimeConfig.getWorkspacePath() != null && !runtimeConfig.getWorkspacePath().isBlank()) {
             config.setWorkspacePath(runtimeConfig.getWorkspacePath());
             this.workspace = new Workspace(
@@ -4501,6 +4532,11 @@ public class DeepAgent implements AutoCloseable {
                 }
             }
         }
+        // configure() ends with INITIALIZED, so a later ensureInitialized() is
+        // short-circuited and runInitializationSequence never runs — wire the
+        // guard here instead (immediate registration, same behavior as the
+        // rails loop above; registerGuardRailIfNeeded is idempotent).
+        registerGuardRailIfNeeded();
         if (config.isEnableTaskLoop()) {
             ensureTaskLoopRuntime();
         }
