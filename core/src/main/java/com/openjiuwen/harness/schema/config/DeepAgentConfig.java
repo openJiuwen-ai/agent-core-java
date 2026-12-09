@@ -109,31 +109,6 @@ public class DeepAgentConfig {
     private boolean autoCreateWorkspace = true;
     private SysOperation sysOperation;
     private ToolPermissionHost permissionHost;
-    /**
-     * Tool-result guard master switch; false bypasses the guard pipeline.
-     */
-    @Builder.Default
-    private boolean isGuardEnabled = false;
-    /**
-     * Host exemption allowlist (double consent): exemption requires a TRUE card
-     * declaration AND a name in this list; empty means everything is guarded.
-     */
-    @Builder.Default
-    private List<String> guardTrustedTools = new ArrayList<>();
-    /**
-     * Guard-hook invocation timeout in milliseconds.
-     */
-    @Builder.Default
-    private long guardTimeoutMs = 2000L;
-    /**
-     * Sanitizer scan upper bound in bytes.
-     */
-    @Builder.Default
-    private long guardMaxContentBytes = 1048576L;
-    /**
-     * Custom guard hook (optional); the standard hook stays as the chain tail.
-     */
-    private com.openjiuwen.core.context.processor.guard.ToolResultGuardHook guardHook;
 
     /**
      * Optional context engine bounds for this agent; when null the parent's config is

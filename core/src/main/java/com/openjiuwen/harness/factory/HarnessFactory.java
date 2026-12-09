@@ -262,12 +262,6 @@ public final class HarnessFactory {
                 .isTaskLoopEnabled(source.isEnableTaskLoop())
                 .isTaskPlanningEnabled(source.isEnableTaskPlanning())
                 .isEnableKvCacheAffinity(source.isEnableKvCacheAffinity())
-                .isGuardEnabled(source.isGuardEnabled())
-                .guardTrustedTools(source.getGuardTrustedTools() != null
-                        ? source.getGuardTrustedTools() : new ArrayList<>())
-                .guardTimeoutMs(source.getGuardTimeoutMs())
-                .guardMaxContentBytes(source.getGuardMaxContentBytes())
-                .guardHook(source.getGuardHook())
                 .language(parts.language())
                 .defaultMode(source.getDefaultMode())
                 .workspacePath(parts.workspacePath())

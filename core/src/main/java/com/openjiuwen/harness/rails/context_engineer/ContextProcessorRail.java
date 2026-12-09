@@ -53,7 +53,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 
 /**
  * Configures context-engine processors for a DeepAgent/ReAct agent.
@@ -77,9 +76,6 @@ public class ContextProcessorRail extends AgentRail {
     private Subscription modelUpdatedSubscription;
     private Subscription modelRemovedSubscription;
     private String lastInstalledModelKey;
-    private boolean hasGuardAssembly;
-    private com.openjiuwen.core.context.processor.guard.ToolResultGuardHook guardHook;
-    private Function<String, Boolean> guardTrustedLookup;
 
     /**
      * Processor specs keyed by model id. Evicts after 60 minutes idle; max 100 entries.
@@ -140,23 +136,8 @@ public class ContextProcessorRail extends AgentRail {
                 : mergeProcessors(List.of(), userProcessors, modelConfig, modelClientConfig);
         writeContextProcessors(config, mergedProcessors);
         allProcessors = new ArrayList<>(mergedProcessors);
-        lastInstalledModelKey = hasGuardAssembly ? null : DEFAULT_MODEL_KEY;
+        lastInstalledModelKey = DEFAULT_MODEL_KEY;
         subscribeModelEvents();
-    }
-
-    /**
-     * Sets the guard assembly objects injected into guard processor instances
-     * at instantiation time. Call before {@link #init(BaseAgent)}.
-     *
-     * @param guardHook custom hook (chain head) or {@code null} for the standard hook
-     * @param guardTrustedLookup name-to-declaration function or {@code null} for undeclared
-     */
-    public void setGuardAssembly(
-            com.openjiuwen.core.context.processor.guard.ToolResultGuardHook guardHook,
-            Function<String, Boolean> guardTrustedLookup) {
-        this.guardHook = guardHook;
-        this.guardTrustedLookup = guardTrustedLookup;
-        this.hasGuardAssembly = true;
     }
 
     @Override
@@ -342,31 +323,7 @@ public class ContextProcessorRail extends AgentRail {
             return;
         }
         List<SessionModelContext.ContextProcessorPort> newInstances = engine.createProcessorInstances(specs);
-        injectGuardAssembly(newInstances);
         sessionContext.reconfigureProcessors(newInstances);
-    }
-
-    /**
-     * Injects the guard assembly objects into every guard processor instance
-     * (the single injection point after createProcessorInstances).
-     *
-     * @param instances processor instances just created from the specs
-     */
-    private void injectGuardAssembly(List<SessionModelContext.ContextProcessorPort> instances) {
-        if (!hasGuardAssembly || instances == null) {
-            return;
-        }
-        for (SessionModelContext.ContextProcessorPort instance : instances) {
-            if (!(instance instanceof com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessor
-                    guardProcessor)) {
-                continue;
-            }
-            guardProcessor.setGuardHook(guardHook != null ? guardHook
-                    : new com.openjiuwen.core.context.processor.guard.TrustedCardToolResultGuardHook());
-            if (guardTrustedLookup != null) {
-                guardProcessor.setTrustedLookup(guardTrustedLookup);
-            }
-        }
     }
 
     private ContextEngine resolveContextEngine() {

@@ -19,8 +19,6 @@ import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.UsageMetadata;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.ToolCard;
-import com.openjiuwen.core.context.ContextEngine;
-import com.openjiuwen.harness.rails.context_engineer.ContextProcessorRail;
 import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
 import com.openjiuwen.core.controller.ControllerConfig;
 import com.openjiuwen.core.controller.modules.EventQueue;
@@ -137,7 +135,6 @@ import java.math.RoundingMode;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -167,9 +164,6 @@ public class DeepAgent implements AutoCloseable {
     private volatile boolean invokeActive;
     private volatile boolean autoInvokeScheduled;
     private AgentMode currentMode;
-
-    /** Guard context-processor rail registered by this instance, for re-registration idempotence. */
-    private ContextProcessorRail guardRail;
 
     /**
      * Instance-unique owner token for global resource registration. It is
@@ -921,7 +915,6 @@ public class DeepAgent implements AutoCloseable {
         // Sync MCP servers already registered externally (e.g. ResourceMgr.addMcpServer).
         syncMcpServersFromResourceMgr();
         registerPermissionRailIfNeeded();
-        registerGuardRailIfNeeded();
         if (config.isEnableTaskLoop()) {
             ensureTaskLoopRuntime();
         }
@@ -966,93 +959,6 @@ public class DeepAgent implements AutoCloseable {
         if (agent != null && railsBoundToAgent.add(rail)) {
             agent.registerRail(rail).toCompletableFuture().join();
         }
-    }
-
-    private void registerGuardRailIfNeeded() {
-        if (!config.isGuardEnabled() || (guardRail != null && registeredRails.contains(guardRail))) {
-            return;
-        }
-        com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig guardConfig =
-                new com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig();
-        guardConfig.setEnabled(config.isGuardEnabled());
-        guardConfig.setTrustedTools(config.getGuardTrustedTools());
-        guardConfig.setTimeoutMs(config.getGuardTimeoutMs());
-        guardConfig.setMaxContentBytes(config.getGuardMaxContentBytes());
-        guardConfig.setGuardHook(config.getGuardHook() != null
-                ? config.getGuardHook()
-                : new com.openjiuwen.core.context.processor.guard.TrustedCardToolResultGuardHook());
-        guardConfig.setTrustedLookup(guardTrustedLookup());
-        ContextEngine.ProcessorSpec guardSpec =
-                new ContextEngine.ProcessorSpec("ToolResultGuardProcessor", guardConfig);
-        // Merge the guard spec into the currently installed processors instead
-        // of replacing them: rail.init overwrites the whole context-processors
-        // list, so a guard-only list would silently drop user-registered
-        // processors (compressors, offloaders) wired earlier in the sequence.
-        List<ContextEngine.ProcessorSpec> combinedSpecs = existingContextProcessors();
-        combinedSpecs.add(guardSpec);
-        ContextProcessorRail rail = new ContextProcessorRail(combinedSpecs, false, null);
-        rail.init(agent);
-        registeredRails.add(rail);
-        this.guardRail = rail;
-        agent.registerRail(rail).toCompletableFuture().join();
-    }
-
-    /**
-     * Returns a copy of the context-processor specs currently installed on the
-     * inner agent, an empty list when none are wired yet.
-     *
-     * @return snapshot of the current processor specs (never {@code null})
-     */
-    private List<ContextEngine.ProcessorSpec> existingContextProcessors() {
-        if (!(agent.getConfig() instanceof ReActAgentConfig reactConfig)) {
-            return new ArrayList<>();
-        }
-        List<ContextEngine.ProcessorSpec> current = reactConfig.getContextProcessors();
-        return current == null ? new ArrayList<>() : new ArrayList<>(current);
-    }
-
-    /**
-     * Merges the guard fields of a runtime config into the internal config
-     * (the configure() field-merge step for guard). Guard fields are opt-in
-     * (default off): the switch is copied unconditionally (taskLoop-style
-     * merge semantics), the optional values under null guards — an explicitly
-     * enabled guard survives this merge.
-     *
-     * @param runtimeConfig incoming config whose guard fields are copied
-     */
-    private void mergeGuardConfig(DeepAgentConfig runtimeConfig) {
-        config.setGuardEnabled(runtimeConfig.isGuardEnabled());
-        if (runtimeConfig.getGuardTrustedTools() != null) {
-            config.setGuardTrustedTools(new ArrayList<>(runtimeConfig.getGuardTrustedTools()));
-        }
-        if (runtimeConfig.getGuardTimeoutMs() > 0) {
-            config.setGuardTimeoutMs(runtimeConfig.getGuardTimeoutMs());
-        }
-        if (runtimeConfig.getGuardMaxContentBytes() > 0) {
-            config.setGuardMaxContentBytes(runtimeConfig.getGuardMaxContentBytes());
-        }
-        if (runtimeConfig.getGuardHook() != null) {
-            config.setGuardHook(runtimeConfig.getGuardHook());
-        }
-    }
-
-    /**
-     * Builds the name-to-trusted-declaration lookup wired from the agent's
-     * tool-card registry.
-     *
-     * @return the lookup function, or {@code null} when the agent is absent
-     */
-    private Function<String, Boolean> guardTrustedLookup() {
-        if (agent == null) {
-            return null;
-        }
-        return name -> {
-            if (name == null || name.isBlank()) {
-                return null;
-            }
-            ToolCard toolCard = agent.getAbilityManager().getTools().get(name);
-            return toolCard == null ? null : toolCard.getTrusted();
-        };
     }
 
     /**
@@ -4533,7 +4439,6 @@ public class DeepAgent implements AutoCloseable {
         config.setTaskLoopEnabled(runtimeConfig.isEnableTaskLoop());
         config.setTaskPlanningEnabled(runtimeConfig.isEnableTaskPlanning());
         config.setEnableSkillDiscovery(runtimeConfig.isEnableSkillDiscovery());
-        mergeGuardConfig(runtimeConfig);
         if (runtimeConfig.getWorkspacePath() != null && !runtimeConfig.getWorkspacePath().isBlank()) {
             config.setWorkspacePath(runtimeConfig.getWorkspacePath());
             this.workspace = new Workspace(
@@ -4549,11 +4454,6 @@ public class DeepAgent implements AutoCloseable {
                 }
             }
         }
-        // configure() ends with INITIALIZED, so a later ensureInitialized() is
-        // short-circuited and runInitializationSequence never runs — wire the
-        // guard here instead (immediate registration, same behavior as the
-        // rails loop above; registerGuardRailIfNeeded is idempotent).
-        registerGuardRailIfNeeded();
         if (config.isEnableTaskLoop()) {
             ensureTaskLoopRuntime();
         }
