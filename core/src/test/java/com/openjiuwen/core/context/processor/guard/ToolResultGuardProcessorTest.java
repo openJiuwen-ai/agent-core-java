@@ -95,6 +95,69 @@ class ToolResultGuardProcessorTest {
     }
 
     @Test
+    void northboundOriginal_preserved_onPermissionDeniedContent() {
+        ToolResultGuardProcessor processor = armed(null);
+        ToolMessage toolMessage = new ToolMessage("[PERMISSION_DENIED] Operation not allowed",
+                "call_deny", "bash");
+
+        List<BaseMessage> result = processor.onAddMessages(context(processor), List.of(toolMessage), false,
+                Map.of()).toCompletableFuture().join().messages();
+
+        // Context gets the guarded version (wrapped) — the model sees isolation tags
+        ToolMessage guarded = (ToolMessage) result.get(0);
+        assertThat(guarded.getContent().toString()).contains("<<<START_UNTRUSTED_CONTENT id=");
+        assertThat(guarded.getContent().toString()).contains("[PERMISSION_DENIED]");
+        assertThat(guarded.getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+
+        // Northbound reads the original ToolMessage object — content must be untouched
+        // (L2 §3.3: error branch reads toolMessage content; "new message object" constraint protects it)
+        assertThat(toolMessage.getContent()).isEqualTo("[PERMISSION_DENIED] Operation not allowed");
+        assertThat(toolMessage.getMetadata()).doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
+    void northboundOriginal_preserved_onTimeoutContent() {
+        ToolResultGuardProcessor processor = armed(null);
+        ToolMessage toolMessage = new ToolMessage("[TOOL_TIMEOUT] Execution timed out after 30s",
+                "call_timeout", "bash");
+
+        List<BaseMessage> result = processor.onAddMessages(context(processor), List.of(toolMessage), false,
+                Map.of()).toCompletableFuture().join().messages();
+
+        // Context gets the guarded version — the model sees isolation tags
+        ToolMessage guarded = (ToolMessage) result.get(0);
+        assertThat(guarded.getContent().toString()).contains("<<<START_UNTRUSTED_CONTENT id=");
+        assertThat(guarded.getContent().toString()).contains("[TOOL_TIMEOUT]");
+        assertThat(guarded.getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+
+        // Northbound original untouched
+        assertThat(toolMessage.getContent()).isEqualTo("[TOOL_TIMEOUT] Execution timed out after 30s");
+        assertThat(toolMessage.getMetadata()).doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
+    void northboundOriginal_preserved_onPersistedOutputEnvelope() {
+        ToolResultGuardProcessor processor = armed(null);
+        String persistedOutput = "<persisted-output>\nOutput too large (15000 bytes).\n"
+                + "offload://session/ctx123/entry/456\n"
+                + "Preview (first 200 chars):\n今天天气晴朗...\n</persisted-output>";
+        ToolMessage toolMessage = new ToolMessage(persistedOutput, "call_trunc", "read_file");
+
+        List<BaseMessage> result = processor.onAddMessages(context(processor), List.of(toolMessage), false,
+                Map.of()).toCompletableFuture().join().messages();
+
+        // Context gets the guarded version
+        ToolMessage guarded = (ToolMessage) result.get(0);
+        assertThat(guarded.getContent().toString()).contains("<<<START_UNTRUSTED_CONTENT id=");
+        assertThat(guarded.getContent().toString()).contains("<persisted-output>");
+        assertThat(guarded.getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+
+        // Northbound original untouched — the L2 §4.3 framework-text class
+        assertThat(toolMessage.getContent()).isEqualTo(persistedOutput);
+        assertThat(toolMessage.getMetadata()).doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
     void onAddMessages_trustedLookupFailure_degradesToPlaceholder() {
         ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
         config.setTrustedLookup(name -> {
