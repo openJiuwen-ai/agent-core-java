@@ -139,6 +139,18 @@ class PregelBuilderTest {
     }
 
     @Test
+    void builderRejectsUnknownBarrierEdgeTarget() {
+        PregelBuilder builder = new PregelBuilder()
+                .addNode("a", ignored -> Boolean.TRUE)
+                .addNode("b", ignored -> Boolean.TRUE)
+                .addEdge(List.of("a", "b"), "missing");
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, builder::build);
+
+        assertEquals("Unknown Pregel node: missing", error.getMessage());
+    }
+
+    @Test
     void builderAllowsTargetAddedAfterStaticEdge() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         Pregel graph = new PregelBuilder()

@@ -124,6 +124,9 @@ public class PregelBuilder {
                 validateStaticRouterTargets(router);
             }
         }
+        for (Channel channel : channels) {
+            validateBarrierChannelTarget(channel);
+        }
     }
 
     private void validateStaticRouterTargets(IRouter router) {
@@ -132,6 +135,12 @@ public class PregelBuilder {
         }
         for (String target : staticRouter.getTargets()) {
             requireNode(target);
+        }
+    }
+
+    private void validateBarrierChannelTarget(Channel channel) {
+        if (channel instanceof BarrierChannel barrierChannel) {
+            requireNode(barrierChannel.getNodeName());
         }
     }
 
