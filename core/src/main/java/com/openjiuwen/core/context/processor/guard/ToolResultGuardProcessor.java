@@ -58,6 +58,9 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     /** Metadata key: framework-generated text marker (trusted, skip guarding). */
     public static final String FRAMEWORK_GENERATED_KEY = "framework_generated";
 
+    /** Shared mapper for generic-config conversion (map to typed config). */
+    private static final ObjectMapper CONFIG_MAPPER = new ObjectMapper();
+
     static {
         ContextEngine.registerProcessor("ToolResultGuardProcessor", ToolResultGuardProcessor.class);
     }
@@ -349,8 +352,6 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         replaced.setMetadata(metadata);
         return replaced;
     }
-
-    private static final ObjectMapper CONFIG_MAPPER = new ObjectMapper();
 
     private static ToolResultGuardProcessorConfig asConfig(Object config) {
         if (config instanceof ToolResultGuardProcessorConfig typed) {
