@@ -181,6 +181,24 @@ public class RunnerConfig {
         return config;
     }
 
+    /**
+     * Returns the current global config if a service adapter already wrote one,
+     * otherwise lazily materializes a private copy of the default into the
+     * global slot. Used by the Runner static initializer so a pre-set config
+     * (for example a Redis checkpointer config written before the first
+     * Runner touch) is adopted instead of being replaced by the default.
+     *
+     * @return the adopted or lazily defaulted global config, never null
+     */
+    public static RunnerConfig adoptGlobalOrDefault() {
+        RunnerConfig config = GLOBAL_CONFIG.get();
+        if (config != null) {
+            return config;
+        }
+        GLOBAL_CONFIG.compareAndSet(null, DEFAULT_RUNNER_CONFIG.copy());
+        return GLOBAL_CONFIG.get();
+    }
+
     public static class RunnerConfigBuilder {
         public RunnerConfigBuilder checkpointerConfig(CheckpointerConfig checkpointerConfig) {
             this.checkpointerConfig = checkpointerConfig;
