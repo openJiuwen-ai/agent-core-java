@@ -167,6 +167,7 @@ public class DeepAgent implements AutoCloseable {
     private volatile boolean invokeActive;
     private volatile boolean autoInvokeScheduled;
     private AgentMode currentMode;
+
     /** Guard context-processor rail registered by this instance, for re-registration idempotence. */
     private ContextProcessorRail guardRail;
 
