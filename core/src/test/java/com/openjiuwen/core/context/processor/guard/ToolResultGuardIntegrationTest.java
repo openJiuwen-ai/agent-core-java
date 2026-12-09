@@ -175,6 +175,26 @@ class ToolResultGuardIntegrationTest {
     }
 
     @Test
+    void oversizedContent_failClosedThroughPipeline() {
+        // Given: a tiny content limit and a tool result beyond it.
+        SessionModelContext context = armedContext(name -> null, List.of(), 10);
+        String oversized = "x".repeat(50) + FORGED_TAG;
+        ToolMessage toolMessage = new ToolMessage(oversized, "call_big", "web_fetch");
+
+        // When: it enters the pipeline.
+        List<BaseMessage> out = context.addMessages(toolMessage).toCompletableFuture().join();
+
+        // Then: fail-closed placeholder, no wrapping, no scan — the original
+        // stays recoverable in metadata only (L2 §6.2 content-overflow).
+        assertThat(out.get(0).getContent())
+                .isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
+        assertThat(out.get(0).getContent().toString()).doesNotContain(WRAP_MARKER);
+        assertThat(out.get(0).getMetadata())
+                .containsEntry(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY, oversized)
+                .containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    @Test
     void disabled_passesThroughPipeline_withoutHook() {
         // Given: guard disabled and no hook registered (assembly off).
         ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
@@ -205,11 +225,26 @@ class ToolResultGuardIntegrationTest {
      */
     private static SessionModelContext armedContext(Function<String, Boolean> lookup,
                                                     List<String> allowlist) {
+        return armedContext(lookup, allowlist, 1048576L);
+    }
+
+    /**
+     * Builds a session context whose pipeline carries one armed guard
+     * processor with a custom content size limit.
+     *
+     * @param lookup card trust declaration by tool name
+     * @param allowlist host allowlisted tool names (the veto side)
+     * @param maxContentBytes over-limit content fails closed
+     * @return session context with the guard wired into the add pipeline
+     */
+    private static SessionModelContext armedContext(Function<String, Boolean> lookup,
+                                                    List<String> allowlist, long maxContentBytes) {
         ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
         config.setEnabled(true);
         config.setTrustedTools(allowlist);
         config.setTrustedLookup(lookup);
         config.setGuardHook(new TrustedCardToolResultGuardHook());
+        config.setMaxContentBytes(maxContentBytes);
         ToolResultGuardProcessor processor = new ToolResultGuardProcessor(config);
         return new SessionModelContext("ctx_it", "session_it", new ContextEngineConfig(),
                 List.of(), List.of(processor), null);

@@ -29,6 +29,9 @@ public class ToolResultGuardProcessorConfig {
     /** Timeout of one guard-hook invocation in milliseconds. */
     private long timeoutMs = 2000L;
 
+    /** Upper bound of scanned tool-result content; over-limit fails closed. */
+    private long maxContentBytes = 1048576L;
+
     /** Resolves a tool name to its trusted declaration; null-safe. */
     @JsonIgnore
     private Function<String, Boolean> trustedLookup;
@@ -74,6 +77,27 @@ public class ToolResultGuardProcessorConfig {
      */
     public void setTimeoutMs(long timeoutMs) {
         this.timeoutMs = timeoutMs <= 0 ? 2000L : timeoutMs;
+    }
+
+    /**
+     * Returns the content size limit of one guarded tool result.
+     *
+     * @return limit in bytes (character count approximates it); over-limit
+     *         content degrades to the fail-closed placeholder
+     */
+    public long getMaxContentBytes() {
+        return maxContentBytes;
+    }
+
+    /**
+     * Sets the content size limit of one guarded tool result (L2 §6.2):
+     * bounds the scan cost on extreme inputs; over-limit content fails
+     * closed instead of passing through unprocessed.
+     *
+     * @param maxContentBytes limit in bytes; non-positive falls back to 1 MiB
+     */
+    public void setMaxContentBytes(long maxContentBytes) {
+        this.maxContentBytes = maxContentBytes <= 0 ? 1048576L : maxContentBytes;
     }
 
     /**

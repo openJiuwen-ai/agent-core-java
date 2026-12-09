@@ -65,6 +65,7 @@ class ToolResultGuardProcessorTest {
         mapConfig.put("enabled", true);
         mapConfig.put("trustedTools", List.of("read_file"));
         mapConfig.put("timeoutMs", 5000L);
+        mapConfig.put("maxContentBytes", 5L);
 
         ToolResultGuardProcessor processor = new ToolResultGuardProcessor(mapConfig);
         processor.setGuardHook(STANDARD);
@@ -72,6 +73,14 @@ class ToolResultGuardProcessorTest {
         assertThat(processor.triggerAddMessages(null,
                 List.of(new ToolMessage("content", "call_1")), Map.of())
                 .toCompletableFuture().join()).isTrue();
+        // Over-limit content fails closed — maxContentBytes survives the Map conversion.
+        List<BaseMessage> guarded = processor.onAddMessages(null,
+                List.of(new ToolMessage("超限原文内容", "call_2", "read_file")), false, Map.of())
+                .toCompletableFuture().join().messages();
+        assertThat(guarded.get(0).getContent())
+                .isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
+        assertThat(guarded.get(0).getMetadata())
+                .containsEntry(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY, "超限原文内容");
     }
 
     @Test

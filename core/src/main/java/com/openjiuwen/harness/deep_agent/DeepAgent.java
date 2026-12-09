@@ -977,6 +977,7 @@ public class DeepAgent implements AutoCloseable {
         guardConfig.setEnabled(config.isGuardEnabled());
         guardConfig.setTrustedTools(config.getGuardTrustedTools());
         guardConfig.setTimeoutMs(config.getGuardTimeoutMs());
+        guardConfig.setMaxContentBytes(config.getGuardMaxContentBytes());
         guardConfig.setGuardHook(config.getGuardHook() != null
                 ? config.getGuardHook()
                 : new com.openjiuwen.core.context.processor.guard.TrustedCardToolResultGuardHook());

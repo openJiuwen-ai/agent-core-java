@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 
 import com.openjiuwen.core.context.processor.guard.ToolResultGuardHook;
+import com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessor;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
@@ -112,6 +113,32 @@ class DeepAgentGuardIntegrationTest {
         ToolMessage guarded = toolResultOf(secondRound, scripted.lastToolCallId());
         assertThat(guarded.getContent().toString()).contains(WRAP_MARKER);
         assertThat(guarded.getContent().toString()).doesNotContain(FORGED_TAG);
+    }
+
+    @Test
+    void maxContentBytes_configReachesGuardEndToEnd() {
+        // Given: a tiny content limit configured on DeepAgentConfig.
+        ScriptedGuardModel scripted = new ScriptedGuardModel();
+        DeepAgentConfig config = baseGuardConfig();
+        config.setGuardMaxContentBytes(10);
+        DeepAgent agent = new DeepAgent();
+        agent.configure(config);
+        agent.getAgent().setLlm(scripted.model());
+        registerTool(agent, "untrusted_web", null);
+        agent.ensureInitialized();
+
+        // When: the tool returns the (over-limit) poisoned result.
+        scripted.plan("untrusted_web");
+        agent.invoke(Map.of("query", "超限内容", "conversation_id", "conv_overflow"));
+
+        // Then: the model round sees the fail-closed placeholder, not the raw
+        // content — the mapping guardMaxContentBytes -> processor config works.
+        List<BaseMessage> round = scripted.lastModelRound();
+        ToolMessage guarded = toolResultOf(round, scripted.lastToolCallId());
+        assertThat(guarded.getContent())
+                .isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
+        assertThat(guarded.getMetadata())
+                .containsEntry(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY, POISONED_RESULT);
     }
 
     @Test

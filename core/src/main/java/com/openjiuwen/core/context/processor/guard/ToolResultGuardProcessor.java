@@ -239,6 +239,14 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         if (!(rawContent instanceof String content) || content.isEmpty()) {
             return toolMessage;
         }
+        if (content.length() > guardConfig.getMaxContentBytes()) {
+            // L2 §6.2: bounds the scan cost on extreme inputs — over-limit
+            // content fails closed; the original stays recoverable in metadata.
+            Loggers.TOOL.warn("[tool_result_guard] toolCallId={} tool={} failClosed=true content-overflow length={}",
+                    toolMessage.getToolCallId(), toolMessage.getName(), content.length());
+            return replaceToolMessage(toolMessage, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER, content,
+                    "guard|failClosed|content-overflow");
+        }
         String toolName = resolveToolName(context, toolMessage);
         Boolean isCardTrusted = lookupTrusted(toolName);
         ToolResultGuardHook.Request request = new ToolResultGuardHook.Request(toolName,
