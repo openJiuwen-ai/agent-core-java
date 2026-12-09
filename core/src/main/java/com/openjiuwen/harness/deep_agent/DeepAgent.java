@@ -969,16 +969,8 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private void registerGuardRailIfNeeded() {
-        boolean isGuardOn = config.isGuardEnabled() || config.getGuardHook() != null;
-        if (!isGuardOn || (guardRail != null && registeredRails.contains(guardRail))) {
+        if (!config.isGuardEnabled() || (guardRail != null && registeredRails.contains(guardRail))) {
             return;
-        }
-        if (config.getGuardHook() != null && !config.isGuardEnabled()) {
-            // Intentional off state (switch off keeps the pipeline closed),
-            // surfaced as a warning so a leftover hook config is not mistaken
-            // for an active guard.
-            Loggers.TOOL.warn("[tool_result_guard] guard hook configured but guardEnabled"
-                    + "=false - the guard pipeline stays off and the hook has no effect");
         }
         com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig guardConfig =
                 new com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessorConfig();
