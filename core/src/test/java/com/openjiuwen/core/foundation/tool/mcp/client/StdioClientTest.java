@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.foundation.tool.mcp.client;
 
+import com.openjiuwen.core.common.utils.IsolatedActions;
 import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
 import com.openjiuwen.core.foundation.tool.mcp.McpToolCard;
 import org.junit.jupiter.api.Test;
@@ -276,6 +277,31 @@ class StdioClientTest {
         assertTrue(interruptedFlagRestored.get());
         assertEquals(1, process.destroyCalls);
         assertEquals(1, process.destroyForciblyCalls);
+    }
+
+    @Test
+    @Timeout(5)
+    void jsonRpcProcessSessionTimeoutReturnsAfterUnresponsiveProcessIsStopped() throws Exception {
+        Path testClasses = Path.of(SilentProcess.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Process process = new ProcessBuilder(javaExecutable().toString(), "-cp", testClasses.toString(),
+                SilentProcess.class.getName()).start();
+        StdioClient.JsonRpcProcessSession session =
+                new StdioClient.JsonRpcProcessSession(process, Duration.ofMillis(10));
+        AtomicReference<IsolatedActions.IsolatedOutcome<List<StdioClient.ToolDefinition>>> outcome =
+                new AtomicReference<>();
+        Thread caller = new Thread(() -> outcome.set(IsolatedActions.callIsolated(() -> session.listTools(0.1F))),
+                "stdio-client-timeout-cleanup-test");
+        caller.start();
+        try {
+            caller.join(2000);
+            assertFalse(caller.isAlive(), "The timed-out caller must not remain blocked while closing stdout");
+            assertInstanceOf(IOException.class, outcome.get().failure());
+            assertTrue(outcome.get().failure().getMessage().contains("Timed out waiting for stdio MCP response"));
+        } finally {
+            process.destroyForcibly();
+            caller.join(2000);
+            session.close(McpServerConfig.NO_TIMEOUT);
+        }
     }
 
     @Test
@@ -632,6 +658,17 @@ class StdioClientTest {
                 count++;
             }
             return count;
+        }
+    }
+
+    /** Child JVM that reads a request and then stays silent until terminated. */
+    public static final class SilentProcess {
+        private SilentProcess() {
+        }
+
+        public static void main(String[] args) throws IOException, InterruptedException {
+            System.in.read();
+            Thread.sleep(15000L);
         }
     }
 
