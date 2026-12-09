@@ -28,7 +28,6 @@ import java.util.function.Function;
  * would actually see.</p>
  */
 class ToolResultGuardIntegrationTest {
-
     private static final String WRAP_MARKER = "<<<START_UNTRUSTED_CONTENT id=";
 
     private static final String END_MARKER = "<<<END_UNTRUSTED_CONTENT id=";
@@ -100,7 +99,7 @@ class ToolResultGuardIntegrationTest {
     }
 
     @Test
-    void markerLossMultiRound_reGuardedEachRound_andMarkedVersionIdempotent() {
+    void markerLossMultiRound_reGuardedAndIdempotent() {
         // Given: an armed guard; the original message never carries the
         // idempotence marker (the guard writes markers on NEW objects only).
         SessionModelContext context = armedContext(name -> null, List.of());
@@ -116,7 +115,9 @@ class ToolResultGuardIntegrationTest {
         // envelope (forged tags eliminated, own old tags re-sanitized), never
         // the raw original.
         for (List<BaseMessage> round : List.of(round1, round2, round3)) {
-            ToolMessage guarded = (ToolMessage) round.get(0);
+            if (!(round.get(0) instanceof ToolMessage guarded)) {
+                throw new AssertionError("guarded round output is not a tool message");
+            }
             assertThat(guarded.getContent().toString()).contains(WRAP_MARKER);
             assertThat(guarded.getContent().toString()).contains(END_MARKER);
             assertThat(guarded.getContent().toString()).doesNotContain(FORGED_TAG);
@@ -124,8 +125,9 @@ class ToolResultGuardIntegrationTest {
                     .containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
         }
         // Each round wraps with a fresh independent id (no reuse).
-        assertThat(((ToolMessage) round1.get(0)).getContent().toString())
-                .isNotEqualTo(((ToolMessage) round2.get(0)).getContent().toString());
+        String round1Content = contentOfFirstToolResult(round1);
+        String round2Content = contentOfFirstToolResult(round2);
+        assertThat(round1Content).isNotEqualTo(round2Content);
 
         // And: the already-marked (guarded) version re-entering the pipeline
         // is skipped — no double wrapping on top of an existing envelope.
@@ -258,5 +260,19 @@ class ToolResultGuardIntegrationTest {
             }
         }
         throw new AssertionError("tool message not found: " + toolCallId);
+    }
+
+    /**
+     * Returns the text content of the first tool message of a round, with the
+     * instanceof-pattern narrowing the cast.
+     *
+     * @param round pipeline round output
+     * @return content text of the first tool message
+     */
+    private static String contentOfFirstToolResult(List<BaseMessage> round) {
+        if (round.get(0) instanceof ToolMessage tool) {
+            return tool.getContent().toString();
+        }
+        throw new AssertionError("first message of the round is not a tool message");
     }
 }

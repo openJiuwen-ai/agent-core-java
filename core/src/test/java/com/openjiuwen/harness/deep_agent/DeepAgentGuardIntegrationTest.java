@@ -43,7 +43,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  * actually receives.
  */
 class DeepAgentGuardIntegrationTest {
-
     private static final String WRAP_MARKER = "<<<START_UNTRUSTED_CONTENT id=";
 
     private static final String SANITIZED_MARKER = "[[MARKER_SANITIZED]]";
