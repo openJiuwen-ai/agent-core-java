@@ -121,12 +121,17 @@ public class PregelBuilder {
     private void validateStaticEdgeTargets() {
         for (PregelNode node : nodes.values()) {
             for (IRouter router : node.getRouters()) {
-                if (router instanceof StaticRouter staticRouter) {
-                    for (String target : staticRouter.getTargets()) {
-                        requireNode(target);
-                    }
-                }
+                validateStaticRouterTargets(router);
             }
+        }
+    }
+
+    private void validateStaticRouterTargets(IRouter router) {
+        if (!(router instanceof StaticRouter staticRouter)) {
+            return;
+        }
+        for (String target : staticRouter.getTargets()) {
+            requireNode(target);
         }
     }
 
