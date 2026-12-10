@@ -21,6 +21,7 @@ import com.openjiuwen.auto_harness.schema.AutoHarnessSchema.StageSlot;
 import com.openjiuwen.auto_harness.schema.AutoHarnessSchema.TaskStatus;
 import com.openjiuwen.auto_harness.schema.RuntimeExtensionArtifact;
 import com.openjiuwen.auto_harness.stages.BaseStage;
+import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
@@ -36,7 +37,6 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -662,7 +662,7 @@ public class ExtensionTaskPipeline extends BasePipeline {
 
     private static PipelineRun runWithTimeout(Callable<PipelineRun> callable, double timeoutSecs)
             throws Exception {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ExecutorService executor = OpenJiuwenExecutors.newSingleThreadExecutor("extended-evolve-pipeline", true);
         Future<PipelineRun> future = executor.submit(callable);
         try {
             long timeoutMillis = Math.max(1L, (long) Math.ceil(timeoutSecs * 1000.0));

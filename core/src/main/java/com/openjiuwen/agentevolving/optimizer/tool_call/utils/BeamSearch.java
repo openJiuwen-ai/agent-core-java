@@ -4,6 +4,8 @@
 
 package com.openjiuwen.agentevolving.optimizer.tool_call.utils;
 
+import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
@@ -12,8 +14,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 
 /**
@@ -132,12 +134,22 @@ public class BeamSearch {
             return newBeamList;
         }
 
-        ExecutorService executor = Executors.newFixedThreadPool(numWorkers);
+        ExecutorService executor = OpenJiuwenExecutors.newFixedThreadPool("beam-search", numWorkers, true);
+        // JDK 21+ 上 OpenJiuwenExecutors 返回虚拟线程执行器（不限制并发），
+        // numWorkers 作为硬并发上限由该信号量保证（对齐 APIEmbedding 的做法）。
+        Semaphore limiter = new Semaphore(numWorkers);
         try {
             List<Future<TreeNode>> futures = new ArrayList<>();
             for (TreeNode node : beamList) {
                 for (int i = 0; i < expandNum; i++) {
-                    futures.add(executor.submit(() -> expandSingleStep(node, tool, examples, depth)));
+                    futures.add(executor.submit(() -> {
+                        limiter.acquire();
+                        try {
+                            return expandSingleStep(node, tool, examples, depth);
+                        } finally {
+                            limiter.release();
+                        }
+                    }));
                 }
             }
             for (Future<TreeNode> future : futures) {

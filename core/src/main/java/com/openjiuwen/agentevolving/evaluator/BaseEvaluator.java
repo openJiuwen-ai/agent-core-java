@@ -10,6 +10,7 @@ import com.openjiuwen.agentevolving.dataset.Case;
 import com.openjiuwen.agentevolving.dataset.CaseLoader;
 import com.openjiuwen.agentevolving.dataset.EvaluatedCase;
 import com.openjiuwen.core.common.exception.ErrorHelper;
+import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.exception.StatusCode;
 
 import java.util.ArrayList;
@@ -17,8 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 
 /**
  * Abstract evaluator for converting a case and prediction into an evaluated case.
@@ -59,13 +60,23 @@ public abstract class BaseEvaluator {
                 TuneConstant.maxParallelNum
         );
         int numWorkers = Math.max(1, Math.min(numParallel, cases.size()));
-        ExecutorService executor = Executors.newFixedThreadPool(numWorkers);
+        ExecutorService executor = OpenJiuwenExecutors.newFixedThreadPool("agent-evolving-evaluator", numWorkers, true);
+        // JDK 21+ 上 OpenJiuwenExecutors 返回虚拟线程执行器（不限制并发），
+        // numWorkers 作为硬并发上限由该信号量保证（对齐 APIEmbedding 的做法）。
+        Semaphore limiter = new Semaphore(numWorkers);
         try {
             List<Future<EvaluatedCase>> futures = new ArrayList<>(cases.size());
             for (int index = 0; index < cases.size(); index++) {
                 Case caseValue = cases.get(index);
                 Map<String, Object> predict = predicts.get(index);
-                futures.add(executor.submit(() -> evaluate(caseValue, predict)));
+                futures.add(executor.submit(() -> {
+                    limiter.acquire();
+                    try {
+                        return evaluate(caseValue, predict);
+                    } finally {
+                        limiter.release();
+                    }
+                }));
             }
             List<EvaluatedCase> evaluatedCases = new ArrayList<>(futures.size());
             for (Future<EvaluatedCase> future : futures) {
