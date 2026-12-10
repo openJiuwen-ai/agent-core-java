@@ -65,7 +65,9 @@ import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
+import com.openjiuwen.core.singleagent.skills.repository.SkillSandboxTarget;
 import com.openjiuwen.core.sysop.Cwd;
+import com.openjiuwen.core.sysop.SysOperation;
 import com.openjiuwen.core.sysop.cwd.CwdContext;
 import com.openjiuwen.auto_harness.infra.RuntimeExtensionLoader;
 import com.openjiuwen.auto_harness.schema.RuntimeExtensionArtifact;
@@ -126,6 +128,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -3497,7 +3500,10 @@ public class DeepAgent implements AutoCloseable {
         if (config.isEnableTaskLoop() && !containsRailType(rails, TaskCompletionRail.class)) {
             rails.add(new TaskCompletionRail());
         }
-        boolean hasSkills = (config.getSkillDirectories() != null && !config.getSkillDirectories().isEmpty())
+        boolean hasRemoteSkills = config.getRemoteSkillRepositories() != null
+                && !config.getRemoteSkillRepositories().isEmpty();
+        boolean hasSkills = hasRemoteSkills
+                || (config.getSkillDirectories() != null && !config.getSkillDirectories().isEmpty())
                 || (config.getSkills() != null && !config.getSkills().isEmpty())
                 || config.isEnableSkillDiscovery();
         if (hasSkills && !containsSkillUseRail(rails)) {
@@ -3991,6 +3997,56 @@ public class DeepAgent implements AutoCloseable {
         return resources.getSkills().getDirs().stream()
                 .map(dir -> sourceDir.resolve(dir).toAbsolutePath().normalize().toString())
                 .toList();
+    }
+
+    /**
+     * Initializes skill discovery if needed and prepares the Rail.
+     *
+     * @return completion when the Rail can use the selected skills
+     */
+    public CompletionStage<Void> prepareSkillsAsync() {
+        return prepareRemoteSkills(false);
+    }
+
+    /**
+     * Checks and installs remote changes at an application-controlled idle point.
+     *
+     * @return completion after the Rail adopts the updated selection
+     */
+    public CompletionStage<Void> refreshSkillsAsync() {
+        return prepareRemoteSkills(true);
+    }
+
+    /**
+     * Installs prepared skills in the authorized sandbox.
+     *
+     * @param target concrete sandbox authorized by the application
+     * @return completion after target files are verified
+     */
+    public CompletionStage<Void> ensureSkillsInstalledAsync(SkillSandboxTarget target) {
+        return CompletableFuture.completedStage(null).thenCompose(ignored -> {
+            ensureInitialized();
+            SkillUseRail rail = findFirstSkillUseRail();
+            return rail == null ? CompletableFuture.failedStage(new IllegalStateException("No skill Rail configured"))
+                    : rail.ensureSkillsInstalledAsync(target);
+        });
+    }
+
+    private CompletionStage<Void> prepareRemoteSkills(boolean shouldRefresh) {
+        return CompletableFuture.completedStage(null).thenCompose(ignored -> {
+            ensureInitialized();
+            SkillUseRail rail = findFirstSkillUseRail();
+            return rail == null ? CompletableFuture.completedStage(null) : rail.prepareRemoteSkills(shouldRefresh);
+        });
+    }
+
+    /**
+     * Looks up the Skill sandbox operation for the current session.
+     *
+     * @return the operation when a Skill Rail has an authorized, installed target
+     */
+    public Optional<SysOperation> currentSkillSandboxOperation() {
+        return Optional.ofNullable(findFirstSkillUseRail()).flatMap(SkillUseRail::currentSandboxOperation);
     }
 
     private SkillUseRail findFirstSkillUseRail() {

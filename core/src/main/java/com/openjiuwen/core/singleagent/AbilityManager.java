@@ -85,6 +85,8 @@ public class AbilityManager {
             "MAX_TOOL_CALL_TIMEOUT_HARD_LIMIT", 3600.0D);
 
     private final Map<String, ToolCard> tools = Collections.synchronizedMap(new LinkedHashMap<>());
+    private java.util.function.Function<Object, com.openjiuwen.core.sysop.SysOperation> sandboxOperation;
+
     private final Map<String, WorkflowCard> workflows = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, AgentCard> agents = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, ExternalTool> externalTools = Collections.synchronizedMap(new LinkedHashMap<>());
@@ -1114,15 +1116,23 @@ public class AbilityManager {
                 && remainingBudget.getAsDouble() < callTimeout) {
             callTimeout = remainingBudget.getAsDouble();
         }
+        Tool invokedTool = tool;
         try {
-            Object result = invokeWithTimeout(tool, inputs, session, callTimeout);
+            if (sandboxOperation != null
+                    && tool instanceof com.openjiuwen.core.sysop.SysOperationToolAdapter.OperationTool operationTool) {
+                var target = sandboxOperation.apply(session);
+                if (target != null) {
+                    invokedTool = operationTool.bind(target);
+                }
+            }
+            Object result = invokeWithTimeout(invokedTool, inputs, session, callTimeout);
             logSuccessfulToolResult(toolCall.getName(), result);
             return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
                     toolCall.getId(), toolCall.getName()));
         } catch (ToolInterruptException interrupt) {
             throw interrupt;
         } catch (TimeoutException exception) {
-            Optional<Object> partial = extractPartialResult(tool);
+            Optional<Object> partial = extractPartialResult(invokedTool);
             String errorMsg = "Tool '" + toolCall.getName() + "' timed out after " + callTimeout + "s";
             if (partial.isPresent()) {
                 errorMsg += "; partial result before timeout: " + buildToolMessageContent(partial.get());
@@ -1238,6 +1248,10 @@ public class AbilityManager {
             }
             SessionContextHolder.restoreCurrentSession(previousSession);
         }
+    }
+
+    void setSandboxOperation(java.util.function.Function<Object, com.openjiuwen.core.sysop.SysOperation> resolver) {
+        sandboxOperation = resolver;
     }
 
     private Tool lookupTool(String toolId, Object session, Object tag) {

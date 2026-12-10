@@ -4,7 +4,13 @@
 
 package com.openjiuwen.core.singleagent.skills;
 
+import com.openjiuwen.core.common.utils.IsolatedActions;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.singleagent.skills.repository.PreparedSkill;
+import com.openjiuwen.core.singleagent.skills.repository.PreparedSkills;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillInstallation.Source;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillInstallation;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillRepository;
 import com.openjiuwen.core.singleagent.skills.repository.SkillRepository;
 import com.openjiuwen.core.singleagent.skills.repository.WorkspaceSkillRepository;
 import com.openjiuwen.core.sysop.BaseFsOperation;
@@ -57,6 +63,7 @@ public class SkillManager {
     private final List<String> skillOrder = new ArrayList<>();
     private final Function<String, BaseFsOperation> fsResolver;
     private volatile List<SkillRepository> injectedRepositories;
+    private List<PreparedSkills> installedRemoteRepositories = List.of();
     private volatile boolean isProtectedOverrideBlocked = true;
     private volatile SkillConfig skillConfig = SkillConfig.fromEnvironment();
     private volatile SkillLifecycleListener lifecycleListener;
@@ -311,7 +318,7 @@ public class SkillManager {
         refreshFromRepositories();
         Set<String> protectedNames = new LinkedHashSet<>();
         List<Skill> candidates = new ArrayList<>();
-        for (SkillRepository repository : repositories) {
+        for (SkillRepository repository : effectiveRepositories()) {
             for (Skill skill : repository.loadAll()) {
                 if (skill == null || skill.getName() == null || skill.getName().isBlank()) {
                     continue;
@@ -462,12 +469,178 @@ public class SkillManager {
                 registry.size());
     }
 
+    private List<SkillRepository> effectiveRepositories() {
+        List<SkillRepository> repos = new ArrayList<>(getRepositories());
+        repos.addAll(installedRemoteRepositories);
+        return repos;
+    }
+
+    /**
+     * Installs the selection at an application-controlled idle point.
+     *
+     * @param previous currently registered remote selection
+     * @param candidate verified selection to install
+     * @param isSandbox whether execution uses a sandbox
+     * @param registerNew callback to register a new host skill
+     * @throws IOException if registration cannot be completed
+     */
+    public void installRemoteSkills(List<Source> previous, List<Source> candidate, boolean isSandbox,
+                                    java.util.function.Consumer<PreparedSkill> registerNew) throws IOException {
+        Map<String, PreparedSkill> old = RemoteSkillInstallation.index(previous);
+        Map<String, PreparedSkill> next = RemoteSkillInstallation.index(candidate);
+        Set<String> retained = retainedRegistrations(previous, candidate, old);
+        validateRemoteRegistrations(old, next, isSandbox);
+        Set<String> removed = new LinkedHashSet<>(old.keySet());
+        removed.removeAll(retained);
+        replaceRemoteRegistrations(candidate, isSandbox, registerNew, next, removed);
+    }
+
+    private static Set<String> retainedRegistrations(List<Source> previous, List<Source> candidate,
+            Map<String, PreparedSkill> old) {
+        Map<String, RemoteSkillRepository> previousOwners = new LinkedHashMap<>();
+        previous.forEach(source -> source.prepared().skills().forEach(item ->
+                previousOwners.put(item.name(), source.repository())));
+        Set<String> retained = new LinkedHashSet<>();
+        for (Source source : candidate) {
+            for (PreparedSkill item : source.prepared().skills()) {
+                PreparedSkill before = old.get(item.name());
+                if (previousOwners.get(item.name()) == source.repository()
+                        && before.sourceSkillId().equals(item.sourceSkillId())) {
+                    retained.add(item.name());
+                }
+            }
+        }
+        return retained;
+    }
+
+    private void validateRemoteRegistrations(Map<String, PreparedSkill> old, Map<String, PreparedSkill> next,
+            boolean isSandbox) throws IOException {
+        for (PreparedSkill skill : old.values()) {
+            Skill actual = get(skill.name());
+            if (actual != null && !skill.directory().equals(actual.getDirectory())) {
+                throw RemoteSkillInstallation.conflict(skill, actual.getDirectory());
+            }
+        }
+        for (PreparedSkill skill : next.values()) {
+            Skill actual = get(skill.name());
+            if (actual != null && !old.containsKey(skill.name())) {
+                throw RemoteSkillInstallation.conflict(skill, actual.getDirectory());
+            }
+            if (!isSandbox && getFsOperation().getMode() == com.openjiuwen.core.sysop.OperationMode.SANDBOX) {
+                throw new IOException("Configure an authorized skill sandbox target");
+            }
+        }
+    }
+
+    private void applyRemoteRegistrations(boolean isSandbox, java.util.function.Consumer<PreparedSkill> registerNew,
+            Map<String, PreparedSkill> next, Set<String> removed) throws IOException {
+        removed.forEach(this::unregister);
+        Map<String, Skill> hostSkills = new LinkedHashMap<>();
+        if (isSandbox) {
+            installedRemoteRepositories.forEach(root -> root.loadAll()
+                    .forEach(skill -> hostSkills.put(skill.getName(), skill)));
+        }
+        for (PreparedSkill item : next.values()) {
+            Skill current = get(item.name());
+            if (isSandbox) {
+                addToRegistry(hostSkills.get(item.name()), true);
+            } else if (current == null) {
+                registerNew.accept(item);
+            } else {
+                if (!item.directory().equals(current.getDirectory())) {
+                    register(item.name(), item.directory().getParent(), true, false);
+                }
+            }
+        }
+    }
+
+    private void replaceRemoteRegistrations(List<Source> candidate, boolean isSandbox,
+            java.util.function.Consumer<PreparedSkill> registerNew, Map<String, PreparedSkill> next,
+            Set<String> removedNames) throws IOException {
+        RegistrationSnapshot snapshot = new RegistrationSnapshot();
+        var failure = IsolatedActions.runIsolated(() -> {
+            registerSelection(candidate, isSandbox, registerNew, next, removedNames);
+            return null;
+        });
+        if (failure.isPresent()) {
+            Throwable error = failure.get();
+            if (error instanceof Error fatal) {
+                throw fatal;
+            }
+            snapshot.restore(error);
+            if (error instanceof RuntimeException unchecked) {
+                throw unchecked;
+            }
+            if (error instanceof IOException io) {
+                throw io;
+            }
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private void registerSelection(List<Source> candidate, boolean isSandbox,
+            java.util.function.Consumer<PreparedSkill> registerNew, Map<String, PreparedSkill> next,
+            Set<String> removedNames) throws IOException {
+        installedRemoteRepositories = candidate.stream().map(Source::prepared).toList();
+        if (getRepositories().isEmpty()) {
+            applyRemoteRegistrations(isSandbox, registerNew, next, removedNames);
+        } else {
+            refreshFromRepositories();
+        }
+        for (PreparedSkill item : next.values()) {
+            Skill actual = get(item.name());
+            if (actual == null || !item.directory().equals(actual.getDirectory())) {
+                throw new IllegalStateException("Registration missing for " + item.name()
+                        + " at " + item.directory());
+            }
+        }
+    }
+
+    private final class RegistrationSnapshot {
+        private final Map<String, Skill> skills = new LinkedHashMap<>(registry);
+        private final List<PreparedSkills> roots = installedRemoteRepositories;
+        private final List<String> order = List.copyOf(skillOrder);
+        private final Map<String, Long> times = new LinkedHashMap<>(updateAtCache);
+
+        private void restore(Throwable error) {
+            Set<String> removed = new LinkedHashSet<>(registry.keySet());
+            removed.removeAll(skills.keySet());
+            Set<String> restored = new LinkedHashSet<>(skills.keySet());
+            restored.removeAll(registry.keySet());
+            registry.clear();
+            registry.putAll(skills);
+            installedRemoteRepositories = roots;
+            skillOrder.clear();
+            skillOrder.addAll(order);
+            updateAtCache.clear();
+            updateAtCache.putAll(times);
+            IsolatedActions.runIsolated(() -> {
+                notifySkillsRemoved(removed);
+                notifySkillsAdded(restored);
+            }).ifPresent(recovery -> {
+                var failure = new IllegalStateException(
+                        "Agent not ready: skill registration rollback failed", recovery);
+                failure.addSuppressed(error);
+                throw failure;
+            });
+        }
+    }
+
     private void refreshFromRepositories() {
         Map<String, Skill> merged = new LinkedHashMap<>();
         for (SkillRepository repository : injectedRepositories) {
             String repositorySource =
                     repository.source() == null ? "unknown" : repository.source().value();
             mergeRepositorySkills(merged, repository, repositorySource);
+        }
+        for (PreparedSkills remote : installedRemoteRepositories) {
+            for (PreparedSkill item : remote.skills()) {
+                Skill existing = merged.get(item.name());
+                if (existing != null) {
+                    throw RemoteSkillInstallation.conflict(item, existing.getDirectory());
+                }
+            }
+            mergeRepositorySkills(merged, remote, remote.source().value());
         }
         Set<String> previousNames = Set.copyOf(registry.keySet());
         Set<String> refreshedNames = Set.copyOf(merged.keySet());

@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -37,8 +38,22 @@ public class BashTool extends AbstractHarnessTool {
     private static final double CALL_TIMEOUT_HEADROOM_SECONDS = 30.0D;
 
     private final SysOperation operation;
+    private java.util.function.Supplier<SysOperation> skillSandbox = () -> null;
+
     private final PermissionConfig permission;
     private final List<String> commandAllowlist;
+
+    /**
+     * Executes commands through the active skill sandbox when available.
+     *
+     * @param operation operation used to read persisted local output
+     * @param mode command permission mode
+     * @param target supplies the authorized sandbox operation when configured
+     */
+    public BashTool(SysOperation operation, PermissionMode mode, java.util.function.Supplier<SysOperation> target) {
+        this(operation, mode);
+        this.skillSandbox = target;
+    }
 
     public BashTool() {
         this(PermissionMode.AUTO, null, null);
@@ -105,6 +120,19 @@ public class BashTool extends AbstractHarnessTool {
             return ToolOutput.failure(permissionResult.getReason());
         }
 
+        try {
+            SysOperation target = skillSandbox.get();
+            if (target != null) {
+                return executeInSandbox(target, parsed);
+            }
+        } catch (IllegalStateException | CompletionException failure) {
+            return ToolOutput.failure("Sandbox command failed: " + failure);
+        }
+        return executeInWorkspace(parsed);
+    }
+
+    private ToolOutput executeInWorkspace(BashInputs parsed) {
+        String command = parsed.command();
         String cwd = parsed.workdir().isBlank() ? Cwd.getCwd() : parsed.workdir();
         if (!cwd.isBlank() && !new File(cwd).isDirectory()) {
             return ToolOutput.failure("workdir does not exist: " + cwd);
@@ -125,20 +153,7 @@ public class BashTool extends AbstractHarnessTool {
         }
 
         if (execution.timedOut()) {
-            String partial = BashOutput.renderPartialOnFailure(
-                    new BashOutput.CommandOutput(
-                            execution.stdout(),
-                            execution.stderr(),
-                            execution.exitCode(),
-                            warning,
-                            parsed.maxOutputChars()
-                    ),
-                    "command timed out after " + parsed.timeoutSeconds() + " seconds"
-            );
-            if (partial != null) {
-                return ToolOutput.of(false, Map.of("content", partial), partial);
-            }
-            return ToolOutput.failure("command timed out after " + parsed.timeoutSeconds() + " seconds");
+            return timeoutOutput(execution, warning, parsed);
         }
 
         ExitCodeMeaning meaning = BashSemantics.interpretExitCode(
@@ -160,6 +175,55 @@ public class BashTool extends AbstractHarnessTool {
         );
         return ToolOutput.of(!rendered.isError(), Map.of("content", rendered.content()),
                 rendered.isError() ? rendered.content() : null);
+    }
+
+    private ToolOutput timeoutOutput(CommandExecution execution, String warning, BashInputs parsed) {
+        String partial = BashOutput.renderPartialOnFailure(
+                new BashOutput.CommandOutput(
+                        execution.stdout(),
+                        execution.stderr(),
+                        execution.exitCode(),
+                        warning,
+                        parsed.maxOutputChars()
+                ),
+                "command timed out after " + parsed.timeoutSeconds() + " seconds"
+        );
+        if (partial != null) {
+            return ToolOutput.of(false, Map.of("content", partial), partial);
+        }
+        return ToolOutput.failure("command timed out after " + parsed.timeoutSeconds() + " seconds");
+    }
+
+    private ToolOutput executeInSandbox(SysOperation target, BashInputs inputs) {
+        String cwd = inputs.workdir().isBlank() ? null : inputs.workdir();
+        var shell = target.shell();
+        if (shell == null || shell.getMode() != com.openjiuwen.core.sysop.OperationMode.SANDBOX) {
+            return ToolOutput.failure("Sandbox shell is unavailable");
+        }
+        var type = com.openjiuwen.core.sysop.BaseShellOperation.ShellType.fromValue(inputs.shellType());
+        if (inputs.runInBackground()) {
+            var result = shell.executeCmdBackground(inputs.command(), cwd, null, 0.25, type).join();
+            if (result == null || result.getCode() != 0 || result.getData() == null
+                    || result.getData().getPid() == null) {
+                return ToolOutput.failure("Sandbox background command failed");
+            }
+            return ToolOutput.success(Map.of("pid", result.getData().getPid(), "status", "started"));
+        }
+        var result = shell.executeCmd(inputs.command(), cwd, inputs.timeoutSeconds(), null, null, type).join();
+        if (result == null || result.getCode() != 0 || result.getData() == null
+                || result.getData().getExitCode() == null) {
+            return ToolOutput.failure(result == null || result.getMessage() == null || result.getMessage().isBlank()
+                    ? "Sandbox command failed" : result.getMessage());
+        }
+        var data = result.getData();
+        var meaning = BashSemantics.interpretExitCode(inputs.command(), data.getExitCode(), data.getStdout(),
+                data.getStderr());
+        var rendered = BashOutput.renderToolContent(new BashOutput.CommandOutput(data.getStdout(), data.getStderr(),
+                data.getExitCode(), BashSecurity.getDestructiveWarning(inputs.command()), inputs.maxOutputChars()),
+                meaning.isError(), target);
+        String content = rendered.isError() && inputs.maxOutputChars() > 0
+                ? BashOutput.truncateOutput(rendered.content(), inputs.maxOutputChars()) : rendered.content();
+        return ToolOutput.of(!rendered.isError(), Map.of("content", content), rendered.isError() ? content : null);
     }
 
     public static ToolOutput execute(List<String> commandLine, String cwd, int timeoutSeconds) {

@@ -231,6 +231,18 @@ final class AioProviderSupport {
         return dot < 0 ? null : fileName.substring(dot);
     }
 
+    static String filePermissionsCommand(String path, String permissions) {
+        if (permissions == null || permissions.isBlank()) {
+            return "";
+        }
+        if (!permissions.matches("0?[0-7]{3}")) {
+            throw new IllegalArgumentException("Expected octal file permissions");
+        }
+        String mode = Integer.toOctalString(Integer.parseInt(permissions, 8));
+        String target = quoteShellValue(path);
+        return "chmod " + permissions + " -- " + target + " && test \"$(stat -c %a -- " + target + ")\" = " + mode;
+    }
+
     static String quoteShellValue(String value) {
         if (value == null || value.isEmpty()) {
             return "''";

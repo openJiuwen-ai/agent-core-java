@@ -443,19 +443,59 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return;
         }
         warnMissingSkillReadFileTool();
+        if (usesSessionSkillTargets()) {
+            promptBuilder.addPersistentSection(new PromptSection(SKILLS_SECTION, Map.of(), SKILLS_SECTION_PRIORITY) {
+                @Override
+                public String render(String language) {
+                    var current = SessionContextHolder.getCurrentSession();
+                    var names = current instanceof AgentSessionApi api ? getEffectiveSkillNames(api) : null;
+                    return skillUtil.getSkillPrompt(names, skill -> executionDirectory(skill, current).orElse(null));
+                }
+            });
+            return;
+        }
         addPersistentPromptBuilderSection(
                 SKILLS_SECTION,
-                skillUtil.getSkillPrompt(session == null ? null : getEffectiveSkillNames(session)),
+                skillUtil.getSkillPrompt(session == null ? null : getEffectiveSkillNames(session),
+                        skill -> executionDirectory(skill, session).orElse(null)),
                 SKILLS_SECTION_PRIORITY);
     }
 
     public List<BaseMessage> buildPreviewMessages(ModelContext context) {
+        return previewMessages(context, promptBuilder.build());
+    }
+
+    /**
+     * Renders a preview using the supplied session's authorized Skill paths.
+     *
+     * @param context messages to preview
+     * @param session session whose skills are being rendered
+     * @return the preview messages
+     */
+    public List<BaseMessage> buildPreviewMessages(ModelContext context, AgentSessionApi session) {
+        return previewMessages(context, buildSystemPrompt(session));
+    }
+
+    private List<BaseMessage> previewMessages(ModelContext context, String previewSystemPrompt) {
         List<BaseMessage> previewMessages = new ArrayList<>(context.getMessages(null, true));
-        String previewSystemPrompt = promptBuilder.build();
         if (!previewSystemPrompt.isBlank()) {
             previewMessages.add(0, new SystemMessage(previewSystemPrompt));
         }
         return previewMessages;
+    }
+
+    private String buildSystemPrompt(AgentSessionApi session) {
+        // A DeepAgent rail can contribute session-scoped sections to this builder as well.
+        if (session == null && !usesSessionSkillTargets()) {
+            return promptBuilder.build();
+        }
+        Object previous = SessionContextHolder.getCurrentSession();
+        try {
+            SessionContextHolder.setCurrentSession(session);
+            return promptBuilder.build();
+        } finally {
+            SessionContextHolder.restoreCurrentSession(previous);
+        }
     }
 
     public Object callModel(AgentCallbackContext ctx, ModelContext context, List<ToolInfo> tools) {
@@ -561,7 +601,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (context == null) {
             context = ctx.getContext();
         }
-        String systemPrompt = promptBuilder.build();
+        String systemPrompt = buildSystemPrompt(ctx.getSession());
         List<BaseMessage> systemMessages = new ArrayList<>();
         if (!systemPrompt.isBlank()) {
             systemMessages.add(new SystemMessage(systemPrompt));

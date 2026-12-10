@@ -6,7 +6,7 @@ package com.openjiuwen.core.singleagent.skills;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.singleagent.skills.repository.AbstractRemoteSkillRepository.CandidateFiles;
 import com.openjiuwen.core.sysop.BaseFsOperation;
 
 import java.io.IOException;
@@ -80,7 +80,7 @@ public class RemoteSkillUtil {
     }
 
     public List<GitHubBlob> listGithubFiles(GitHubTree tree, String token) {
-        return listGithubFilesResult(tree, token).files();
+        return List.copyOf(adapter(tree, token).resolve().files);
     }
 
     public List<GitHubBlob> listGitHubFiles(GitHubTree tree, String token) {
@@ -92,51 +92,10 @@ public class RemoteSkillUtil {
     }
 
     public SearchResult searchGitHubForSkills(GitHubTree tree, String token) {
-        ListedFiles listedFiles = listGithubFilesResult(tree, token);
-        if (listedFiles.truncated()) {
-            Loggers.AGENT.warning("Warning: file results truncated. Results can be incomplete");
-        }
-
-        List<SkillFile> fileList = new ArrayList<>();
-        List<Path> skillPaths = new ArrayList<>();
-        List<GitHubBlob> files = listedFiles.files();
-
-        for (int i = 0; i < files.size(); i++) {
-            Path filePath = Path.of(files.get(i).path());
-            if (filePath.getNameCount() == 1) {
-                continue;
-            }
-            Path fileName = filePath.getFileName();
-            if (fileName == null || !SKILL_FILE_NAME.equals(fileName.toString())) {
-                continue;
-            }
-
-            Path parentDirectory = filePath.getParent();
-            if (parentDirectory == null || parentDirectory.getFileName() == null) {
-                continue;
-            }
-            Path baseSkillPath = Path.of(parentDirectory.getFileName().toString());
-            addSkillFile(fileList, files.get(i), baseSkillPath, parentDirectory);
-            skillPaths.add(baseSkillPath);
-
-            for (int j = i - 1; j >= 0; j--) {
-                Path siblingPath = Path.of(files.get(j).path());
-                if (!siblingPath.startsWith(parentDirectory)) {
-                    break;
-                }
-                addSkillFile(fileList, files.get(j), baseSkillPath, parentDirectory);
-            }
-
-            for (int j = i + 1; j < files.size(); j++) {
-                Path siblingPath = Path.of(files.get(j).path());
-                if (!siblingPath.startsWith(parentDirectory)) {
-                    break;
-                }
-                addSkillFile(fileList, files.get(j), baseSkillPath, parentDirectory);
-            }
-        }
-
-        return new SearchResult(fileList, skillPaths);
+        GitHubSkillRepository.Selection selection = adapter(tree, token).resolve();
+        return new SearchResult(selection.blobs.stream()
+                .map(blob -> new SkillFile(blob.remote(), blob.relative())).toList(),
+                selection.ids.keySet().stream().map(Path::of).toList());
     }
 
     public SearchResult search_github_for_skills(GitHubTree tree, String token) {
@@ -185,8 +144,12 @@ public class RemoteSkillUtil {
     }
 
     private Object uploadSkillFromGithubResult(GitHubTree tree, String skillsDir, String token) {
-        SearchResult result = searchGitHubForSkills(tree, token);
-        List<Path> skillPaths = result.skillPaths();
+        GitHubSkillRepository adapter = adapter(tree, token);
+        GitHubSkillRepository.Selection result = adapter.resolve();
+        BaseFsOperation fs = getFsOperation();
+        if (fs == null && !result.blobs.isEmpty()) {
+            return "sys_operation is not available";
+        }
         Path baseDir = skillsDir == null || skillsDir.isBlank() ? Path.of("") : Path.of(skillsDir);
         try {
             Files.createDirectories(baseDir);
@@ -194,40 +157,56 @@ public class RemoteSkillUtil {
         } catch (IOException e) {
             throw new GitHubError("Failed to resolve local skills directory: " + baseDir, e);
         }
-        for (SkillFile file : result.files()) {
-            byte[] data = downloadFileFromGithub(tree, file.path(), token);
-            Loggers.AGENT.info("Uploading file to " + file.relativePath());
-
-            BaseFsOperation fs = getFsOperation();
-            if (fs == null) {
-                return "sys_operation is not available";
-            }
-
-            Path fullPath;
-            try {
-                fullPath = resolveSafeTarget(baseDir, file.relativePath().toString());
-            } catch (IOException e) {
-                throw new GitHubError("Failed to resolve safe target for " + file.relativePath(), e);
-            }
-            try {
-                fs.writeFile(
-                        fullPath.toString(),
-                        data,
-                        BaseFsOperation.FileMode.BYTES,
-                        true,
-                        false,
-                        false,
-                        true,
-                        "644",
-                        StandardCharsets.UTF_8.name(),
-                        null
-                ).toCompletableFuture().join();
-            } catch (CompletionException error) {
-                Throwable cause = error.getCause() == null ? error : error.getCause();
-                throw new GitHubError("failed to write " + fullPath, cause);
-            }
+        Map<Path, byte[]> verified = downloadVerifiedFiles(adapter, result);
+        for (Map.Entry<Path, byte[]> file : verified.entrySet()) {
+            writeVerifiedFile(fs, baseDir, file.getKey(), file.getValue());
         }
-        return skillPaths;
+        return result.ids.keySet().stream().map(Path::of).toList();
+    }
+
+    private static Map<Path, byte[]> downloadVerifiedFiles(GitHubSkillRepository adapter,
+            GitHubSkillRepository.Selection selection) {
+        // Verify the complete selection before writing into a caller-owned scan root.
+        Map<Path, byte[]> verified = new LinkedHashMap<>();
+        long total = 0L;
+        for (GitHubSkillRepository.Blob blob : selection.blobs) {
+            byte[] data = adapter.readBlob(selection, blob);
+            total += data.length;
+            if (total > 100L * 1024 * 1024 || verified.size() >= 10000) {
+                throw new GitHubError("Remote skill download limit exceeded");
+            }
+            verified.put(blob.relative(), data);
+        }
+        return verified;
+    }
+
+    private static void writeVerifiedFile(BaseFsOperation fs, Path baseDir, Path relativePath, byte[] content) {
+        Path fullPath;
+        try {
+            fullPath = resolveSafeTarget(baseDir, relativePath.toString());
+        } catch (IOException e) {
+            throw new GitHubError("Failed to resolve safe target for " + relativePath, e);
+        }
+        try {
+            var written = fs.writeFile(
+                    fullPath.toString(),
+                    content,
+                    BaseFsOperation.FileMode.BYTES,
+                    true,
+                    false,
+                    false,
+                    true,
+                    "644",
+                    StandardCharsets.UTF_8.name(),
+                    null
+            ).toCompletableFuture().join();
+            if (written == null || written.getCode() != 0) {
+                throw new GitHubError("Failed to write verified skill file " + fullPath);
+            }
+        } catch (CompletionException error) {
+            Throwable cause = error.getCause() == null ? error : error.getCause();
+            throw new GitHubError("failed to write " + fullPath, cause);
+        }
     }
 
     /**
@@ -296,48 +275,14 @@ public class RemoteSkillUtil {
         return fsResolver.apply(sysOperationId);
     }
 
-    private ListedFiles listGithubFilesResult(GitHubTree tree, String token) {
-        GitHubTree searchTree = tree.cloneTree();
-        Path directory = stripRoot(searchTree.getDirectory());
-        searchTree.setDirectory(directory);
-        return recursivelyListGithubFiles(searchTree, Path.of(""), token);
+    private GitHubSkillRepository adapter(GitHubTree tree, String token) {
+        return new GitHubSkillRepository(tree, SKILLS_DIR, () -> token, this);
     }
 
-    private ListedFiles recursivelyListGithubFiles(GitHubTree tree, Path currentDirectory, String token) {
+    JsonNode query(GitHubTree tree, String endpoint, String ref, String token, boolean isRecursive) {
         String url = githubApi + "/repos/" + encodePathPart(tree.getRepoOwner()) + "/"
-                + encodePathPart(tree.getRepoName()) + "/git/trees/" + encodePathPart(tree.getTreeRef());
-        Path relativeDirectory = tree.getDirectory() == null ? Path.of("") : tree.getDirectory();
-
-        if (isEmptyPath(relativeDirectory)) {
-            JsonNode data = readGitHubJson(url, token, Map.of("recursive", "492"));
-            List<GitHubBlob> files = new ArrayList<>();
-            for (JsonNode item : data.path("tree")) {
-                if (!"blob".equals(item.path("type").asText())) {
-                    continue;
-                }
-                Path resolved = currentDirectory.resolve(item.path("path").asText()).normalize();
-                files.add(new GitHubBlob(toGithubPath(resolved)));
-            }
-            return new ListedFiles(files, data.path("truncated").asBoolean(false));
-        }
-
-        JsonNode data = readGitHubJson(url, token, Map.of());
-        String nextDirectory = relativeDirectory.getName(0).toString();
-        Path remainderDirectory = relativeDirectory.getNameCount() > 1
-                ? relativeDirectory.subpath(1, relativeDirectory.getNameCount())
-                : Path.of("");
-
-        for (JsonNode item : data.path("tree")) {
-            if (!"tree".equals(item.path("type").asText()) || !nextDirectory.equals(item.path("path").asText())) {
-                continue;
-            }
-            GitHubTree nextTree = tree.cloneTree();
-            nextTree.setTreeRef(item.path("sha").asText());
-            nextTree.setDirectory(remainderDirectory);
-            return recursivelyListGithubFiles(nextTree, currentDirectory.resolve(nextDirectory), token);
-        }
-
-        throw new GitHubError("Directory " + nextDirectory + " not found in " + currentDirectory);
+                + encodePathPart(tree.getRepoName()) + "/" + endpoint + encodePathPart(ref);
+        return readGitHubJson(url, token, isRecursive ? Map.of("recursive", "1") : Map.of());
     }
 
     private JsonNode readGitHubJson(String url, String token, Map<String, String> params) {
@@ -346,7 +291,8 @@ public class RemoteSkillUtil {
         try {
             JsonNode data = JSON.readTree(response.body());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new GitHubError(data.path("message").asText("HTTP " + response.statusCode()));
+                throw new GitHubError("HTTP " + response.statusCode() + " resolving " + url + ": "
+                        + data.path("message").asText("GitHub API error"));
             }
             if (data.has("message")) {
                 throw new GitHubError(data.path("message").asText());
@@ -392,15 +338,6 @@ public class RemoteSkillUtil {
         }
     }
 
-    private static void addSkillFile(List<SkillFile> fileList,
-                                     GitHubBlob file,
-                                     Path baseSkillPath,
-                                     Path parentDirectory) {
-        Path filePath = Path.of(file.path());
-        Path relativePath = baseSkillPath.resolve(parentDirectory.relativize(filePath)).normalize();
-        fileList.add(new SkillFile(file.path(), relativePath));
-    }
-
     private static BaseFsOperation resolveFsOperation(String sysOperationId) {
         try {
             Class<?> runnerType = Class.forName("com.openjiuwen.core.runner.Runner");
@@ -417,33 +354,6 @@ public class RemoteSkillUtil {
         } catch (ReflectiveOperationException error) {
             throw new GitHubError("failed to resolve sys_operation " + sysOperationId, error);
         }
-    }
-
-    private static Path resolveSkillPath(String skillsDir, Path relativePath) {
-        Path root = skillsDir == null || skillsDir.isBlank() ? Path.of("") : Path.of(skillsDir);
-        return root.resolve(relativePath).normalize();
-    }
-
-    private static Path stripRoot(Path directory) {
-        if (isEmptyPath(directory)) {
-            return Path.of("");
-        }
-        if (!directory.isAbsolute()) {
-            return directory == null ? Path.of("") : directory;
-        }
-        Path stripped = Path.of("");
-        for (int i = 0; i < directory.getNameCount(); i++) {
-            stripped = stripped.resolve(directory.getName(i).toString());
-        }
-        return stripped;
-    }
-
-    private static boolean isEmptyPath(Path path) {
-        return path == null || path.toString().isBlank();
-    }
-
-    private static String toGithubPath(Path path) {
-        return path.toString().replace('\\', '/');
     }
 
     private static String normalizeEndpoint(String endpoint) {
@@ -514,21 +424,25 @@ public class RemoteSkillUtil {
         }
     }
 
-    private record ListedFiles(List<GitHubBlob> files, boolean truncated) {
-        private ListedFiles {
-            files = List.copyOf(files);
-        }
-    }
-
     private record JavaHttpTransport(HttpClient httpClient) implements HttpTransport {
         @Override
         public HttpResult get(String url, Map<String, String> headers) throws IOException, InterruptedException {
-            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).GET();
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(java.time.Duration.ofSeconds(60)).GET();
             for (Map.Entry<String, String> entry : headers.entrySet()) {
                 builder.header(entry.getKey(), entry.getValue());
             }
-            HttpResponse<byte[]> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
-            return new HttpResult(response.statusCode(), response.body());
+            HttpResponse<java.io.InputStream> response = httpClient.send(builder.build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
+            try (var input = response.body()) {
+                int limit = ACCEPT_GITHUB_RAW.equals(headers.get("Accept"))
+                        ? CandidateFiles.MAX_FILE_BYTES : 16 * 1024 * 1024;
+                byte[] body = input.readNBytes(limit + 1);
+                if (body.length > limit) {
+                    throw new IOException("GitHub response exceeds size limit");
+                }
+                return new HttpResult(response.statusCode(), body);
+            }
         }
     }
 }

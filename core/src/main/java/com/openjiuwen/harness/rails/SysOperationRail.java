@@ -61,6 +61,17 @@ public class SysOperationRail extends DeepAgentRail {
         setPriority(PRIORITY);
     }
 
+    /**
+     * Copies the tool configuration so that each child owns its tool registrations.
+     *
+     * @return an uninitialized rail
+     */
+    public SysOperationRail copyForSubagent() {
+        var copy = new SysOperationRail(withCodeTool, readOnly, enableReadImageMultimodal);
+        copy.setPriority(getPriority());
+        return copy;
+    }
+
     @Override
     public void init(DeepAgent agent) {
         Object explicitSysOperation = getSysOperation();
@@ -73,10 +84,11 @@ public class SysOperationRail extends DeepAgentRail {
 
         String workspaceRoot = resolveWorkspaceRoot(agent);
         boolean readImageMultimodal = resolveReadImageMultimodal(agent);
-        String agentId = resolveAgentId(agent);
-        SysOperation operation = typedSysOperation();
-
-        addTool(new FilesystemTools.ReadFileTool(workspaceRoot, readImageMultimodal),
+        String agentId = agent != null && agent.deepConfig() != null && agent.deepConfig().getSkillSandbox() != null
+                ? UUID.randomUUID().toString() : resolveAgentId(agent);
+        java.util.function.Supplier<SysOperation> skillSandbox =
+                agent == null ? () -> null : () -> agent.currentSkillSandboxOperation().orElse(null);
+        addTool(new FilesystemTools.ReadFileTool(workspaceRoot, readImageMultimodal, skillSandbox),
                 "read_file", "ReadFileTool", agentId);
         if (!readOnly) {
             addTool(new FilesystemTools.WriteFileTool(workspaceRoot), "write_file", "WriteFileTool", agentId);
@@ -85,7 +97,8 @@ public class SysOperationRail extends DeepAgentRail {
         addTool(new FilesystemTools.GlobTool(workspaceRoot), "glob", "GlobTool", agentId);
         addTool(new FilesystemTools.ListDirTool(workspaceRoot), "list_files", "ListDirTool", agentId);
         addTool(new FilesystemTools.GrepTool(workspaceRoot), "grep", "GrepTool", agentId);
-        addTool(new BashTool(operation, PermissionMode.AUTO), "bash", "BashTool", agentId);
+        SysOperation operation = typedSysOperation();
+        addTool(new BashTool(operation, PermissionMode.AUTO, skillSandbox), "bash", "BashTool", agentId);
         if (isWindows()) {
             addTool(new PowerShellTool(operation), "powershell", "PowerShellTool", agentId);
         }
