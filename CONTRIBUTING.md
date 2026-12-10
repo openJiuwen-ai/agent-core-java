@@ -91,6 +91,21 @@ Claude Code plugin that shortens assistant replies to reduce output tokens.
 The guide covers local installation, configuration, and verification.
 [Caveman setup guide](.claude/skills/caveman-install/SKILL.md)
 
+### Test Result Analysis
+
+PR !602 proposes these skills and documents their input and report formats.
+[Skill definitions in PR !602](https://gitcode.com/openJiuwen/agent-core-java/merge_requests/602)
+
+- `perf-analysis` compares throughput, success rates, and latency percentiles
+  across concurrency levels in `special-test-runtime` load tests. It identifies
+  where throughput levels off and flags regressions against a comparable baseline.
+- `soak-analysis` checks whether a long-running `special-test-runtime` test ran
+  for its planned duration. It tracks success rates, heap use, thread counts,
+  and garbage collection over time to surface potential stability issues.
+- `shallow-failure-analysis` uses CI failure logs or Maven Surefire XML for
+  initial triage. When many tests fail, it groups cases by reported cause and
+  cites evidence for likely SDK regressions, test defects, or environment issues.
+
 ## Documentation
 
 - User-facing guides live under `documents/zh/`. Update the relevant page and [documents/zh/SUMMARY.md](documents/zh/SUMMARY.md) when adding a new topic.
