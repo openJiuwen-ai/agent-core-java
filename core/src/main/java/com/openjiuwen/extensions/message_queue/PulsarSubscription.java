@@ -28,6 +28,8 @@ import java.util.concurrent.TimeoutException;
 public class PulsarSubscription extends SubscriptionBase {
     private static final Logger LOGGER = LoggerFactory.getLogger(PulsarSubscription.class);
     private static final Duration RECEIVE_TIMEOUT = Duration.ofSeconds(1);
+    private static final int DEFAULT_PREFETCH = 32;
+    private static final long PAUSED_POLL_INTERVAL_MILLIS = 50L;
 
     private final String topic;
     private final MessageQueuePulsar.PulsarConsumer consumer;
@@ -36,6 +38,8 @@ public class PulsarSubscription extends SubscriptionBase {
     private AsyncMessageHandler<Object, Object> handler;
     private Future<?> task;
     private volatile boolean active;
+    private volatile boolean isPaused;
+    private volatile int prefetch = DEFAULT_PREFETCH;
 
     public PulsarSubscription(String topic, MessageQueuePulsar.PulsarConsumer consumer, ExecutorService executor) {
         this.topic = topic;
@@ -84,10 +88,70 @@ public class PulsarSubscription extends SubscriptionBase {
         return active;
     }
 
+    @Override
+    public void pause() {
+        isPaused = true;
+        consumer.pause();
+    }
+
+    @Override
+    public void resume() {
+        isPaused = false;
+        consumer.resume();
+    }
+
+    @Override
+    public boolean isPaused() {
+        return isPaused;
+    }
+
+    @Override
+    public void setPrefetch(int prefetch) {
+        this.prefetch = Math.max(0, prefetch);
+        if (this.prefetch == 0) {
+            pause();
+        }
+    }
+
+    @Override
+    public int getPrefetch() {
+        return prefetch;
+    }
+
+    /**
+     * Local messages the Pulsar consumer has pulled but not yet delivered.
+     *
+     * <p>Returns {@code 0} when the consumer cannot report a depth, so a health
+     * probe keeps running.</p>
+     *
+     * @return non-negative unconsumed count
+     */
+    @Override
+    public int queuedDepth() {
+        try {
+            int depth = consumer.getNumMessagesInQueue();
+            if (depth < 0) {
+                return 0;
+            }
+            return depth;
+        } catch (IllegalStateException | UnsupportedOperationException exception) {
+            LOGGER.warn("[PulsarSubscription] queued depth unavailable topic={}: {}",
+                    topic, exception.getMessage());
+            return 0;
+        }
+    }
+
     private void consumeLoop() {
         while (active) {
             try {
+                if (isPaused) {
+                    TimeUnit.MILLISECONDS.sleep(PAUSED_POLL_INTERVAL_MILLIS);
+                    continue;
+                }
                 MessageQueuePulsar.PulsarMessage message = consumer.receive(RECEIVE_TIMEOUT.toMillis());
+                // receive() already pulled this message from the broker: deliver and acknowledge it
+                // even when a pause arrived meanwhile, otherwise it only comes back on redelivery
+                // (persistent topics) or is lost outright (non-persistent).
                 DmqMessage payload = MessageSerializer.deserializeMessage(message.data());
                 LOGGER.info("[PulsarSubscription] Received message, topic={}, message_id={}, type:{}",
                         topic, payload.getMessageId(), payload.getClass().getSimpleName());
