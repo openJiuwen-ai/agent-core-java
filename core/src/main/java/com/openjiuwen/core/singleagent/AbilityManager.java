@@ -19,6 +19,7 @@ import com.openjiuwen.core.foundation.tool.ExternalTool;
 import com.openjiuwen.harness.tools.ToolOutput;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.ToolCard;
+import com.openjiuwen.core.foundation.tool.function.LocalFunction;
 import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
 import com.openjiuwen.core.multitenant.TenantContext;
@@ -37,6 +38,7 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackEvent;
 import com.openjiuwen.core.singleagent.rail.ForceFinishRequest;
 import com.openjiuwen.core.singleagent.rail.Rails;
+import com.openjiuwen.core.singleagent.rail.ToolBodyExecutionIdentity;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetContext;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetState;
@@ -645,6 +647,7 @@ public class AbilityManager {
         inputs.setToolName(toolCall.getName() == null ? "" : toolCall.getName());
         inputs.setToolArgs(toolCall.getArguments());
         AgentCallbackContext toolCtx = new AgentCallbackContext(parent.getAgent());
+        toolCtx.inheritToolBodySequence(parent);
         toolCtx.setInputs(inputs);
         toolCtx.setConfig(parent.getConfig());
         if (session instanceof AgentSessionApi agentSession) {
@@ -738,7 +741,7 @@ public class AbilityManager {
         Optional<RunBudgetState> displacedBudget = isBudgetAttached
                 ? RunBudgetContext.attach(budgetState.get()) : Optional.empty();
         try {
-            ExecutionResult result = executeOne(toolCall, resolver, effectiveSession, tag);
+            ExecutionResult result = executeOne(toolCall, resolver, effectiveSession, tag, toolCtx);
             if (toolCtx.getInputs() instanceof ToolCallInputs inputs) {
                 inputs.setToolCall(toolCall);
                 inputs.setToolName(toolCall.getName());
@@ -912,6 +915,11 @@ public class AbilityManager {
     }
 
     private ExecutionResult executeOne(ToolCall toolCall, ToolResolver resolver, Object session, Object tag) {
+        return executeOne(toolCall, resolver, session, tag, null);
+    }
+
+    private ExecutionResult executeOne(ToolCall toolCall, ToolResolver resolver, Object session, Object tag,
+                                       AgentCallbackContext toolContext) {
         if (toolCall == null) {
             return new ExecutionResult(null, null);
         }
@@ -925,15 +933,12 @@ public class AbilityManager {
         }
         Optional<Tool> sessionTool = resolveSessionTool(toolCall.getName(), session);
         if (sessionTool.isPresent()) {
-            Object parsedArguments;
-            try {
-                parsedArguments = parseToolArguments(toolCall.getArguments());
-            } catch (IllegalArgumentException exception) {
-                throw AbilityExecutionError.of(toolCall, exception.getMessage(), exception);
-            }
+            Object parsedArguments = parseCallArguments(toolCall);
             Tool tool = sessionTool.get();
             ToolCard card = tool.getCard();
-            return invokeRegisteredTool(tool, card, toolCall, parsedArguments, session);
+            ToolBodyExecutionIdentity identity = toolContext != null && tool instanceof LocalFunction
+                    ? toolContext.reserveToolBodyIdentity(toolCall) : null;
+            return invokeRegisteredTool(new RegisteredTool(tool, card, identity), toolCall, parsedArguments, session);
         }
         if (resolver != null) {
             Optional<Tool> resolved = resolver.resolve(toolCall);
@@ -953,12 +958,11 @@ public class AbilityManager {
                                 + "' is not allowed for server '" + mcpScope.serverId() + "'");
             }
         }
-        Object parsedArguments;
-        try {
-            parsedArguments = parseToolArguments(toolCall.getArguments());
-        } catch (IllegalArgumentException exception) {
-            throw AbilityExecutionError.of(toolCall, exception.getMessage(), exception);
-        }
+        return executeRegisteredAbility(toolCall, session, tag);
+    }
+
+    private ExecutionResult executeRegisteredAbility(ToolCall toolCall, Object session, Object tag) {
+        Object parsedArguments = parseCallArguments(toolCall);
         String toolName = toolCall.getName();
         if (tools.containsKey(toolName)) {
             ToolCard toolCard = tools.get(toolName);
@@ -983,6 +987,14 @@ public class AbilityManager {
             throw AbilityExecutionError.of(toolCall, "Ability not found in resource_mgr: " + toolName);
         }
         return invokeRegisteredTool(fallback, fallback.getCard(), toolCall, parsedArguments, session);
+    }
+
+    private Object parseCallArguments(ToolCall toolCall) {
+        try {
+            return parseToolArguments(toolCall.getArguments());
+        } catch (IllegalArgumentException exception) {
+            throw AbilityExecutionError.of(toolCall, exception.getMessage(), exception);
+        }
     }
 
     private ExecutionResult executeWorkflow(WorkflowCard workflowCard, ToolCall toolCall, Object toolArgs,
@@ -1103,8 +1115,14 @@ public class AbilityManager {
 
     private ExecutionResult invokeRegisteredTool(Tool tool, ToolCard toolCard, ToolCall toolCall,
                                                  Object parsedArguments, Object session) {
+        return invokeRegisteredTool(new RegisteredTool(tool, toolCard, null), toolCall, parsedArguments, session);
+    }
+
+    private ExecutionResult invokeRegisteredTool(RegisteredTool registered, ToolCall toolCall,
+                                                 Object parsedArguments, Object session) {
+        Tool tool = registered.tool();
         Map<String, Object> inputs = parsedArguments instanceof Map<?, ?> map ? stringObjectMap(map) : Map.of();
-        Double callTimeout = resolveCallTimeout(toolCard);
+        Double callTimeout = resolveCallTimeout(registered.card());
         if (callTimeout == null) {
             callTimeout = MAX_TOOL_CALL_TIMEOUT_HARD_LIMIT;
         }
@@ -1115,7 +1133,7 @@ public class AbilityManager {
             callTimeout = remainingBudget.getAsDouble();
         }
         try {
-            Object result = invokeWithTimeout(tool, inputs, session, callTimeout);
+            Object result = invokeWithTimeout(tool, inputs, session, callTimeout, registered.identity());
             logSuccessfulToolResult(toolCall.getName(), result);
             return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
                     toolCall.getId(), toolCall.getName()));
@@ -1154,16 +1172,18 @@ public class AbilityManager {
         }
     }
 
-    private static Object invokeWithTimeout(Tool tool, Map<String, Object> inputs, Object session, double timeoutSeconds)
+    private static Object invokeWithTimeout(
+            Tool tool, Map<String, Object> inputs, Object session, double timeoutSeconds,
+            ToolBodyExecutionIdentity identity)
             throws TimeoutException {
         long timeoutMillis = Math.max(1L, (long) Math.ceil(timeoutSeconds * 1000.0D));
         // Always submit asynchronously so orTimeout can fire while the tool body runs.
         // Hop off the current shared pool when already on it, to avoid same-pool join deadlock.
         CompletableFuture<Object> future;
         if (isBackgroundWorkerThread()) {
-            future = OpenJiuwenExecutors.supplyToolCallAsync(() -> invokeTool(tool, inputs, session));
+            future = OpenJiuwenExecutors.supplyToolCallAsync(() -> invokeTool(tool, inputs, session, identity));
         } else {
-            future = OpenJiuwenExecutors.supplyBackgroundAsync(() -> invokeTool(tool, inputs, session));
+            future = OpenJiuwenExecutors.supplyBackgroundAsync(() -> invokeTool(tool, inputs, session, identity));
         }
         return joinTimedInvoke(future, timeoutMillis);
     }
@@ -1198,7 +1218,8 @@ public class AbilityManager {
         return new IllegalStateException(cause.getMessage(), cause);
     }
 
-    private static Object invokeTool(Tool tool, Map<String, Object> inputs, Object session) {
+    private static Object invokeTool(Tool tool, Map<String, Object> inputs, Object session,
+                                     ToolBodyExecutionIdentity identity) {
         Object previousSession = SessionContextHolder.getCurrentSession();
         if (previousSession == null && session != null) {
             SessionContextHolder.setCurrentSession(session);
@@ -1220,12 +1241,17 @@ public class AbilityManager {
             isTenantRebound = true;
         }
         try {
+            Map<String, Object> kwargs = invokeKwargs(session);
+            if (identity != null) {
+                kwargs = new LinkedHashMap<>(kwargs);
+                kwargs.put(ToolBodyExecutionIdentity.KWARG, identity);
+            }
             if (session instanceof AgentSessionApi agentSession) {
                 try (AutoCloseable ignored = ReActAgent.bindToolCancellation(agentSession)) {
-                    return tool.invoke(inputs, invokeKwargs(session));
+                    return tool.invoke(inputs, kwargs);
                 }
             }
-            return tool.invoke(inputs, invokeKwargs(session));
+            return tool.invoke(inputs, kwargs);
         } catch (ToolInterruptException interrupt) {
             throw interrupt;
         } catch (RuntimeException exception) {
@@ -2102,6 +2128,9 @@ public class AbilityManager {
         } catch (NumberFormatException ignored) {
             return fallback;
         }
+    }
+
+    private record RegisteredTool(Tool tool, ToolCard card, ToolBodyExecutionIdentity identity) {
     }
 
     private record McpToolScope(String serverId, String underlyingName) {
