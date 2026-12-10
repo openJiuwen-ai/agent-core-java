@@ -8,7 +8,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /**
  * Mirrors Python's {@code InMemorySandboxStore} in
@@ -17,6 +19,12 @@ import java.util.Optional;
 public final class InMemorySandboxStore extends AbstractSandboxStore {
 
     private final Map<String, SandboxRecord> records = new LinkedHashMap<>();
+
+    @Override
+    Optional<Object> generationIdentity(SandboxRecord record) {
+        // Replacing an entry with a byte-for-byte equivalent new object is still a new generation.
+        return Optional.of(record);
+    }
 
     @Override
     public synchronized Optional<SandboxRecord> get(String key) {
@@ -42,6 +50,13 @@ public final class InMemorySandboxStore extends AbstractSandboxStore {
 
     @Override
     public synchronized List<SandboxRecord> evictExpired(int idleTtlSeconds, double now) {
+        return evictExpired(idleTtlSeconds, now, key -> true);
+    }
+
+    @Override
+    public synchronized List<SandboxRecord> evictExpired(
+            int idleTtlSeconds, double now, Predicate<String> mayEvict) {
+        Objects.requireNonNull(mayEvict, "mayEvict");
         List<String> expiredKeys = new ArrayList<>();
         for (Map.Entry<String, SandboxRecord> entry : records.entrySet()) {
             if ((now - entry.getValue().getLastUsedTs()) > idleTtlSeconds) {
@@ -51,7 +66,13 @@ public final class InMemorySandboxStore extends AbstractSandboxStore {
 
         List<SandboxRecord> expiredRecords = new ArrayList<>(expiredKeys.size());
         for (String key : expiredKeys) {
-            expiredRecords.add(records.remove(key));
+            if (!mayEvict.test(key)) {
+                continue;
+            }
+            SandboxRecord removed = records.remove(key);
+            if (removed != null) {
+                expiredRecords.add(removed);
+            }
         }
         return expiredRecords;
     }

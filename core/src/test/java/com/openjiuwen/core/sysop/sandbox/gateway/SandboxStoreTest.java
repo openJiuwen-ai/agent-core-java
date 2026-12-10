@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -85,5 +87,66 @@ class SandboxStoreTest {
         assertEquals(List.of(expired), store.evictExpired(10, 101.0d));
         assertSame(exact, store.get("exact").orElseThrow());
         assertTrue(store.get("expired").isEmpty());
+    }
+
+    @Test
+    void evictExpiredPredicateSkipsKeysBeforeRemoval() {
+        InMemorySandboxStore store = new InMemorySandboxStore();
+        SandboxRecord skipped = new SandboxRecord("skipped", "u1", SandboxStatus.RUNNING, "l1", "s1", "c1", 0.0d, 50.0d, Map.of());
+        SandboxRecord removed = new SandboxRecord("removed", "u2", SandboxStatus.RUNNING, "l2", "s2", "c2", 0.0d, 50.0d, Map.of());
+        store.set("skipped", skipped);
+        store.set("removed", removed);
+
+        List<SandboxRecord> evicted = store.evictExpired(10, 101.0d, key -> !"skipped".equals(key));
+
+        assertEquals(List.of(removed), evicted);
+        assertSame(skipped, store.get("skipped").orElseThrow());
+        assertTrue(store.get("removed").isEmpty());
+    }
+
+    @Test
+    void legacyStoreWithoutPredicateSupportSkipsGuardedEviction() {
+        AtomicInteger predicateCalls = new AtomicInteger();
+        LegacySandboxStore store = new LegacySandboxStore();
+
+        List<SandboxRecord> evicted = store.evictExpired(10, 101.0d, key -> {
+            predicateCalls.incrementAndGet();
+            return true;
+        });
+
+        assertTrue(evicted.isEmpty());
+        assertEquals(0, predicateCalls.get());
+        assertEquals(0, store.unguardedEvictionCalls);
+    }
+
+    private static final class LegacySandboxStore extends AbstractSandboxStore {
+
+        private int unguardedEvictionCalls;
+
+        @Override
+        public Optional<SandboxRecord> get(String key) {
+            return Optional.empty();
+        }
+
+        @Override
+        public void set(String key, SandboxRecord record) {
+            // This compatibility fixture does not need to retain records.
+        }
+
+        @Override
+        public Optional<SandboxRecord> hdel(String key) {
+            return Optional.empty();
+        }
+
+        @Override
+        public List<SandboxRecord> flushdb() {
+            return List.of();
+        }
+
+        @Override
+        public List<SandboxRecord> evictExpired(int idleTtlSeconds, double now) {
+            unguardedEvictionCalls++;
+            return List.of();
+        }
     }
 }
