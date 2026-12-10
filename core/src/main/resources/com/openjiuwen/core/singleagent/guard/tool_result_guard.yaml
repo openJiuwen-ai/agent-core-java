@@ -1,0 +1,13 @@
+# Tool-result context-poisoning guard (issue #338).
+#
+# Single control surface for the guard. A tool whose name is listed in
+# trusted_tools is declared trusted: its results bypass the guard pipeline.
+# Every other tool, local tools included, is sanitized and wrapped as
+# untrusted content before entering the model context.
+enabled: true
+
+# Tool names whose results are declared trusted. Names must match the tool
+# name the model calls (ToolCard name). Nothing is trusted by default.
+# trusted_tools:
+#   - my_internal_tool
+trusted_tools: []
