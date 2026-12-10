@@ -568,12 +568,13 @@ public class StdioClient implements McpClient {
                 }
                 closed = true;
                 closeQuietly(stdin);
-                closeQuietly(stdout);
+                // Closing a native stdout pipe can block while its reader is active; terminate the child first.
                 process.destroy();
                 if (!waitForExit() && process.isAlive()) {
                     process.destroyForcibly();
                     waitForExit();
                 }
+                closeQuietly(stdout);
                 closeQuietly(stderr);
                 joinStderrDrain();
             }
