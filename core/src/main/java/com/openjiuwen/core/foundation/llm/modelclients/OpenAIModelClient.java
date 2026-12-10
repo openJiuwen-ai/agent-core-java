@@ -50,6 +50,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
+import java.math.BigDecimal;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -2940,17 +2941,18 @@ public class OpenAIModelClient extends BaseModelClient
     }
 
     private static OptionalInt optionalIntValue(Object value) {
-        return value == null ? OptionalInt.empty() : OptionalInt.of(intValue(value));
-    }
-
-    private static int intValue(Object value) {
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
         if (value == null) {
-            return 0;
+            return OptionalInt.empty();
         }
-        return Integer.parseInt(String.valueOf(value));
+        try {
+            int tokens = value instanceof Number number
+                    ? new BigDecimal(number.toString()).intValueExact()
+                    : Integer.parseInt(String.valueOf(value));
+            return tokens < 0 ? OptionalInt.empty() : OptionalInt.of(tokens);
+        } catch (NumberFormatException | ArithmeticException ignored) {
+            // Invalid optional usage fields should not abort an otherwise valid response.
+            return OptionalInt.empty();
+        }
     }
 
     private static String errorDetail(Exception exception) {
