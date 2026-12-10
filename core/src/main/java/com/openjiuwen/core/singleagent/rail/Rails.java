@@ -31,6 +31,7 @@ public final class Rails {
         EVENT_METHOD_MAP.put(AgentCallbackEvent.ON_TOOL_EXCEPTION, "on_tool_exception");
         EVENT_METHOD_MAP.put(AgentCallbackEvent.BEFORE_TASK_ITERATION, "before_task_iteration");
         EVENT_METHOD_MAP.put(AgentCallbackEvent.AFTER_TASK_ITERATION, "after_task_iteration");
+        EVENT_METHOD_MAP.put(AgentCallbackEvent.ON_USER_MESSAGE, "on_user_message");
     }
 
     private Rails() {
@@ -56,6 +57,8 @@ public final class Rails {
             RuntimeException exceptionToRaise = null;
             boolean cancelled = false;
             boolean isFromOperation = false;
+            Object executed = null;
+            boolean executedOk = false;
             try {
                 context.setRetryAttempt(attempt);
                 RuntimeException preparationFailure = null;
@@ -75,7 +78,8 @@ public final class Rails {
                 if (preparationFailure != null) {
                     throw preparationFailure;
                 }
-                return operation.execute();
+                executed = operation.execute();
+                executedOk = true;
             } catch (CancellationException exception) {
                 clearModelRequestHeaders(context, before);
                 cancelled = true;
@@ -126,7 +130,26 @@ public final class Rails {
                     }
                 }
             }
+            if (executedOk) {
+                return preferRewrittenModelResponse(context, before, executed);
+            }
         }
+    }
+
+    /**
+     * Honor an {@code afterModelCall} rail that replaced {@link ModelCallInputs#getResponse()}.
+     * In-place edits of the original response object are already visible to the caller.
+     */
+    private static Object preferRewrittenModelResponse(AgentCallbackContext context, AgentCallbackEvent before,
+                                                       Object executed) {
+        if (before == AgentCallbackEvent.BEFORE_MODEL_CALL
+                && context != null
+                && context.getInputs() instanceof ModelCallInputs inputs
+                && inputs.getResponse() != null
+                && inputs.getResponse() != executed) {
+            return inputs.getResponse();
+        }
+        return executed;
     }
 
     private static Object consumeForceFinishResult(AgentCallbackContext context) {

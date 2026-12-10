@@ -43,6 +43,7 @@ public abstract class AgentRail {
         EVENT_METHOD_MAP.put(AgentCallbackEvent.ON_TOOL_EXCEPTION, "onToolException");
         EVENT_METHOD_MAP.put(AgentCallbackEvent.BEFORE_TASK_ITERATION, "beforeTaskIteration");
         EVENT_METHOD_MAP.put(AgentCallbackEvent.AFTER_TASK_ITERATION, "afterTaskIteration");
+        EVENT_METHOD_MAP.put(AgentCallbackEvent.ON_USER_MESSAGE, "onUserMessage");
     }
 
     /** Execution priority; a higher value runs before lower-priority callbacks. */
@@ -203,6 +204,19 @@ public abstract class AgentRail {
      * @param context callback context
      */
     public void afterTaskIteration(AgentCallbackContext context) {
+    }
+
+    /**
+     * Called before one consumed input batch is written into the conversation.
+     *
+     * <p>{@code context.getInputs()} is a {@link UserMessageInputs}. Rails edit
+     * {@link UserMessageInputs#getParts()} in place: drop an entry, rewrite one,
+     * or insert context the model should read first. Whatever remains is joined
+     * with newlines into the user message.</p>
+     *
+     * @param context callback context
+     */
+    public void onUserMessage(AgentCallbackContext context) {
     }
 
     /**

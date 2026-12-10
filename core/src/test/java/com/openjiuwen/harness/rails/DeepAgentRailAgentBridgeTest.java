@@ -11,9 +11,11 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackEvent;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.core.singleagent.rail.UserMessageInputs;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -77,6 +79,10 @@ class DeepAgentRailAgentBridgeTest {
             @Override
             public void onToolException(AgentCallbackContext context) {
             }
+
+            @Override
+            public void onUserMessage(AgentCallbackContext context) {
+            }
         };
 
         assertThat(rail.getCallbacks())
@@ -86,7 +92,8 @@ class DeepAgentRailAgentBridgeTest {
                         AgentCallbackEvent.ON_MODEL_EXCEPTION,
                         AgentCallbackEvent.BEFORE_TOOL_CALL,
                         AgentCallbackEvent.AFTER_TOOL_CALL,
-                        AgentCallbackEvent.ON_TOOL_EXCEPTION)
+                        AgentCallbackEvent.ON_TOOL_EXCEPTION,
+                        AgentCallbackEvent.ON_USER_MESSAGE)
                 .doesNotContainKeys(
                         AgentCallbackEvent.BEFORE_INVOKE,
                         AgentCallbackEvent.AFTER_INVOKE,
@@ -197,6 +204,25 @@ class DeepAgentRailAgentBridgeTest {
         fire(rail, AgentCallbackEvent.BEFORE_MODEL_CALL, context);
 
         assertThat(messages.get()).isEqualTo(List.of("hello"));
+    }
+
+    @Test
+    void onUserMessageWritesReplacedPartsBack() {
+        DeepAgentRail rail = new DeepAgentRail() {
+            @Override
+            public void onUserMessage(CallbackContext ctx) {
+                ctx.put("parts", List.of("rewritten"));
+            }
+        };
+        rail.init(new DeepAgent());
+        AgentCallbackContext context = new AgentCallbackContext();
+        UserMessageInputs inputs = new UserMessageInputs(new ArrayList<>(List.of("original")), "query");
+        context.setInputs(inputs);
+
+        fire(rail, AgentCallbackEvent.ON_USER_MESSAGE, context);
+
+        assertThat(inputs.getParts()).containsExactly("rewritten");
+        assertThat(inputs.getSource()).isEqualTo("query");
     }
 
     private static void fire(DeepAgentRail rail, AgentCallbackEvent event, AgentCallbackContext context) {
