@@ -285,6 +285,9 @@ public final class HarnessFactory {
         return baseConfigBuilder(source, parts)
                 .extraPromptSections(new ArrayList<>(
                         source.getExtraPromptSections() != null ? source.getExtraPromptSections() : List.of()))
+                .skillSandbox(source.getSkillSandbox())
+                .remoteSkillRepositories(source.getRemoteSkillRepositories() == null
+                        ? List.of() : List.copyOf(source.getRemoteSkillRepositories()))
                 .skillDirectories(new ArrayList<>(
                         source.getSkillDirectories() != null ? source.getSkillDirectories() : List.of()))
                 .skillMode(source.getSkillMode())
@@ -508,7 +511,11 @@ public final class HarnessFactory {
                 .isTaskLoopEnabled(source.isEnableTaskLoop())
                 .tools(new ArrayList<>(tools))
                 .rails(subagentRails)
+                .remoteSkillRepositories(source.getRemoteSkillRepositories() == null
+                        ? List.of() : List.copyOf(source.getRemoteSkillRepositories()))
+                .skillSandbox(source.getSkillSandbox())
                 .mcps(new ArrayList<>(source.getMcps() != null ? source.getMcps() : List.of()))
+                .skillMode(source.getSkillMode())
                 .skillDirectories(new ArrayList<>(
                         source.getSkillDirectories() != null ? source.getSkillDirectories() : List.of()))
                 .skills(new ArrayList<>(source.getSkills() != null ? source.getSkills() : List.of()))
@@ -569,7 +576,8 @@ public final class HarnessFactory {
      * @since 0.1.7
      */
     private static boolean hasConfiguredSkills(DeepAgentConfig source) {
-        return (source.getSkillDirectories() != null && !source.getSkillDirectories().isEmpty())
+        return (source.getRemoteSkillRepositories() != null && !source.getRemoteSkillRepositories().isEmpty())
+                || (source.getSkillDirectories() != null && !source.getSkillDirectories().isEmpty())
                 || (source.getSkills() != null && !source.getSkills().isEmpty());
     }
 

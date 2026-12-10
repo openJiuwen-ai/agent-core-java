@@ -236,7 +236,8 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
                 normalizeTextContent(content, prependNewline, appendNewline)
                         .getBytes(Charset.forName(resolveEncoding(encoding))),
                 effectiveMode,
-                append);
+                append,
+                permissions);
     }
 
     @Override
@@ -261,7 +262,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
                     prependNewline,
                     appendNewline).getBytes(Charset.forName(resolveEncoding(encoding)));
         }
-        return writeInternal(path, raw, effectiveMode, append);
+        return writeInternal(path, raw, effectiveMode, append, permissions);
     }
 
     @Override
@@ -541,14 +542,23 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             String path,
             byte[] raw,
             String mode,
-            boolean append) {
+            boolean shouldAppend,
+            String permissions) {
         return CompletableFuture.supplyAsync(() -> {
             try {
+                String command = AioProviderSupport.filePermissionsCommand(path, permissions);
                 state.executeWithSandboxRetry(sandboxId -> {
-                    if (append) {
+                    if (shouldAppend) {
                         state.getClient().appendBytes(sandboxId, path, raw);
                     } else {
                         state.getClient().uploadBytes(sandboxId, path, raw);
+                    }
+                    if (!command.isEmpty()) {
+                        var result = state.getClient().exec(sandboxId, List.of("sh", "-c", command),
+                                null, null, null, null);
+                        if (JiuwenBoxProviderSupport.asInt(result.get("exit_code"), -1) != 0) {
+                            throw new IOException("Cannot apply file permissions to " + path);
+                        }
                     }
                     return null;
                 });

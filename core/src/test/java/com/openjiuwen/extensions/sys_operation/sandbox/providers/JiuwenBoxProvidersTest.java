@@ -5,6 +5,7 @@
 package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -74,6 +75,22 @@ class JiuwenBoxProvidersTest {
         assertSame(JiuwenBoxFsProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "fs"));
         assertSame(JiuwenBoxShellProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "shell"));
         assertSame(JiuwenBoxCodeProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "code"));
+    }
+
+    @Test
+    void fileWriteVerifiesModeInsideTheUploadSandbox() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String url = "http://127.0.0.1:" + server.getAddress().getPort();
+        var fs = new JiuwenBoxFsProvider(new SandboxEndpoint(url, null), gatewayConfig(url, Map.of()));
+        var data = fs.writeFile("/data", "x", "text", false, false, false, true, "644", null, null);
+        assertEquals(0, data.join().getCode());
+        assertTrue(state.permissionCommand.contains("chmod 644 -- '/data'"));
+        assertTrue(state.permissionCommand.contains("stat -c %a -- '/data'"));
+        state.forceNonZeroExit = true;
+        var script = fs.writeFile("/run", new byte[] {1}, "bytes", false, false, false, true, "755", null, null);
+        assertNotEquals(0, script.join().getCode());
+        assertTrue(state.permissionCommand.contains("chmod 755 -- '/run'"));
     }
 
     @Test
@@ -231,6 +248,7 @@ class JiuwenBoxProvidersTest {
         private final AtomicInteger upgradeHeaderRequests = new AtomicInteger();
         private final List<String> deletedSandboxIds = new ArrayList<>();
 
+        private volatile String permissionCommand;
         private volatile boolean forceNonZeroExit;
         private volatile String staleSandboxId;
 
@@ -295,6 +313,13 @@ class JiuwenBoxProvidersTest {
             List<String> command = new ArrayList<>();
             for (JsonNode node : body.path("command")) {
                 command.add(node.asText());
+            }
+            if (command.size() == 3 && command.get(2).startsWith("chmod ")) {
+                permissionCommand = command.get(2);
+                if (sandboxFiles.getOrDefault(sandboxId, Map.of()).isEmpty()) {
+                    writeJson(exchange, 200, Map.of("exit_code", 1));
+                    return;
+                }
             }
             if (forceNonZeroExit) {
                 writeJson(exchange, 200, Map.of("stdout", "", "stderr", "sandbox failed", "exit_code", 5));

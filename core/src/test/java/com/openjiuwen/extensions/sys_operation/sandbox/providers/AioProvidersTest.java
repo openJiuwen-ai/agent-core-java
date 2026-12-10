@@ -6,6 +6,7 @@ package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -58,6 +59,30 @@ class AioProvidersTest {
         assertSame(AioFsProvider.class, SandboxRegistry.getProviderCls("aio", "fs"));
         assertSame(AioShellProvider.class, SandboxRegistry.getProviderCls("aio", "shell"));
         assertSame(AioCodeProvider.class, SandboxRegistry.getProviderCls("aio", "code"));
+    }
+
+    @Test
+    void fileWriteRequiresSuccessfulTargetPermissions() throws Exception {
+        AtomicReference<String> command = new AtomicReference<>();
+        AtomicBoolean written = new AtomicBoolean();
+        server = startServer(exchange -> {
+            if ("/v1/file/write".equals(exchange.getRequestURI().getPath())) {
+                written.set(true);
+                writeJson(exchange, 200, Map.of("bytes_written", 1));
+            } else if ("/v1/shell/exec".equals(exchange.getRequestURI().getPath()) && written.getAndSet(false)) {
+                command.set(readJson(exchange).path("command").asText());
+                writeJson(exchange, 200, Map.of("exit_code", command.get().startsWith("chmod 755 ") ? 0 : 1));
+            } else {
+                writeJson(exchange, 404, Map.of());
+            }
+        });
+        var fs = new AioFsProvider(endpoint(), gatewayConfig());
+        var script = fs.writeFile("/a b", new byte[] {1}, "bytes", false, false, false, true, "755", null, null);
+        assertEquals(0, script.join().getCode());
+        assertTrue(command.get().contains("stat -c %a -- '/a b'"));
+        var data = fs.writeFile("/data", "x", "text", false, false, false, true, "644", null, null);
+        assertNotEquals(0, data.join().getCode());
+        assertTrue(command.get().startsWith("chmod 644 "));
     }
 
     @Test

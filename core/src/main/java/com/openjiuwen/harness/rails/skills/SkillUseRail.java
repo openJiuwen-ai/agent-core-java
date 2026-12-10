@@ -5,13 +5,20 @@
 package com.openjiuwen.harness.rails.skills;
 
 import com.openjiuwen.core.foundation.tool.Tool;
-import com.openjiuwen.core.sysop.SysOperation;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.prompts.PromptSection;
 import com.openjiuwen.core.singleagent.prompts.SystemPromptBuilder;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
+import com.openjiuwen.core.singleagent.skills.GitHubSkillRepository;
 import com.openjiuwen.core.singleagent.skills.GitHubTree;
 import com.openjiuwen.core.singleagent.skills.RemoteSkillUtil;
+import com.openjiuwen.core.singleagent.skills.repository.PreparedSkill;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillInstallation.Source;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillInstallation;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillRepository;
+import com.openjiuwen.core.singleagent.skills.repository.SkillSandboxTarget;
+import com.openjiuwen.core.sysop.OperationMode;
+import com.openjiuwen.core.sysop.SysOperation;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.prompts.sections.SectionName;
 import com.openjiuwen.harness.prompts.sections.SkillsSection;
@@ -41,6 +48,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Rail that manages skill prompt injection, local skill discovery and remote skill sync.
@@ -55,6 +63,10 @@ public class SkillUseRail extends DeepAgentRail {
             Set.of(SKILL_MODE_ALL, SKILL_MODE_AUTO_LIST);
 
     private final List<Path> skillDirs;
+    private List<Path> remoteRoots = List.of();
+    private List<RemoteSkillRepository> configuredSources = List.of();
+    private final RemoteSkillInstallation remoteInstallation = new RemoteSkillInstallation(this::mountRemoteSkills);
+    private CompletionStage<Void> initialPreparation;
     private final String skillMode;
     private final boolean enableCache;
     private final boolean includeTools;
@@ -193,6 +205,23 @@ public class SkillUseRail extends DeepAgentRail {
         this.remoteSkillSources = normalizeRemoteSources(remoteSkillSources);
     }
 
+    /**
+     * Copies the configured sources and filters for an independently initialized child agent.
+     *
+     * @return a rail with its own installation and tool state
+     */
+    public synchronized SkillUseRail copyForSubagent() {
+        List<String> dirs;
+        synchronized (skillStateLock) {
+            dirs = skillDirs.stream().map(Path::toString).toList();
+        }
+        var copy = new SkillUseRail(dirs, skillMode,
+                List.copyOf(enabledSkills), List.copyOf(disabledSkills), remoteSkillSources, enableCache, includeTools);
+        copy.configuredSources = configuredSources;
+        copy.setPriority(getPriority());
+        return copy;
+    }
+
     @Override
     public void init(DeepAgent agent) {
         super.init(agent);
@@ -200,10 +229,19 @@ public class SkillUseRail extends DeepAgentRail {
         if (agent != null && agent.deepConfig() != null) {
             language = agent.deepConfig().getLanguage();
         }
+        List<RemoteSkillRepository> sources = agent == null || agent.deepConfig() == null
+                || agent.deepConfig().getRemoteSkillRepositories() == null ? List.of()
+                : agent.deepConfig().getRemoteSkillRepositories();
+        List<RemoteSkillRepository> combined = new ArrayList<>(configuredSources);
+        combined.addAll(sources);
+        remoteInstallation.configureSandbox(agent == null || agent.deepConfig() == null ? null
+                : agent.deepConfig().getSkillSandbox());
+        setRemoteSources(combined);
         registerSkillTools(agent);
         registerFallbackTools(agent);
         syncRemoteSkills(agent);
         reloadSkills();
+        initialPreparation = remoteInstallation.prepare(false);
     }
 
     @Override
@@ -213,6 +251,14 @@ public class SkillUseRail extends DeepAgentRail {
                 if (registered instanceof Tool tool && ownedToolIds.contains(tool.getCard().getId())) {
                     agent.unregisterHarnessTool(tool);
                 }
+            }
+        }
+        remoteInstallation.detach();
+        initialPreparation = null;
+        synchronized (skillStateLock) {
+            if (!remoteRoots.isEmpty()) {
+                remoteRoots = List.of();
+                skills = scanSkills();
             }
         }
         ownedToolNames.clear();
@@ -231,7 +277,8 @@ public class SkillUseRail extends DeepAgentRail {
         if (ctx != null) {
             resolvedLanguage = String.valueOf(ctx.getValues().getOrDefault("language", language));
         }
-        applySkillsSection(ctx, buildSkillsSection(resolvedLanguage));
+        applySkillsSection(ctx, buildSkillsSection(resolvedLanguage, ctx == null ? currentSession()
+                : ctx.getValues().getOrDefault("session", currentSession())));
     }
 
     /**
@@ -248,7 +295,8 @@ public class SkillUseRail extends DeepAgentRail {
                 && context.getExtra().get("language") != null) {
             resolvedLanguage = String.valueOf(context.getExtra().get("language"));
         }
-        applySkillsSection(null, buildSkillsSection(resolvedLanguage));
+        applySkillsSection(null, buildSkillsSection(resolvedLanguage, context == null ? currentSession()
+                : context.getSession()));
     }
 
     public List<SkillDescriptor> getSkillsMeta() {
@@ -257,7 +305,7 @@ public class SkillUseRail extends DeepAgentRail {
 
     public List<String> getSkillDirs() {
         synchronized (skillStateLock) {
-            return skillDirs.stream().map(Path::toString).toList();
+            return scanRoots().stream().map(Path::toString).toList();
         }
     }
 
@@ -286,15 +334,156 @@ public class SkillUseRail extends DeepAgentRail {
         }
     }
 
+    private List<Path> scanRoots() {
+        List<Path> roots = new ArrayList<>(skillDirs);
+        roots.addAll(remoteRoots);
+        return roots;
+    }
+
+    /**
+     * Replaces the framework-managed sources for the next prepare or refresh.
+     *
+     * @param repositories remote sources in selection order
+     */
+    public synchronized void configureRemoteRepositories(List<RemoteSkillRepository> repositories) {
+        setRemoteSources(repositories);
+        configuredSources = List.copyOf(repositories);
+    }
+
+    private synchronized void setRemoteSources(List<RemoteSkillRepository> repositories) {
+        for (RemoteSkillRepository repo : repositories) {
+            if (repo instanceof GitHubSkillRepository github
+                    && remoteSkillSources.stream().anyMatch(old -> github.selects(old.toGitHubTree()))) {
+                throw new IllegalArgumentException("Duplicate legacy and remote GitHub skill source");
+            }
+        }
+        remoteInstallation.configure(repositories);
+        initialPreparation = null;
+    }
+
+    /**
+     * Prepares or refreshes the configured remote sources.
+     *
+     * @param shouldRefresh whether to recheck the remote repositories
+     * @return completion after the Rail updates discovery
+     */
+    public synchronized CompletionStage<Void> prepareRemoteSkills(boolean shouldRefresh) {
+        if (!shouldRefresh && initialPreparation != null) {
+            CompletionStage<Void> initial = initialPreparation;
+            initialPreparation = null;
+            return initial;
+        }
+        initialPreparation = null;
+        return remoteInstallation.prepare(shouldRefresh);
+    }
+
+    /**
+     * Installs the prepared remote skills into an authorized sandbox.
+     *
+     * @param target concrete sandbox authorized by the application
+     * @return completion after target files are verified
+     */
+    public CompletionStage<Void> ensureSkillsInstalledAsync(SkillSandboxTarget target) {
+        return remoteInstallation.ensure(target);
+    }
+
+    private Optional<String> executionDirectory(SkillDescriptor skill, Object session) {
+        return remoteInstallation.executionDirectory(Path.of(skill.directory()), session);
+    }
+
+    private String documentPath(SkillDescriptor skill, Object session) {
+        return executionDirectory(skill, session).map(path -> path + "/SKILL.md")
+                .orElseGet(() -> Path.of(skill.directory(), "SKILL.md").toString());
+    }
+
+    /**
+     * Looks up the Skill sandbox operation for the current session.
+     *
+     * @return the authorized, installed operation when a sandbox is configured
+     */
+    public Optional<SysOperation> currentSandboxOperation() {
+        return remoteInstallation.currentTarget(currentSession()).map(SkillSandboxTarget::operation);
+    }
+
+    private static Object currentSession() {
+        return com.openjiuwen.core.session.SessionContextHolder.getCurrentSession();
+    }
+
+    private List<SkillDescriptor> visibleSkills() {
+        return visibleSkills(currentSession());
+    }
+
+    private List<SkillDescriptor> visibleSkills(Object session) {
+        return skills.stream().map(skill -> executionDirectory(skill, session)
+                .map(dir -> new SkillDescriptor(skill.name(), skill.description(), dir, skill.metadata()))
+                .orElse(skill)).toList();
+    }
+
+    private void mountRemoteSkills(List<Source> previous, List<Source> candidate, boolean isSandbox)
+            throws IOException {
+        Map<String, PreparedSkill> expected = RemoteSkillInstallation.index(candidate);
+        for (PreparedSkill skill : expected.values()) {
+            if ((!enabledSkills.isEmpty() && !enabledSkills.contains(skill.name()))
+                    || disabledSkills.contains(skill.name())) {
+                throw new IllegalStateException("Required skill filtered by Rail: " + skill.name());
+            }
+            SysOperation op = getSysOperation() instanceof SysOperation sys ? sys : null;
+            if (!isSandbox && op != null && op.getMode() == OperationMode.SANDBOX) {
+                throw new IOException("Missing sandbox filesystem mapping for " + skill.directory());
+            }
+        }
+        synchronized (skillStateLock) {
+            List<Path> old = remoteRoots;
+            var oldCache = new LinkedHashMap<>(skillCache);
+            var oldTimes = new LinkedHashMap<>(skillUpdatedAt);
+            boolean isPublished = false;
+            remoteRoots = candidate.stream().map(source -> source.prepared().scanRoot()).toList();
+            try {
+                List<SkillDescriptor> scanned = scanSkills();
+                for (SkillDescriptor descriptor : skillCache.values()) {
+                    PreparedSkill item = expected.get(descriptor.name());
+                    if (item != null && !item.directory().equals(Path.of(descriptor.directory()))) {
+                        throw RemoteSkillInstallation.conflict(item, Path.of(descriptor.directory()));
+                    }
+                }
+                verifyMounted(scanned, expected);
+                skills = scanned;
+                isPublished = true;
+            } finally {
+                if (!isPublished) {
+                    remoteRoots = old;
+                    skillCache.clear();
+                    skillCache.putAll(oldCache);
+                    skillUpdatedAt.clear();
+                    skillUpdatedAt.putAll(oldTimes);
+                }
+            }
+        }
+    }
+
+    private static void verifyMounted(List<SkillDescriptor> scanned, Map<String, PreparedSkill> expected) {
+        Map<String, String> actual = new LinkedHashMap<>();
+        scanned.forEach(skill -> actual.put(skill.name(), skill.directory()));
+        for (PreparedSkill item : expected.values()) {
+            if (!item.directory().toString().equals(actual.get(item.name()))) {
+                throw new IllegalStateException("Rail cannot discover " + item.name() + " at " + item.directory());
+            }
+        }
+    }
+
     public void reloadSkills() {
         synchronized (skillStateLock) {
-            if (!enableCache) {
-                skillCache.clear();
-                skillUpdatedAt.clear();
-            }
-            refreshSkillsIncrementally();
-            skills = List.copyOf(filterSkills(collectSkillsInOrder()));
+            skills = scanSkills();
         }
+    }
+
+    private List<SkillDescriptor> scanSkills() {
+        if (!enableCache) {
+            skillCache.clear();
+            skillUpdatedAt.clear();
+        }
+        refreshSkillsIncrementally();
+        return List.copyOf(filterSkills(collectSkillsInOrder()));
     }
 
     public void clearSkills() {
@@ -371,7 +560,7 @@ public class SkillUseRail extends DeepAgentRail {
                             index++,
                             skill.name(),
                             getSkillDescription(skill),
-                            Path.of(skill.directory(), "SKILL.md").toString(),
+                            documentPath(skill, currentSession()),
                             skill.metadata()));
         }
         return SkillsSection.buildAllModeSkillPrompt(
@@ -388,7 +577,7 @@ public class SkillUseRail extends DeepAgentRail {
                 ctx.put(SectionName.SKILLS, null);
             } else {
                 ctx.put("skills_section", section.get());
-                ctx.put("skills", dumpSkills());
+                ctx.put("skills", dumpSkills(ctx.getValues().getOrDefault("session", currentSession())));
             }
         }
         SystemPromptBuilder builder = resolvePromptBuilder(ctx);
@@ -396,19 +585,30 @@ public class SkillUseRail extends DeepAgentRail {
             return;
         }
         builder.removeSection(SectionName.SKILLS);
-        section.ifPresent(builder::addSection);
+        if (remoteInstallation.usesSessionTargets() && section.isPresent()) {
+            var template = section.get();
+            builder.addSection(new PromptSection(template.getName(), Map.of(), template.getPriority()) {
+                @Override
+                public String render(String language) {
+                    return buildSkillsSection(language,
+                            currentSession()).map(value -> value.render(language)).orElse("");
+                }
+            });
+        } else {
+            section.ifPresent(builder::addSection);
+        }
     }
 
     private void registerSkillTools(DeepAgent agent) {
         if (agent == null) {
             return;
         }
-        SkillTool skillTool = new SkillTool(this::getSkillsMeta);
+        SkillTool skillTool = new SkillTool(this::getSkillsMeta, skill -> executionDirectory(skill, currentSession()));
         registerSkillToolInstance(agent, skillTool);
         if (!SKILL_MODE_AUTO_LIST.equals(skillMode)) {
             return;
         }
-        ListSkillTool listSkillTool = new ListSkillTool(this::getSkillsMeta);
+        ListSkillTool listSkillTool = new ListSkillTool(this::visibleSkills);
         registerSkillToolInstance(agent, listSkillTool);
     }
 
@@ -424,11 +624,12 @@ public class SkillUseRail extends DeepAgentRail {
         if (!shouldRegisterFallbackTools(agent)) {
             return;
         }
-        registerOwnedTool(agent, new FilesystemTools.ReadFileTool(resolveWorkspaceRoot(agent)));
+        registerOwnedTool(agent, new FilesystemTools.ReadFileTool(resolveWorkspaceRoot(agent), true,
+                () -> currentSandboxOperation().orElse(null)));
         registerOwnedTool(agent, new CodeTool(null));
         Object operation = getSysOperation();
         registerOwnedTool(agent, new BashTool(operation instanceof SysOperation sysOperation ? sysOperation : null,
-                PermissionMode.AUTO));
+                PermissionMode.AUTO, () -> currentSandboxOperation().orElse(null)));
     }
 
     private boolean shouldRegisterFallbackTools(DeepAgent agent) {
@@ -454,8 +655,17 @@ public class SkillUseRail extends DeepAgentRail {
         }
         String toolId = tool.getCard().getId();
         String toolName = tool.getCard().getName();
+        boolean hasSandbox = agent.deepConfig() != null && agent.deepConfig().getSkillSandbox() != null;
+        if (hasSandbox && (tool instanceof FilesystemTools.ReadFileTool || tool instanceof BashTool)) {
+            toolName = toolId;
+            tool.getCard().setName(toolName);
+        }
         if (isAbilityPresent(agent, toolName) || isAbilityPresent(agent, toolId)) {
             return;
+        }
+        if (hasSandbox) {
+            toolId = toolId + "-" + UUID.randomUUID();
+            tool.getCard().setId(toolId);
         }
         agent.registerTool(tool);
         ownedToolNames.add(toolName);
@@ -491,7 +701,7 @@ public class SkillUseRail extends DeepAgentRail {
         return null;
     }
 
-    private Optional<PromptSection> buildSkillsSection(String resolvedLanguage) {
+    private Optional<PromptSection> buildSkillsSection(String resolvedLanguage, Object session) {
         if (SKILL_MODE_ALL.equals(skillMode)) {
             List<String> lines = new ArrayList<>();
             int index = 0;
@@ -501,7 +711,7 @@ public class SkillUseRail extends DeepAgentRail {
                                 index++,
                                 skill.name(),
                                 getSkillDescription(skill),
-                                Path.of(skill.directory(), "SKILL.md").toString()));
+                                documentPath(skill, session)));
             }
             return SkillsSection.buildSkillsSection(
                     SkillsSection.buildSkillLines(lines), resolvedLanguage, SKILL_MODE_ALL);
@@ -520,7 +730,7 @@ public class SkillUseRail extends DeepAgentRail {
 
     private void refreshSkillsIncrementally() {
         Set<Path> discovered = new LinkedHashSet<>();
-        for (Path root : skillDirs) {
+        for (Path root : scanRoots()) {
             if (!Files.isDirectory(root)) {
                 continue;
             }
@@ -660,9 +870,9 @@ public class SkillUseRail extends DeepAgentRail {
         return result;
     }
 
-    private List<Map<String, Object>> dumpSkills() {
+    private List<Map<String, Object>> dumpSkills(Object session) {
         List<Map<String, Object>> result = new ArrayList<>();
-        for (SkillDescriptor skill : skills) {
+        for (SkillDescriptor skill : visibleSkills(session)) {
             result.add(skill.asMap());
         }
         return result;

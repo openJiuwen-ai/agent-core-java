@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -27,8 +28,22 @@ public class SkillTool extends AbstractHarnessTool {
 
     private final Supplier<List<SkillDescriptor>> skillsSupplier;
 
+    private final Function<SkillDescriptor, Optional<String>> executionDirectory;
+
     public SkillTool(Supplier<List<SkillDescriptor>> skillsSupplier) {
+        this(skillsSupplier, skill -> Optional.empty());
+    }
+
+    /**
+     * Creates a skill reader with separate host and execution paths.
+     *
+     * @param skillsSupplier supplies registered skills with their host paths
+     * @param executionDirectory resolves the sandbox path when available
+     */
+    public SkillTool(Supplier<List<SkillDescriptor>> skillsSupplier,
+            Function<SkillDescriptor, Optional<String>> executionDirectory) {
         super(toolCard("skill_tool", "skill_tool", "View the skill contents of a certain skill."));
+        this.executionDirectory = executionDirectory;
         this.skillsSupplier = skillsSupplier;
     }
 
@@ -42,16 +57,13 @@ public class SkillTool extends AbstractHarnessTool {
             requestedPath = inputs == null ? null : inputs.get("relative_file_path");
         }
         String relativePath = stringValue(requestedPath).trim();
-        Optional<SkillDescriptor> skill = getSkill(skillName, skillId, skillPath);
-        if (skill.isEmpty()) {
-            return ToolOutput.failure("Skill not found: " + skillName);
-        }
         try {
-            Skill skillModel = toSkillModel(skill.get());
-            Optional<String> content =
-                    isMainDocument(relativePath)
-                            ? SkillDocumentLoader.readMainDocument(skillModel)
-                            : SkillDocumentLoader.readRelativeDocument(skillModel, relativePath);
+            Optional<SkillDescriptor> skill = getSkill(skillName, skillId, skillPath);
+            if (skill.isEmpty()) {
+                return ToolOutput.failure("Skill not found: " + skillName);
+            }
+            String directory = executionDirectory.apply(skill.get()).orElseGet(skill.get()::directory);
+            Optional<String> content = readSkillContent(skill.get(), relativePath);
             if (content.isEmpty()) {
                 return ToolOutput.failure(
                         "Document not found: "
@@ -59,11 +71,18 @@ public class SkillTool extends AbstractHarnessTool {
             }
             return ToolOutput.success(
                     Map.of(
-                            "skill_directory", skill.get().directory(),
+                            "skill_directory", directory,
                             "skill_content", content.get()));
         } catch (Exception exception) {
             return ToolOutput.failure(exception.getMessage());
         }
+    }
+
+    private static Optional<String> readSkillContent(SkillDescriptor skill, String relativePath) throws IOException {
+        Skill skillModel = toSkillModel(skill);
+        return isMainDocument(relativePath)
+                ? SkillDocumentLoader.readMainDocument(skillModel)
+                : SkillDocumentLoader.readRelativeDocument(skillModel, relativePath);
     }
 
     private static boolean isMainDocument(String relativePath) {
@@ -126,7 +145,12 @@ public class SkillTool extends AbstractHarnessTool {
         return Optional.empty();
     }
 
-    private static boolean pathMatches(SkillDescriptor skill, String requestedPath) {
+    private boolean pathMatches(SkillDescriptor skill, String requestedPath) {
+        Optional<String> target = executionDirectory.apply(skill);
+        if (target.isPresent()) {
+            String directory = target.get();
+            return directory.equals(requestedPath) || (directory + "/SKILL.md").equals(requestedPath);
+        }
         if (skill.metadata() != null
                 && SkillSource.CLASSPATH
                         .value()
