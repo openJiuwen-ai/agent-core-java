@@ -273,12 +273,20 @@ public class PlaywrightClient implements McpClient {
      * {@code openjiuwen/core/foundation/tool/mcp/client/playwright_client.py}.
      */
     private static final class SdkTransportFactory implements TransportFactory {
+        private static final JacksonMcpJsonMapper JSON_MAPPER = new JacksonMcpJsonMapper(new ObjectMapper());
+
         @Override
         public TransportSession open(TransportType transportType, Object serverPath, McpServerConfig config,
                                      float timeout) {
+            ServerParameters parameters = transportType == TransportType.STDIO
+                    && serverPath instanceof ServerParameters value ? value : null;
+            if (transportType == TransportType.STDIO && parameters == null) {
+                throw new IllegalArgumentException(
+                        "STDIO transport requires ServerParameters, got: " + (serverPath == null
+                                ? "null" : serverPath.getClass().getName()));
+            }
             McpClientTransport transport = switch (transportType) {
-                case STDIO -> new StdioClientTransport((ServerParameters) serverPath,
-                        new JacksonMcpJsonMapper(new ObjectMapper()));
+                case STDIO -> new StdioClientTransport(parameters, JSON_MAPPER);
                 case SSE -> createSseTransport(String.valueOf(serverPath));
             };
             var builder = io.modelcontextprotocol.client.McpClient.sync(transport);
