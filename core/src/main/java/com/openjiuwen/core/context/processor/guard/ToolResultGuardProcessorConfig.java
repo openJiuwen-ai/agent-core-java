@@ -5,6 +5,7 @@
 package com.openjiuwen.core.context.processor.guard;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +23,7 @@ import java.util.function.Function;
  *
  * @since 2026-12-04
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class ToolResultGuardProcessorConfig {
     /** Master switch: {@code false} short-circuits the whole pipeline. */
     private boolean isEnabled = true;
@@ -29,9 +31,16 @@ public class ToolResultGuardProcessorConfig {
     /** Timeout of one guard-hook invocation in milliseconds. */
     private long timeoutMs = 2000L;
 
+    /** Upper bound of scanned tool-result content; over-limit fails closed. */
+    private long maxContentBytes = 1048576L;
+
     /** Resolves a tool name to its trusted declaration; null-safe. */
     @JsonIgnore
     private Function<String, Boolean> trustedLookup;
+
+    /** Guard hook carried by the assembling host; survives in-memory config passing. */
+    @JsonIgnore
+    private ToolResultGuardHook guardHook;
 
     /** Host exemption allowlist (tool names); veto-only, no pardon power. */
     private List<String> trustedTools = new ArrayList<>();
@@ -73,6 +82,27 @@ public class ToolResultGuardProcessorConfig {
     }
 
     /**
+     * Returns the content size limit of one guarded tool result.
+     *
+     * @return limit in bytes (character count approximates it); over-limit
+     *         content degrades to the fail-closed placeholder
+     */
+    public long getMaxContentBytes() {
+        return maxContentBytes;
+    }
+
+    /**
+     * Sets the content size limit of one guarded tool result (L2 §6.2):
+     * bounds the scan cost on extreme inputs; over-limit content fails
+     * closed instead of passing through unprocessed.
+     *
+     * @param maxContentBytes limit in bytes; non-positive falls back to 1 MiB
+     */
+    public void setMaxContentBytes(long maxContentBytes) {
+        this.maxContentBytes = maxContentBytes <= 0 ? 1048576L : maxContentBytes;
+    }
+
+    /**
      * Returns the name-to-trusted lookup function.
      *
      * @return lookup function or {@code null} when not injected
@@ -88,6 +118,25 @@ public class ToolResultGuardProcessorConfig {
      */
     public void setTrustedLookup(Function<String, Boolean> trustedLookup) {
         this.trustedLookup = trustedLookup;
+    }
+
+    /**
+     * Returns the guard hook carried by the assembling host.
+     *
+     * @return guard hook or {@code null} when not set
+     */
+    public ToolResultGuardHook getGuardHook() {
+        return guardHook;
+    }
+
+    /**
+     * Sets the guard hook; injected by the assembling host (e.g. DeepAgent),
+     * survives in-memory config passing to every processor instance.
+     *
+     * @param guardHook guard hook; {@code null} means no hook in config
+     */
+    public void setGuardHook(ToolResultGuardHook guardHook) {
+        this.guardHook = guardHook;
     }
 
     /**

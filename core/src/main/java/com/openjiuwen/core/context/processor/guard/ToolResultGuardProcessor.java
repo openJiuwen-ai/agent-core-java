@@ -5,6 +5,9 @@
 package com.openjiuwen.core.context.processor.guard;
 
 import com.openjiuwen.core.common.logging.Loggers;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.common.exception.ErrorHelper;
+import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ContextWindow;
 import com.openjiuwen.core.context.context.ContextUtils;
@@ -52,6 +55,12 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     /** Metadata key: pre-guard original content copy (written when guarded). */
     public static final String UNWRAPPED_TOOL_RESULT_KEY = "unwrapped_tool_result";
 
+    /** Metadata key: framework-generated text marker (trusted, skip guarding). */
+    public static final String FRAMEWORK_GENERATED_KEY = "framework_generated";
+
+    /** Shared mapper for generic-config conversion (map to typed config). */
+    private static final ObjectMapper CONFIG_MAPPER = new ObjectMapper();
+
     static {
         ContextEngine.registerProcessor("ToolResultGuardProcessor", ToolResultGuardProcessor.class);
     }
@@ -74,10 +83,19 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
      * Creates the processor from a typed config.
      *
      * @param config typed configuration; {@code null} falls back to defaults
+     * @throws com.openjiuwen.core.common.exception.BaseError when the guard is
+     *         enabled without any hook — an assembly error that must surface at
+     *         instantiation time (session creation), not per message
      */
     public ToolResultGuardProcessor(ToolResultGuardProcessorConfig config) {
         super(config == null ? new ToolResultGuardProcessorConfig() : config);
         this.guardConfig = config == null ? new ToolResultGuardProcessorConfig() : config;
+        if (this.guardConfig.isEnabled() && this.guardConfig.getGuardHook() == null) {
+            throw ErrorHelper.buildError(StatusCode.CONTEXT_EXECUTION_ERROR,
+                    "error_msg",
+                    "ToolResultGuardProcessor is enabled but no guard hook is available — "
+                            + "set the hook in its config before assembly");
+        }
     }
 
     /**
@@ -88,6 +106,16 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
      */
     public void setGuardHook(ToolResultGuardHook hook) {
         this.guardHook = hook;
+    }
+
+    /**
+     * Injects the card trust lookup; wiring-time convenience for the
+     * assembling rail.
+     *
+     * @param trustedLookup name-to-declaration function; {@code null} keeps everything undeclared
+     */
+    public void setTrustedLookup(java.util.function.Function<String, Boolean> trustedLookup) {
+        this.guardConfig.setTrustedLookup(trustedLookup);
     }
 
     /**
@@ -112,7 +140,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         if (!isArmed() || incoming.isEmpty()) {
             return CompletableFuture.completedFuture(new SessionModelContext.ProcessResult(null, incoming, null));
         }
-        ToolResultGuardHook hook = guardHook;
+        ToolResultGuardHook hook = effectiveHook();
         List<BaseMessage> guarded = new ArrayList<>(incoming.size());
         for (BaseMessage message : incoming) {
             guarded.add(guardOne(context, message, hook));
@@ -145,7 +173,21 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     }
 
     private boolean isArmed() {
-        return guardConfig.isEnabled() && guardHook != null;
+        return guardConfig.isEnabled() && effectiveHook() != null;
+    }
+
+    /**
+     * Returns the effective guard hook: the explicitly set one wins, then the
+     * one carried by the config (set by the assembling host, survives
+     * in-memory config passing to every processor instance).
+     *
+     * @return guard hook or {@code null} when neither source provides one
+     */
+    private ToolResultGuardHook effectiveHook() {
+        if (guardHook != null) {
+            return guardHook;
+        }
+        return guardConfig.getGuardHook();
     }
 
     private static boolean containsToolMessage(List<BaseMessage> messages) {
@@ -172,6 +214,9 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         if (!(message instanceof ToolMessage toolMessage) || hasGuardMarker(message)) {
             return message;
         }
+        if (isFrameworkGenerated(message)) {
+            return message;
+        }
         try {
             return guardToolMessage(context, toolMessage, hook);
         } catch (RuntimeException ex) {
@@ -179,6 +224,19 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
                     ex.getMessage());
             return replaceToolMessage(toolMessage, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER, null);
         }
+    }
+
+    /**
+     * Framework texts (permission denial, budget truncation, interrupt markers)
+     * are trusted content generated by framework code — skip sanitization and
+     * wrapping (L2 §4.3).
+     *
+     * @param message message to check
+     * @return {@code true} when the message is framework-generated
+     */
+    private static boolean isFrameworkGenerated(BaseMessage message) {
+        Map<String, Object> metadata = message.getMetadata();
+        return metadata != null && Boolean.TRUE.equals(metadata.get(FRAMEWORK_GENERATED_KEY));
     }
 
     private BaseMessage guardToolMessage(SessionModelContext context, ToolMessage toolMessage,
@@ -189,6 +247,19 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         }
         String toolName = resolveToolName(context, toolMessage);
         Boolean isCardTrusted = lookupTrusted(toolName);
+        // Double-consent exemption preview (same data the request carries):
+        // exempt results pass through without the size gate - the gate bounds
+        // the scan cost, which only applies to content actually scanned.
+        boolean isExemptByConsent = Boolean.TRUE.equals(isCardTrusted) && isAllowlisted(toolName);
+        // Oversized content fails closed without scanning: this bounds the
+        // scan cost on extreme inputs, and the original stays recoverable in
+        // metadata.
+        if (!isExemptByConsent && content.length() > guardConfig.getMaxContentBytes()) {
+            Loggers.TOOL.warn("[tool_result_guard] toolCallId={} tool={} failClosed=true content-overflow length={}",
+                    toolMessage.getToolCallId(), toolMessage.getName(), content.length());
+            return replaceToolMessage(toolMessage, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER, content,
+                    "guard|failClosed|content-overflow");
+        }
         ToolResultGuardHook.Request request = new ToolResultGuardHook.Request(toolName,
                 toolMessage.getToolCallId(), isCardTrusted, isAllowlisted(toolName), content);
         ToolResultGuardHook.Decision decision = callHook(hook, request);
@@ -201,6 +272,8 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         String eventRecord = toolName + "|declared=" + isCardTrusted
                 + "|allowlisted=" + isAllowlisted(toolName)
                 + "|guarded" + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
+        Loggers.TOOL.info("[tool_result_guard] toolCallId={} tool={} failClosed={} {}",
+                toolMessage.getToolCallId(), toolName, isFailClosed, eventRecord);
         return replaceToolMessage(toolMessage, newContent, content, eventRecord);
     }
 
@@ -290,6 +363,9 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     private static ToolResultGuardProcessorConfig asConfig(Object config) {
         if (config instanceof ToolResultGuardProcessorConfig typed) {
             return typed;
+        }
+        if (config instanceof Map<?, ?> map) {
+            return CONFIG_MAPPER.convertValue(map, ToolResultGuardProcessorConfig.class);
         }
         return new ToolResultGuardProcessorConfig();
     }
