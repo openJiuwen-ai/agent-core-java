@@ -57,6 +57,9 @@ public final class GraphMemoryLlmResponseParser {
                         isoString += String.format(":%02d", Integer.parseInt(offsetMinute));
                     }
                 }
+                if (matcher.group().endsWith("Z")) {
+                    isoString += "Z";
+                }
                 return GraphStoreUtils.iso2timestamp(isoString);
             }
         }
