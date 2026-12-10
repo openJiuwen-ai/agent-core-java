@@ -40,17 +40,20 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class RemoteSkillUtilTest {
 
-    @TempDir
-    Path tempDir;
-
     private static final String API = "https://github.test";
-    private static final String TREE_URL = API + "/repos/owner/repo/git/trees/HEAD?recursive=492";
+    private static final String COMMIT = "1234567890".repeat(4);
+    private static final String TREE_URL = API + "/repos/owner/repo/git/trees/" + COMMIT + "?recursive=1";
+    private static final String COMMIT_URL = API + "/repos/owner/repo/commits/HEAD";
     private static final String SKILL_MD = "skills/example-skill/SKILL.md";
     private static final String REFERENCE = "skills/example-skill/references/example-reference.md";
+
+    @TempDir
+    Path tempDir;
 
     @Test
     void searchGithubForSkillsReturnsFilesAndSkillPaths() {
         StubTransport transport = new StubTransport()
+                .respond(COMMIT_URL, 200, "{\"sha\":\"" + COMMIT + "\"}")
                 .respond(TREE_URL, 200, treePayload());
         RemoteSkillUtil util = new RemoteSkillUtil(
                 "sys-op",
@@ -71,8 +74,8 @@ class RemoteSkillUtilTest {
                         Path.of("example-skill").resolve("references").resolve("example-reference.md")
                 );
         assertThat(result.skillPaths()).containsExactly(Path.of("example-skill"));
-        assertThat(transport.requests()).singleElement()
-                .satisfies(request -> assertThat(request.headers()).containsEntry("Authorization", "Bearer token"));
+        assertThat(transport.requests()).hasSize(2)
+                .allSatisfy(request -> assertThat(request.headers()).containsEntry("Authorization", "Bearer token"));
     }
 
     @Test
@@ -100,9 +103,10 @@ class RemoteSkillUtilTest {
         Path workspace = Files.createDirectories(tempDir.resolve("workspace"));
         RecordingFsOperation fs = new RecordingFsOperation();
         StubTransport transport = new StubTransport()
+                .respond(COMMIT_URL, 200, "{\"sha\":\"" + COMMIT + "\"}")
                 .respond(TREE_URL, 200, treePayload())
-                .respond(API + "/repos/owner/repo/contents/" + SKILL_MD + "?ref=HEAD", 200, "skill")
-                .respond(API + "/repos/owner/repo/contents/" + REFERENCE + "?ref=HEAD", 200, "reference");
+                .respond(API + "/repos/owner/repo/contents/" + SKILL_MD + "?ref=" + COMMIT, 200, "skill")
+                .respond(API + "/repos/owner/repo/contents/" + REFERENCE + "?ref=" + COMMIT, 200, "reference");
         RemoteSkillUtil util = new RemoteSkillUtil(
                 "sys-op",
                 API,
@@ -129,8 +133,9 @@ class RemoteSkillUtilTest {
     @Test
     void uploadSkillFromGithubReturnsPythonUnavailableMessageWhenFsMissing() {
         StubTransport transport = new StubTransport()
+                .respond(COMMIT_URL, 200, "{\"sha\":\"" + COMMIT + "\"}")
                 .respond(TREE_URL, 200, treePayload())
-                .respond(API + "/repos/owner/repo/contents/" + SKILL_MD + "?ref=HEAD", 200, "skill");
+                .respond(API + "/repos/owner/repo/contents/" + SKILL_MD + "?ref=" + COMMIT, 200, "skill");
         RemoteSkillUtil util = new RemoteSkillUtil(
                 "missing-sys-op",
                 API,
@@ -141,6 +146,44 @@ class RemoteSkillUtilTest {
         Object result = util.upload_skill_from_github(githubTree(), "workspace", null);
 
         assertThat(result).isEqualTo("sys_operation is not available");
+    }
+
+    @Test
+    void truncatedTreeUsesPinnedCommitAndBadUpdateKeepsCandidate() throws Exception {
+        String doc = "---\nname: translate\ndescription: translate text\n---\nV1";
+        String subtree = "a".repeat(40);
+        String rootUrl = TREE_URL.substring(0, TREE_URL.indexOf('?'));
+        String blob = GitHubSkillRepository.blobId(doc.getBytes(StandardCharsets.UTF_8));
+        StubTransport transport = new StubTransport();
+        String docUrl = API + "/repos/owner/repo/contents/skills/SKILL.md?ref=" + COMMIT;
+        transport.respond(COMMIT_URL, 200, "{\"sha\":\"" + COMMIT + "\"}")
+                .respond(TREE_URL, 200, "{\"truncated\":true,\"tree\":[]}")
+                .respond(rootUrl, 200, """
+                        {"truncated":false,"tree":[{"type":"tree","path":"skills","sha":"%s"}]}
+                        """.formatted(subtree))
+                .respond(API + "/repos/owner/repo/git/trees/" + subtree, 200, """
+                        {"truncated":false,"tree":[{"type":"blob","mode":"100644","path":"SKILL.md","sha":"%s"}]}
+                        """.formatted(blob))
+                .respond(docUrl, 200, doc);
+        GitHubSkillRepository repo = new GitHubSkillRepository(githubTree(), tempDir, () -> null,
+                new RemoteSkillUtil(null, API, transport, ignored -> null));
+        var v1 = repo.prepareAsync().toCompletableFuture().join();
+        assertThat(v1.skills()).singleElement().satisfies(skill -> {
+            assertThat(skill.name()).isEqualTo("translate");
+            assertThat(skill.sourceSkillId()).isEqualTo("skills");
+            assertThat(skill.resolvedRevision()).isEqualTo(COMMIT);
+        });
+        transport.respond(docUrl, 200, "wrong bytes");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
+                .hasRootCauseMessage("Git blob integrity mismatch for skills/SKILL.md");
+        try (var batches = Files.list(tempDir)) {
+            assertThat(batches.toList()).containsExactly(v1.scanRoot().getParent());
+        }
+        transport.respond(rootUrl, 200, "{\"truncated\":true,\"tree\":[]}");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
+                .hasStackTraceContaining("Incomplete GitHub tree");
+        assertThat(repo.prepareAsync().toCompletableFuture().join()).isSameAs(v1);
+        assertThat(Files.readString(v1.scanRoot().resolve("translate/SKILL.md"))).isEqualTo(doc);
     }
 
     private static GitHubTree githubTree() {
@@ -154,8 +197,10 @@ class RemoteSkillUtilTest {
                   "tree": [
                     {"path": "README.md", "type": "blob"},
                     {"path": "SKILL.md", "type": "blob"},
-                    {"path": "skills/example-skill/SKILL.md", "type": "blob"},
-                    {"path": "skills/example-skill/references/example-reference.md", "type": "blob"},
+                    {"path": "skills/example-skill/SKILL.md",
+                        "type": "blob", "mode": "100644", "sha": "8b9b83d4c54c96150936dd887fbf3afdb8077ab5"},
+                    {"path": "skills/example-skill/references/example-reference.md",
+                        "type": "blob", "mode": "100644", "sha": "19ca878608dbb1f5198d460a249bd39226e43baf"},
                     {"path": "skills/other.txt", "type": "blob"}
                   ]
                 }
