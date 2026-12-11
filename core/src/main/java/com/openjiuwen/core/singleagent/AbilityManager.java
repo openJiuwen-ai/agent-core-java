@@ -77,6 +77,15 @@ public class AbilityManager {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> FILE_PATH_TOOL_NAMES = Set.of("read_file", "write_file", "edit_file");
 
+    /**
+     * Metadata key marking a tool message as real tool-execution output. Same
+     * value as the guard processor's constant (the execution chain must not
+     * import the guard package; ReActAgent reuses this constant). Written
+     * unconditionally: production states the fact, the consumer decides what
+     * to do with it.
+     */
+    public static final String TOOL_OUTPUT_KEY = "tool_output";
+
     /** Per-field truncation limit of the structured summary for multimodal tool results. */
     private static final int MAX_SUMMARY_FIELD_CHARS = 500;
     private static final double DEFAULT_TOOL_CALL_TIMEOUT_SECONDS = envDouble(
@@ -1117,8 +1126,10 @@ public class AbilityManager {
         try {
             Object result = invokeWithTimeout(tool, inputs, session, callTimeout);
             logSuccessfulToolResult(toolCall.getName(), result);
-            return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
-                    toolCall.getId(), toolCall.getName()));
+            ToolMessage toolMessage = new ToolMessage(buildToolMessageContent(result),
+                    toolCall.getId(), toolCall.getName());
+            toolMessage.getMetadata().put(TOOL_OUTPUT_KEY, Boolean.TRUE);
+            return new ExecutionResult(result, toolMessage);
         } catch (ToolInterruptException interrupt) {
             throw interrupt;
         } catch (TimeoutException exception) {
