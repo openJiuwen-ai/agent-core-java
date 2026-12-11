@@ -13,6 +13,7 @@ import com.openjiuwen.core.common.security.JsonUtils;
 import com.openjiuwen.core.common.schema.BaseCard;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.tool.ExternalTool;
@@ -1117,8 +1118,10 @@ public class AbilityManager {
         try {
             Object result = invokeWithTimeout(tool, inputs, session, callTimeout);
             logSuccessfulToolResult(toolCall.getName(), result);
-            return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
-                    toolCall.getId(), toolCall.getName()));
+            ToolMessage toolMessage = new ToolMessage(buildToolMessageContent(result),
+                    toolCall.getId(), toolCall.getName());
+            toolMessage.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+            return new ExecutionResult(result, toolMessage);
         } catch (ToolInterruptException interrupt) {
             throw interrupt;
         } catch (TimeoutException exception) {
