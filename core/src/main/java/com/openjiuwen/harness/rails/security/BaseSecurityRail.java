@@ -266,9 +266,13 @@ public class BaseSecurityRail extends DeepAgentRail {
             ctx.put("tool_result", rejectResult);
             Object toolMessage = securityReject.toolMessage();
             if (toolMessage == null) {
-                toolMessage = new ToolMessage(String.valueOf(rejectResult),
+                ToolMessage rejected = new ToolMessage(String.valueOf(rejectResult),
                         toolCallIdOf(ctx.get("tool_call")),
                         String.valueOf(ctx.getValues().getOrDefault("tool_name", "")));
+                rejected.setMetadata(Map.of(
+                        com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessor.FRAMEWORK_GENERATED_KEY,
+                        true));
+                toolMessage = rejected;
             }
             ctx.put("tool_msg", toolMessage);
             ctx.reject(message);

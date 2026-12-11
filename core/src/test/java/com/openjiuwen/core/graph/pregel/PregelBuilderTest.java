@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -113,6 +114,75 @@ class PregelBuilderTest {
         graph.run(new PregelConfig("session-1", "graph-1", 5));
 
         assertEquals(List.of("done"), calls);
+    }
+
+    @Test
+    void builderRejectsUnknownStaticEdgeTarget() {
+        PregelBuilder builder = new PregelBuilder()
+                .addNode("worker", ignored -> Boolean.TRUE)
+                .addEdge("worker", "missing");
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, builder::build);
+
+        assertEquals("Unknown Pregel node: missing", error.getMessage());
+    }
+
+    @Test
+    void builderRejectsUnknownStaticEdgeTargetFromCollection() {
+        PregelBuilder builder = new PregelBuilder()
+                .addNode("worker", ignored -> Boolean.TRUE)
+                .addEdge("worker", List.of("missing"));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, builder::build);
+
+        assertEquals("Unknown Pregel node: missing", error.getMessage());
+    }
+
+    @Test
+    void builderRejectsUnknownBarrierEdgeTarget() {
+        PregelBuilder builder = new PregelBuilder()
+                .addNode("a", ignored -> Boolean.TRUE)
+                .addNode("b", ignored -> Boolean.TRUE)
+                .addEdge(List.of("a", "b"), "missing");
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, builder::build);
+
+        assertEquals("Unknown Pregel node: missing", error.getMessage());
+    }
+
+    @Test
+    void builderAllowsBarrierTargetAddedAfterEdge() throws Exception {
+        AtomicInteger collected = new AtomicInteger();
+        Pregel graph = new PregelBuilder()
+                .addNode("a", ignored -> Boolean.TRUE)
+                .addNode("b", ignored -> Boolean.TRUE)
+                .addEdge(PregelConstants.START, List.of("a", "b"))
+                .addEdge(List.of("a", "b"), "collect")
+                .addNode("collect", ignored -> {
+                    collected.incrementAndGet();
+                    return Boolean.TRUE;
+                })
+                .build();
+
+        graph.run(new PregelConfig("session-1", "graph-1", 5));
+
+        assertEquals(1, collected.get());
+    }
+
+    @Test
+    void builderAllowsTargetAddedAfterStaticEdge() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        Pregel graph = new PregelBuilder()
+                .addEdge(PregelConstants.START, "worker")
+                .addNode("worker", ignored -> {
+                    calls.incrementAndGet();
+                    return Boolean.TRUE;
+                })
+                .build();
+
+        graph.run(new PregelConfig("session-1", "graph-1", 5));
+
+        assertEquals(1, calls.get());
     }
 
     @Test
