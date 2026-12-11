@@ -84,17 +84,21 @@ public class BrowserService {
      */
     public void ensureStarted() {
         isStarted = true;
-        isConnectionHealthy = true;
     }
 
     /**
      * restart.
-     * 
+     *
+     * <p>Base implementation only marks the service started; connection health
+     * is not touched here and is restored only by a successful
+     * {@link #checkConnection()} probe in the heartbeat loop, so a failed
+     * runtime is not reported healthy by restart itself. Subclasses with a real
+     * runtime override this to reconnect.</p>
+     *
      * @since 0.1.7
      */
     public void restart() {
         isStarted = true;
-        isConnectionHealthy = true;
     }
 
     /**
@@ -114,39 +118,59 @@ public class BrowserService {
 
     /**
      * checkConnection.
-     * 
+     *
+     * <p>Probes the real runtime state only (managed driver endpoint readiness) and
+     * does not gate on {@code isConnectionHealthy}: the health flag is an output of
+     * the heartbeat loop, not an input to the probe, so a previously failed check
+     * can recover on the next iteration.</p>
+     *
      * @since 0.1.7
      */
     public void checkConnection() {
         if (managedDriver != null && !managedDriver.isEndpointReady()) {
             throw new IllegalStateException("CDP endpoint is not ready");
         }
-        if (!isConnectionHealthy) {
-            throw new IllegalStateException("browser runtime client not responding");
-        }
     }
 
     /**
      * heartbeatLoop.
-     * 
+     *
+     * <p>Each iteration delegates to {@link #heartbeatOnce()} so tests can drive
+     * the production loop body directly.</p>
+     *
      * @since 0.1.7
      */
     public void heartbeatLoop() {
         while (!Thread.currentThread().isInterrupted()) {
-            try {
-                checkConnection();
-                isConnectionHealthy = true;
-                lastHeartbeatOk = (double) System.currentTimeMillis();
-            } catch (IllegalStateException ex) {
-                isConnectionHealthy = false;
-                if (!inflightTasks.isEmpty()) {
-                    restart();
-                }
-            }
+            heartbeatOnce();
             try {
                 Thread.sleep(Math.max(0, heartbeatInterval) * 1000L);
             } catch (InterruptedException ex) {
                 return;
+            }
+        }
+    }
+
+    /**
+     * Runs a single heartbeat probe: restores the health flag and refreshes
+     * {@code lastHeartbeatOk} on success; marks the connection unhealthy and
+     * attempts recovery (when tasks are in flight) on failure. The health flag
+     * is only restored by a successful {@link #checkConnection()}, never by
+     * {@link #restart()} itself.
+     *
+     * @since 0.1.7
+     */
+    public void heartbeatOnce() {
+        try {
+            checkConnection();
+            isConnectionHealthy = true;
+            lastHeartbeatOk = (double) System.currentTimeMillis();
+        } catch (IllegalStateException ex) {
+            isConnectionHealthy = false;
+            if (!inflightTasks.isEmpty()) {
+                // Attempt recovery; the health flag itself is restored only
+                // by a successful checkConnection on a later iteration.
+                restart();
             }
         }
     }
