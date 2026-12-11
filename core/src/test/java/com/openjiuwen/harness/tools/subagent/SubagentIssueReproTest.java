@@ -132,11 +132,90 @@ class SubagentIssueReproTest {
                 Map.of("subagent_type", "code", "task_description", "run task"),
                 Map.of("session", new TestSession("parent_session")));
 
-        // FakeSubagent only implements invoke: stream yields no visible output,
-        // so TaskTool falls back to invoke and still returns the final answer
+        // FakeSubagent only implements invoke: capability detection skips the
+        // stream machinery entirely (the DeepAgent base stream drives the inner
+        // engine, not this subclass), so TaskTool calls invoke exactly once.
         assertThat(result).isInstanceOf(ToolOutput.class);
         assertThat(((ToolOutput) result).isSuccess()).isTrue();
         assertThat(subagent.lastInputs()).containsEntry("query", "run task");
+    }
+
+    // ================================================================
+    // Review P1 fix: error chunk without terminal answer → failure result
+    // ================================================================
+    @Test
+    void streamErrorChunkYieldsFailureNotSuccess() throws Exception {
+        ErrorChunkSubagent subagent = new ErrorChunkSubagent(
+                "err_id", "err_agent",
+                List.of(new OutputSchema("llm_output", 0, Map.of("content", "partial...")),
+                        new OutputSchema("error", 1, Map.of("message", "boom"))));
+        FakeParentAgent parent = new FakeParentAgent(subagent);
+        TaskTool tool = new TaskTool(toolCard(), parent);
+
+        Object result = tool.invoke(
+                Map.of("subagent_type", "code", "task_description", "run task"),
+                Map.of("session", new TestSession("parent_session")));
+
+        // The error chunk must surface as a failure, not a truncated success
+        assertThat(result).isInstanceOf(ToolOutput.class);
+        ToolOutput output = (ToolOutput) result;
+        assertThat(output.isSuccess()).isFalse();
+        assertThat(String.valueOf(output.getError())).contains("partial...");
+    }
+
+    // ================================================================
+    // Review P1 fix: bare Map error chunk (result_type=error) → failure
+    // ================================================================
+    @Test
+    void mapFormErrorChunkYieldsFailureNotSuccess() throws Exception {
+        ErrorChunkSubagent subagent = new ErrorChunkSubagent(
+                "err_id", "err_agent",
+                List.of(Map.of("type", "llm_output", "payload", Map.of("content", "working")),
+                        Map.of("result_type", "error", "output", "model exploded")));
+        FakeParentAgent parent = new FakeParentAgent(subagent);
+        TaskTool tool = new TaskTool(toolCard(), parent);
+
+        Object result = tool.invoke(
+                Map.of("subagent_type", "code", "task_description", "run task"),
+                Map.of("session", new TestSession("parent_session")));
+
+        assertThat(result).isInstanceOf(ToolOutput.class);
+        ToolOutput output = (ToolOutput) result;
+        assertThat(output.isSuccess()).isFalse();
+        assertThat(String.valueOf(output.getError())).contains("model exploded");
+    }
+
+    // ================================================================
+    // Review P2 fix: bare Map text chunks accumulate and forward live
+    // ================================================================
+    @Test
+    void bareMapTextChunksAccumulateAndForwardToParent() throws Exception {
+        ErrorChunkSubagent subagent = new ErrorChunkSubagent(
+                "map_id", "map_agent",
+                List.of(Map.of("content", "chunkA"), Map.of("output", "chunkB"),
+                        new OutputSchema("answer", 2, Map.of("output", "done"))));
+        RecordingSession parentSession = new RecordingSession("parent_session");
+        FakeParentAgent parent = new FakeParentAgent(subagent);
+        TaskTool tool = new TaskTool(toolCard(), parent);
+
+        Object result = tool.invoke(
+                Map.of("subagent_type", "code", "task_description", "run task"),
+                Map.of("session", parentSession));
+
+        assertThat(result).isInstanceOf(ToolOutput.class);
+        assertThat(((ToolOutput) result).isSuccess()).isTrue();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> data = (Map<String, Object>) ((ToolOutput) result).getData();
+        // Both bare Map chunk texts were accumulated (stringContent accepts String)
+        assertThat(data).containsEntry("output", "done");
+
+        // Bare Map texts were forwarded live as llm_output chunks
+        assertThat(parentSession.writtenChunks).hasSize(2);
+        OutputSchema first = (OutputSchema) parentSession.writtenChunks.get(0);
+        assertThat(first.getType()).isEqualTo("llm_output");
+        assertThat(first.getPayload()).isEqualTo(Map.of("content", "chunkA"));
+        OutputSchema second = (OutputSchema) parentSession.writtenChunks.get(1);
+        assertThat(second.getPayload()).isEqualTo(Map.of("content", "chunkB"));
     }
 
     // ================================================================
@@ -388,6 +467,23 @@ class SubagentIssueReproTest {
             chunks.add(new OutputSchema("llm_output", 0, Map.of("content", "asking...")));
             chunks.add(new OutputSchema("interaction", 1,
                     new com.openjiuwen.core.session.interaction.InteractionOutput("ask_1", "value")));
+            return chunks.iterator();
+        }
+    }
+
+    // ----------------------------------------------------------------
+    // ErrorChunkSubagent — replays arbitrary raw chunks via stream()
+    // ----------------------------------------------------------------
+    private static final class ErrorChunkSubagent extends DeepAgent {
+        private final List<Object> chunks;
+
+        private ErrorChunkSubagent(String id, String name, List<Object> chunks) {
+            super(new AgentCard(id, name, "test"));
+            this.chunks = chunks;
+        }
+
+        @Override
+        public Iterator<Object> stream(Map<String, Object> inputs, AgentSessionApi session) {
             return chunks.iterator();
         }
     }

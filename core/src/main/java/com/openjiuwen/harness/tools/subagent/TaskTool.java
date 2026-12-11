@@ -264,7 +264,9 @@ public class TaskTool extends AbstractHarnessTool {
                 return interruptResult;
             }
             if (isErrorResult(result)) {
-                return ToolOutput.failure(stringValue(result.getOrDefault("output", "Subagent execution failed")));
+                String errorOutput = stringValue(result.get("output"));
+                return ToolOutput.failure(errorOutput.isEmpty()
+                        ? "Subagent execution failed" : errorOutput);
             }
             isSucceeded = true;
             return ToolOutput.success(resultData(result, pendingTask.subagent));
@@ -336,6 +338,18 @@ public class TaskTool extends AbstractHarnessTool {
         if (state.terminalResult != null) {
             return state.terminalResult;
         }
+        // A stream that reported an error chunk but never delivered a terminal
+        // answer must not be disguised as a successful answer (Python raises
+        // when the terminal result_type is error). The error chunk's own
+        // output text takes precedence over the partial stream accumulation.
+        if (state.hasError) {
+            String errorOutput = state.errorOutput != null && !state.errorOutput.isEmpty()
+                    ? state.errorOutput : state.outputParts.toString();
+            return linkedMap(
+                    "output", errorOutput,
+                    "result_type", "error"
+            );
+        }
         return linkedMap(
                 "output", state.outputParts.toString(),
                 "result_type", "answer"
@@ -375,6 +389,7 @@ public class TaskTool extends AbstractHarnessTool {
         private final StringBuilder outputParts = new StringBuilder();
         private boolean hasLlmOutput;
         private boolean hasError;
+        private String errorOutput;
         private Map<String, Object> terminalResult;
     }
 
@@ -410,7 +425,13 @@ public class TaskTool extends AbstractHarnessTool {
                     // Both type spellings exist (InterruptConstants.INTERACTION / CliRenderer).
                     state.terminalResult = interruptResultFromInteraction(outputSchema, pendingTask.subagent);
                 }
-                case "error" -> state.hasError = true;
+                case "error" -> {
+                    state.hasError = true;
+                    String errorText = stringContent(payload);
+                    if (!errorText.isEmpty()) {
+                        state.errorOutput = errorText;
+                    }
+                }
                 default -> forwardChunkToParent(pendingTask, outputSchema);
             }
             return;
@@ -428,6 +449,12 @@ public class TaskTool extends AbstractHarnessTool {
             }
             if ("error".equals(resultType) || "error".equals(stringValue(payload.get("type")))) {
                 state.hasError = true;
+                String errorText = payload.containsKey("content")
+                        ? stringContent(payload.get("content"))
+                        : stringContent(payload.get("output"));
+                if (!errorText.isEmpty()) {
+                    state.errorOutput = errorText;
+                }
                 return;
             }
             String content = payload.containsKey("content")
@@ -436,6 +463,10 @@ public class TaskTool extends AbstractHarnessTool {
             if (!content.isEmpty()) {
                 state.outputParts.append(content);
                 state.hasLlmOutput = true;
+                // Bare Map chunks carry the same llm_output semantics; forward
+                // them live so parent-side observers see the full progress.
+                forwardChunkToParent(pendingTask,
+                        new OutputSchema("llm_output", state.outputParts.length(), Map.of("content", content)));
             }
         }
     }
@@ -471,6 +502,9 @@ public class TaskTool extends AbstractHarnessTool {
     }
 
     private static String stringContent(Object payload) {
+        if (payload instanceof String text) {
+            return text;
+        }
         if (payload instanceof Map<?, ?> map) {
             Object content = map.get("content");
             if (content instanceof String text) {
