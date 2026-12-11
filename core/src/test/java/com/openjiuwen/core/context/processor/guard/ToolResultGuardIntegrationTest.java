@@ -223,7 +223,7 @@ class ToolResultGuardIntegrationTest {
      */
     private static ToolMessage toolOutput(String content, String toolCallId, String name) {
         ToolMessage message = new ToolMessage(content, toolCallId, name);
-        message.getMetadata().put(ToolResultGuardProcessor.TOOL_OUTPUT_KEY, Boolean.TRUE);
+        message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
         return message;
     }
 

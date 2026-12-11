@@ -13,6 +13,7 @@ import com.openjiuwen.core.common.security.JsonUtils;
 import com.openjiuwen.core.common.schema.BaseCard;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.tool.ExternalTool;
@@ -76,15 +77,6 @@ import java.util.concurrent.TimeoutException;
 public class AbilityManager {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> FILE_PATH_TOOL_NAMES = Set.of("read_file", "write_file", "edit_file");
-
-    /**
-     * Metadata key marking a tool message as real tool-execution output. Same
-     * value as the guard processor's constant (the execution chain must not
-     * import the guard package; ReActAgent reuses this constant). Written
-     * unconditionally: production states the fact, the consumer decides what
-     * to do with it.
-     */
-    public static final String TOOL_OUTPUT_KEY = "tool_output";
 
     /** Per-field truncation limit of the structured summary for multimodal tool results. */
     private static final int MAX_SUMMARY_FIELD_CHARS = 500;
@@ -1128,7 +1120,7 @@ public class AbilityManager {
             logSuccessfulToolResult(toolCall.getName(), result);
             ToolMessage toolMessage = new ToolMessage(buildToolMessageContent(result),
                     toolCall.getId(), toolCall.getName());
-            toolMessage.getMetadata().put(TOOL_OUTPUT_KEY, Boolean.TRUE);
+            toolMessage.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
             return new ExecutionResult(result, toolMessage);
         } catch (ToolInterruptException interrupt) {
             throw interrupt;

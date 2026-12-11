@@ -141,8 +141,7 @@ class ToolResultGuardProcessorTest {
         assertThat(guarded.getContent().toString()).contains("[PERMISSION_DENIED]");
         assertThat(guarded.getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
 
-        // Northbound reads the original ToolMessage object — content must be untouched
-        // (L2 §3.3: error branch reads toolMessage content; "new message object" constraint protects it)
+        // Northbound reads the original object — the guard never mutates the incoming instance
         assertThat(toolMessage.getContent()).isEqualTo("[PERMISSION_DENIED] Operation not allowed");
         assertThat(toolMessage.getMetadata()).doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
     }
@@ -184,7 +183,7 @@ class ToolResultGuardProcessorTest {
         assertThat(guarded.getContent().toString()).contains("<persisted-output>");
         assertThat(guarded.getMetadata()).containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
 
-        // Northbound original untouched — the L2 §4.3 framework-text class
+        // Northbound original untouched — the guard replaced only the context copy
         assertThat(toolMessage.getContent()).isEqualTo(persistedOutput);
         assertThat(toolMessage.getMetadata()).doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
     }
@@ -538,7 +537,7 @@ class ToolResultGuardProcessorTest {
      */
     private static ToolMessage toolOutput(String content, String toolCallId, String name) {
         ToolMessage message = new ToolMessage(content, toolCallId, name);
-        message.getMetadata().put(ToolResultGuardProcessor.TOOL_OUTPUT_KEY, Boolean.TRUE);
+        message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
         return message;
     }
 
@@ -551,7 +550,7 @@ class ToolResultGuardProcessorTest {
      */
     private static ToolMessage toolOutput(String content, String toolCallId) {
         ToolMessage message = new ToolMessage(content, toolCallId);
-        message.getMetadata().put(ToolResultGuardProcessor.TOOL_OUTPUT_KEY, Boolean.TRUE);
+        message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
         return message;
     }
 

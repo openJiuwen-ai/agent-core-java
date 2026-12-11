@@ -55,9 +55,6 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     /** Metadata key: pre-guard original content copy (written when guarded). */
     public static final String UNWRAPPED_TOOL_RESULT_KEY = "unwrapped_tool_result";
 
-    /** Metadata key: real tool-execution output marker (guard candidate). */
-    public static final String TOOL_OUTPUT_KEY = "tool_output";
-
     /** Shared mapper for generic-config conversion (map to typed config). */
     private static final ObjectMapper CONFIG_MAPPER = new ObjectMapper();
 
@@ -237,7 +234,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
      */
     private static boolean isToolOutput(BaseMessage message) {
         Map<String, Object> metadata = message.getMetadata();
-        return metadata != null && Boolean.TRUE.equals(metadata.get(TOOL_OUTPUT_KEY));
+        return metadata != null && Boolean.TRUE.equals(metadata.get(BaseMessage.TOOL_OUTPUT_KEY));
     }
 
     private BaseMessage guardToolMessage(SessionModelContext context, ToolMessage toolMessage,
