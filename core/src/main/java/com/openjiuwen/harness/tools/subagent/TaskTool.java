@@ -16,6 +16,8 @@ import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.kvcache.KVCacheSubagentLifecycle;
 import com.openjiuwen.harness.tools.AbstractHarnessTool;
 import com.openjiuwen.harness.tools.ToolOutput;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -35,6 +37,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code openjiuwen/harness/tools/subagent/task_tool.py}.</p>
  */
 public class TaskTool extends AbstractHarnessTool {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(TaskTool.class);
 
     /** Declared timeout for subagent tasks (matches the Python task_tool default). */
     public static final double DEFAULT_TASK_TIMEOUT_SECONDS = 720.0D;
@@ -274,7 +278,8 @@ public class TaskTool extends AbstractHarnessTool {
         } catch (CompletionException exception) {
             Throwable cause = exception.getCause() == null ? exception : exception.getCause();
             if (cause instanceof AgentInterrupt agentInterrupt) {
-                Map<String, Object> interruptResult = interruptResultFromException(agentInterrupt, pendingTask.subagent);
+                Map<String, Object> interruptResult =
+                        interruptResultFromException(agentInterrupt, pendingTask.subagent);
                 isInterrupted = true;
                 pendingTask.awaitResume();
                 return interruptResult;
@@ -367,8 +372,8 @@ public class TaskTool extends AbstractHarnessTool {
     /** Mutable accumulator for one subagent stream consumption. */
     private static final class StreamConsumeState {
         private final StringBuilder outputParts = new StringBuilder();
-        private boolean sawLlmOutput;
-        private boolean sawError;
+        private boolean hasLlmOutput;
+        private boolean hasError;
         private Map<String, Object> terminalResult;
     }
 
@@ -389,7 +394,7 @@ public class TaskTool extends AbstractHarnessTool {
                     String content = stringContent(payload);
                     if (!content.isEmpty()) {
                         state.outputParts.append(content);
-                        state.sawLlmOutput = true;
+                        state.hasLlmOutput = true;
                         forwardChunkToParent(pendingTask, outputSchema);
                     }
                 }
@@ -404,7 +409,7 @@ public class TaskTool extends AbstractHarnessTool {
                     // Both type spellings exist (InterruptConstants.INTERACTION / CliRenderer).
                     state.terminalResult = interruptResultFromInteraction(outputSchema, pendingTask.subagent);
                 }
-                case "error" -> state.sawError = true;
+                case "error" -> state.hasError = true;
                 default -> forwardChunkToParent(pendingTask, outputSchema);
             }
             return;
@@ -421,7 +426,7 @@ public class TaskTool extends AbstractHarnessTool {
                 return;
             }
             if ("error".equals(resultType) || "error".equals(stringValue(payload.get("type")))) {
-                state.sawError = true;
+                state.hasError = true;
                 return;
             }
             String content = payload.containsKey("content")
@@ -429,7 +434,7 @@ public class TaskTool extends AbstractHarnessTool {
                     : stringContent(payload.get("output"));
             if (!content.isEmpty()) {
                 state.outputParts.append(content);
-                state.sawLlmOutput = true;
+                state.hasLlmOutput = true;
             }
         }
     }
@@ -572,6 +577,9 @@ public class TaskTool extends AbstractHarnessTool {
                 interruptIds.add(String.valueOf(id));
             }
             states.add(outputSchema);
+        } else {
+            LOGGER.debug("Interaction chunk payload is neither InteractionOutput nor Map: {}",
+                    payload == null ? "null" : payload.getClass().getName());
         }
         data.put("state", states);
         data.put("interrupt_ids", interruptIds);
