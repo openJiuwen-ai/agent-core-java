@@ -24,7 +24,6 @@ import java.util.List;
  * everything through — this test is the regression lock for that switch.
  */
 class AbilityManagerToolOutputMarkerTest {
-
     /**
      * A successful local tool execution must return a tool message carrying
      * the tool-output marker. Uses the per-session tool binding so the
