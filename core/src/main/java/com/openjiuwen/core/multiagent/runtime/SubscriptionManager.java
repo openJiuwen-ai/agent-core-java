@@ -21,6 +21,11 @@ public class SubscriptionManager {
     private final Map<String, Set<String>> subscriptions = new LinkedHashMap<>();
 
     /**
+     * Cache of compiled glob patterns, keyed by the original subscription pattern.
+     */
+    private final Map<String, Pattern> compiledPatterns = new LinkedHashMap<>();
+
+    /**
      * LinkedHashMap<>.
      * 
      * @since 0.1.7
@@ -97,7 +102,7 @@ public class SubscriptionManager {
     public synchronized List<String> getSubscribers(String topicId) {
         Set<String> isResolved = new LinkedHashSet<>();
         for (Map.Entry<String, Set<String>> entry : subscriptions.entrySet()) {
-            if (matches(topicId, entry.getKey())) {
+            if (matchesCached(topicId, entry.getKey())) {
                 isResolved.addAll(entry.getValue());
             }
         }
@@ -151,6 +156,18 @@ public class SubscriptionManager {
             return false;
         }
         return Pattern.matches(globToRegex(pattern), topicId);
+    }
+
+    private boolean matchesCached(String topicId, String pattern) {
+        if (topicId.equals(pattern)) {
+            return true;
+        }
+        if (!pattern.contains("*") && !pattern.contains("?")) {
+            return false;
+        }
+        Pattern compiled = compiledPatterns.computeIfAbsent(pattern,
+                ignored -> Pattern.compile(globToRegex(pattern)));
+        return compiled.matcher(topicId).matches();
     }
 
     /**
