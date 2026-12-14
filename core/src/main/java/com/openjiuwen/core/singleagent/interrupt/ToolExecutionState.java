@@ -12,10 +12,13 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Selects pending tool state within the existing session state map.
  * Unscoped calls retain the original keys and persistence behavior.
+ *
+ * @since 2026-12-14
  */
 public final class ToolExecutionState {
     private static final String DIGEST_ALGORITHM = "SHA-256";
@@ -42,10 +45,13 @@ public final class ToolExecutionState {
      *
      * @param session current session, may be {@code null}
      * @param key original state key
-     * @return pending state, or {@code null} when this execution has none
+     * @return pending state, or empty when this execution has none
      */
-    public static Object load(AgentSessionApi session, String key) {
-        return session == null ? null : session.getState(selectKey(session, key));
+    public static Optional<Object> load(AgentSessionApi session, String key) {
+        if (session == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(session.getState(selectKey(session, key)));
     }
 
     /**

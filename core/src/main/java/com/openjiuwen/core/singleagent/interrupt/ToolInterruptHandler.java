@@ -69,7 +69,7 @@ public class ToolInterruptHandler {
     }
 
     public ToolInterruptionState load(AgentSessionApi session) {
-        Object state = ToolExecutionState.load(session, key);
+        Object state = ToolExecutionState.load(session, key).orElse(null);
         return state instanceof ToolInterruptionState interruptionState ? interruptionState : null;
     }
 

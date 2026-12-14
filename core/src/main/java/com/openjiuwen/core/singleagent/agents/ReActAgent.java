@@ -1260,7 +1260,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     public InterruptionState loadInterruptionState(AgentSessionApi session) {
-        Object state = ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY);
+        Object state = ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY).orElse(null);
         return state instanceof InterruptionState interruptionState ? interruptionState : null;
     }
 
@@ -1291,7 +1291,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private ExternalToolPendingState loadExternalToolPendingState(AgentSessionApi session) {
-        Object state = ToolExecutionState.load(session, EXTERNAL_TOOL_PENDING_KEY);
+        Object state = ToolExecutionState.load(session, EXTERNAL_TOOL_PENDING_KEY).orElse(null);
         return state instanceof ExternalToolPendingState pendingState ? pendingState : null;
     }
 

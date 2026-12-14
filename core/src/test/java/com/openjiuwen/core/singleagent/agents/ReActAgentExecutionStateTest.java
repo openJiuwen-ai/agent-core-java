@@ -51,6 +51,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
@@ -520,20 +521,20 @@ class ReActAgentExecutionStateTest {
     }
 
     private void assertPendingRestored(PendingKind kind, AgentSession session) {
-        Object state = ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY);
-        Object external = ToolExecutionState.load(session, ReActAgent.EXTERNAL_TOOL_PENDING_KEY);
+        Optional<Object> state = ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY);
+        Optional<Object> external = ToolExecutionState.load(session, ReActAgent.EXTERNAL_TOOL_PENDING_KEY);
         if (kind == PendingKind.EXTERNAL) {
-            assertThat(external).isInstanceOf(ExternalToolPendingState.class);
+            assertThat(external).get().isInstanceOf(ExternalToolPendingState.class);
         } else if (kind == PendingKind.PERMISSION) {
-            assertThat(state).isInstanceOf(ToolInterruptionState.class);
+            assertThat(state).get().isInstanceOf(ToolInterruptionState.class);
         } else {
-            assertThat(state).isInstanceOf(InterruptionState.class);
+            assertThat(state).get().isInstanceOf(InterruptionState.class);
         }
     }
 
     private void assertNoPendingRestored(AgentSession session) {
-        assertThat(ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY)).isNull();
-        assertThat(ToolExecutionState.load(session, ReActAgent.EXTERNAL_TOOL_PENDING_KEY)).isNull();
+        assertThat(ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY)).isEmpty();
+        assertThat(ToolExecutionState.load(session, ReActAgent.EXTERNAL_TOOL_PENDING_KEY)).isEmpty();
     }
 
     private static Map<String, Object> resumeInput(PendingKind kind, String executionId) {
