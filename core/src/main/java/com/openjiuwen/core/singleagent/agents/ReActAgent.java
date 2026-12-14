@@ -2033,6 +2033,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
      * entry because {@code stream} delegates here. Map inputs may carry an
      * optional non-blank string {@code execution_id}, which selects that
      * execution's pending state; omitting it clears a reused session binding.
+     * Non-Map inputs retain that binding only while the execution has pending
+     * tool state to resume; otherwise they use the original unscoped behavior.
      *
      * @param inputs agent input; see the accepted shapes above
      * @param session target session; {@code null} creates a temporary one
@@ -2076,15 +2078,34 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         }
         if (inputs instanceof Map<?, ?> map) {
             activeSession.withExecutionScope(executionId(map));
+        } else if (!hasPendingToolState(activeSession)) {
+            activeSession.withExecutionScope(null);
         }
-        return innerInvoke(
-                activeSession,
-                inputs,
-                query,
-                needCleanup,
-                conversationId,
-                kwargs
-        );
+        try {
+            return innerInvoke(
+                    activeSession,
+                    inputs,
+                    query,
+                    needCleanup,
+                    conversationId,
+                    kwargs
+            );
+        } finally {
+            if (!(inputs instanceof Map) && !hasPendingToolState(activeSession)) {
+                activeSession.withExecutionScope(null);
+            }
+        }
+    }
+
+    /**
+     * Keep non-Map resumptions attached only while their execution has real pending tool state.
+     *
+     * @param session invocation session
+     * @return whether this execution still has tool state to resume
+     */
+    private static boolean hasPendingToolState(AgentSessionApi session) {
+        return ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY).isPresent()
+                || ToolExecutionState.load(session, EXTERNAL_TOOL_PENDING_KEY).isPresent();
     }
 
     /**

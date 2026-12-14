@@ -288,7 +288,7 @@ class ReActAgentExecutionStateTest {
     }
 
     @Test
-    void directInvoke_plainStringResumesBoundExecutionAndPreservesScope() {
+    void directInvoke_plainStringResumesBoundExecutionThenReleasesScope() {
         ScriptedReActAgent agent = pendingAgent(PendingKind.WORKFLOW, true);
         AgentSession session = unboundSession(agent);
         assertThat(resultOf(agent.invoke(input("start A", EXECUTION_A), session)))
@@ -307,8 +307,36 @@ class ReActAgentExecutionStateTest {
         session.commit();
 
         assertThat(resumedResult).containsEntry("result_type", "answer").containsEntry("output", "A resumed");
-        assertThat(session.executionScope()).contains(EXECUTION_A);
+        assertThat(session.executionScope()).isEmpty();
         assertNoPendingRestored(session);
+        assertPendingRestored(PendingKind.WORKFLOW, otherSession);
+    }
+
+    @Test
+    void directInvoke_plainStringWithoutPendingRestoresUnscopedBehavior() {
+        ScriptedReActAgent agent = pendingAgent(PendingKind.WORKFLOW, true);
+        AgentSession session = unboundSession(agent);
+        assertThat(resultOf(agent.invoke(input("start A", EXECUTION_A), session)))
+                .containsEntry("result_type", "interrupt");
+        session.commit();
+        assertThat(resultOf(agent.invoke("continue A", session)))
+                .containsEntry("result_type", "answer")
+                .containsEntry("output", "A resumed");
+        session.commit();
+        assertThat(session.executionScope()).isEmpty();
+
+        ScriptedReActAgent otherAgent = pendingAgent(PendingKind.WORKFLOW, true);
+        AgentSession otherSession = unboundSession(otherAgent);
+        assertThat(resultOf(otherAgent.invoke(input("start B", EXECUTION_B), otherSession)))
+                .containsEntry("result_type", "interrupt");
+        otherSession.commit();
+
+        assertThat(resultOf(agent.invoke("new unscoped input", session)))
+                .containsEntry("result_type", "answer");
+        session.commit();
+
+        assertThat(session.executionScope()).isEmpty();
+        assertNoPendingRestored(newSession(EXECUTION_A));
         assertPendingRestored(PendingKind.WORKFLOW, otherSession);
     }
 
