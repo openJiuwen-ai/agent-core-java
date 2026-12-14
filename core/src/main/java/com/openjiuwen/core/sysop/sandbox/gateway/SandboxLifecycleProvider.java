@@ -5,7 +5,6 @@
 package com.openjiuwen.core.sysop.sandbox.gateway;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.SubmissionPublisher;
 
 /**
  * Provider contract for lifecycle operations on provider-managed sandboxes.
@@ -13,23 +12,6 @@ import java.util.concurrent.SubmissionPublisher;
  * @since 0.1.17
  */
 public interface SandboxLifecycleProvider {
-    /** Signals that a sandbox producer has stopped, independently of downstream subscriptions. */
-    final class Stream<T> extends SubmissionPublisher<T> {
-        final CompletableFuture<Void> finished = new CompletableFuture<>();
-
-        @Override
-        public void close() {
-            super.close();
-            finished.complete(null);
-        }
-
-        @Override
-        public void closeExceptionally(Throwable error) {
-            super.closeExceptionally(error);
-            finished.complete(null);
-        }
-    }
-
     /**
      * Internal gateway parameter carrying the isolation scope.
      *

@@ -515,7 +515,7 @@ final class JiuwenBoxProviderSupport {
             this.sandboxId = endpoint.sandboxId();
         }
 
-        synchronized JiuwenBoxClient getClient() {
+        JiuwenBoxClient getClient() {
             if (client == null) {
                 String baseUrl = baseUrl();
                 if (baseUrl == null || baseUrl.isBlank()) {
@@ -672,7 +672,7 @@ final class JiuwenBoxProviderSupport {
                             sandboxId,
                             launcherExtraParams().get("preserve_files_upload"));
                 }
-            } else if ((envSandboxId == null || envSandboxId.isBlank()) && sandboxIdFromLauncherExtraParams() == null) {
+            } else {
                 synchronized (SHARED_LOCK) {
                     SHARED_SANDBOX_IDS.put(sharedScopeKey(), sandboxId);
                 }
@@ -779,17 +779,8 @@ final class JiuwenBoxProviderSupport {
             Map<String, String> authHeaders) {
             this.baseUrl = Objects.requireNonNull(baseUrl, "baseUrl").replaceAll("/+$", "");
             this.timeoutSeconds = timeoutSeconds <= 0 ? 30.0d : timeoutSeconds;
-            this.httpClient = injectedClient != null ? injectedClient : DefaultTransport.CLIENT;
+            this.httpClient = injectedClient != null ? injectedClient : AioProviderSupport.DefaultTransport.CLIENT;
             this.authHeaders = authHeaders != null ? Map.copyOf(authHeaders) : Map.of();
-        }
-
-        // Only the transport is shared. Sandbox IDs and auth headers stay on the individual wrapper.
-        // HTTP/1.1 avoids h2c upgrades on cleartext connections to HTTP/1.1-only sandboxes.
-        private static final class DefaultTransport {
-            private static final HttpClient CLIENT = HttpClient.newBuilder()
-                    .version(HttpClient.Version.HTTP_1_1)
-                    .connectTimeout(Duration.ofSeconds(30))
-                    .build();
         }
 
         private HttpRequest.Builder applyAuth(HttpRequest.Builder builder) {

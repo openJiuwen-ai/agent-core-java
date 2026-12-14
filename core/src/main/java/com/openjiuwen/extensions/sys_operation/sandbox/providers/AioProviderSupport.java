@@ -15,7 +15,6 @@ import com.openjiuwen.core.sysop.protocal.BaseFsProtocal;
 import com.openjiuwen.core.sysop.result.BaseResult;
 import com.openjiuwen.core.sysop.result.FileSystemItem;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
-import com.openjiuwen.core.sysop.sandbox.gateway.SandboxLifecycleProvider;
 
 import java.io.IOException;
 import java.net.URI;
@@ -312,7 +311,7 @@ final class AioProviderSupport {
     }
 
     static <T> Flow.Publisher<T> asyncPublisher(Consumer<SubmissionPublisher<T>> emitter) {
-        SubmissionPublisher<T> publisher = new SandboxLifecycleProvider.Stream<>();
+        SubmissionPublisher<T> publisher = new SubmissionPublisher<>();
         Thread publisherThread = OpenJiuwenExecutors.newThread(() -> {
             try {
                 emitter.accept(publisher);
@@ -330,6 +329,18 @@ final class AioProviderSupport {
         T call() throws Exception;
     }
 
+    // Lazily share the transport across AIO and JiuwenBox. Authentication stays on each request.
+    static final class DefaultTransport {
+        // HTTP/1.1 avoids h2c upgrade attempts against plain HTTP sandbox gateways.
+        static final HttpClient CLIENT = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(DEFAULT_CONNECT_TIMEOUT)
+                .build();
+
+        private DefaultTransport() {
+        }
+    }
+
     static final class AioHttpClient {
 
         private final SandboxEndpoint endpoint;
@@ -344,12 +355,7 @@ final class AioProviderSupport {
                 throw new IllegalArgumentException("AIO provider requires endpoint.base_url");
             }
             this.requestTimeout = Duration.ofSeconds(Math.max(1L, timeoutSeconds));
-            // Sandbox gateways are plain HTTP/1.1; the JDK default (HTTP/2) would attempt an
-            // h2c upgrade on every fresh cleartext connection, which HTTP/1.1-only servers reject.
-            this.httpClient = HttpClient.newBuilder()
-                    .version(HttpClient.Version.HTTP_1_1)
-                    .connectTimeout(DEFAULT_CONNECT_TIMEOUT)
-                    .build();
+            this.httpClient = DefaultTransport.CLIENT;
         }
 
         JsonNode postJson(String path, Map<String, Object> payload) throws IOException, InterruptedException {

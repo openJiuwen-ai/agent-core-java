@@ -5,30 +5,18 @@
 package com.openjiuwen.core.sysop.sandbox.gateway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.openjiuwen.core.common.exception.StatusCode;
-import com.openjiuwen.core.common.logging.LoggingUtils;
-import com.openjiuwen.core.multitenant.TenantContext;
-import com.openjiuwen.core.multitenant.TenantContextHolder;
-import com.openjiuwen.core.runner.Runner;
-import com.openjiuwen.core.sysop.OperationMode;
-import com.openjiuwen.core.sysop.SysOperation;
-import com.openjiuwen.core.sysop.SysOperationCard;
-import com.openjiuwen.core.sysop.config.ContainerScope;
 import com.openjiuwen.core.sysop.config.GatewayInvokeRequest;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
 import com.openjiuwen.extensions.sys_operation.sandbox.JiuwenBoxSandboxProfile;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.http.HttpClient;
@@ -39,7 +27,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -49,169 +36,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 class JiuwenBoxGatewayLifecycleTest {
     private static final String BASE_URL = "http://jiuwenbox.mock:8321";
 
-    private final String originalSessionId = LoggingUtils.getSessionId();
     private final InMemorySandboxStore store = new InMemorySandboxStore();
     private final SandboxGateway gateway = new SandboxGateway(null, store);
     private final Set<String> isolationKeys = new LinkedHashSet<>();
 
     @AfterEach
     void releaseTestSandboxes() {
-        LoggingUtils.setSessionId(originalSessionId);
         for (String isolationKey : isolationKeys) {
             if (store.get(isolationKey).isPresent()) {
                 assertEquals(StatusCode.SUCCESS.getCode(),
                         gateway.releaseSandbox(isolationKey, "delete").join().code());
             }
         }
-    }
-
-    @Test
-    void runnerReleaseCleansOnlyTheOwningTenantAndSession() throws IOException, InterruptedException {
-        TenantContext tenant = TenantContextHolder.getCurrentTenant();
-        List<HttpRequest> requests = new ArrayList<>();
-        AtomicInteger creates = new AtomicInteger();
-        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, creates));
-        config.getIsolation().setPrefix("runner-test");
-        String parent = "release-360";
-        String child = parent + ":local-skill:child";
-        TenantContext tenantA = TenantContext.builder().tenantId("tenantA").build();
-        TenantContext tenantB = TenantContext.builder().tenantId("tenantB").build();
-        try {
-            TenantContextHolder.setCurrentTenant(tenantA);
-            execute(config, parent);
-            execute(config, child);
-            TenantContextHolder.setCurrentTenant(tenantB);
-            Runner.release(parent).toCompletableFuture().join();
-            assertTrue(pathsForMethod(requests, "DELETE", null).isEmpty());
-            execute(config, parent);
-            assertEquals(3, creates.get());
-
-            TenantContextHolder.setCurrentTenant(tenantA);
-            Runner.release(parent).toCompletableFuture().join();
-            assertEquals(List.of("/api/v1/sandboxes/physical-1"), pathsForMethod(requests, "DELETE", null));
-            execute(config, child);
-            TenantContextHolder.setCurrentTenant(tenantB);
-            execute(config, parent);
-            assertEquals(3, creates.get());
-            assertEquals(List.of("/api/v1/sandboxes/physical-1/exec", "/api/v1/sandboxes/physical-2/exec",
-                    "/api/v1/sandboxes/physical-3/exec", "/api/v1/sandboxes/physical-2/exec",
-                    "/api/v1/sandboxes/physical-3/exec"), pathsForMethod(requests, "POST", "/exec"));
-            SandboxGatewayClient.release("session_pre_deploy_jiuwenbox_runner-test_" + parent).join();
-            assertEquals(List.of("/api/v1/sandboxes/physical-1", "/api/v1/sandboxes/physical-3"),
-                    pathsForMethod(requests, "DELETE", null));
-        } finally {
-            try {
-                TenantContextHolder.setCurrentTenant(tenantA);
-                Runner.release(parent).toCompletableFuture().join();
-                Runner.release(child).toCompletableFuture().join();
-                TenantContextHolder.setCurrentTenant(tenantB);
-                Runner.release(parent).toCompletableFuture().join();
-            } finally {
-                TenantContextHolder.setCurrentTenant(tenant);
-            }
-        }
-    }
-
-    private static void execute(SandboxGatewayConfig config, String session) {
-        LoggingUtils.setSessionId(session);
-        SysOperation operation = new SysOperation(SysOperationCard.builder().id("sandbox-test")
-                .mode(OperationMode.SANDBOX).gatewayConfig(config).build());
-        assertEquals(StatusCode.SUCCESS.getCode(),
-                operation.code().executeCode("print(1)", "python", 30, Map.of(), Map.of()).getCode());
-    }
-
-    @ParameterizedTest
-    @EnumSource(value = ContainerScope.class, names = {"CUSTOM", "SYSTEM"})
-    void sessionReleaseLeavesOtherScopesAlone(ContainerScope scope) throws IOException, InterruptedException {
-        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(new ArrayList<>(), new AtomicInteger()));
-        config.getIsolation().setContainerScope(scope);
-        String session = "shared-360";
-        LoggingUtils.setSessionId(session);
-        String key = "session_pre_deploy_jiuwenbox_" + session;
-        gateway.handleRequest(config, codeRequest(key)).join();
-        gateway.releaseOwned(SandboxBinding.Owner.current(session)).join();
-        assertTrue(store.get(key).isPresent());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"keep", "pause"})
-    void sessionReleaseRespectsNonDeletePolicies(String policy) throws IOException, InterruptedException {
-        List<HttpRequest> requests = new ArrayList<>();
-        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, new AtomicInteger()));
-        config.getLauncherConfig().setOnStop(policy);
-        String session = "policy-360-" + policy;
-        LoggingUtils.setSessionId(session);
-        String key = "session_pre_deploy_jiuwenbox_" + session;
-        gateway.handleRequest(config, codeRequest(key)).join();
-        gateway.releaseOwned(SandboxBinding.Owner.current(session)).join();
-        assertTrue(pathsForMethod(requests, "DELETE", null).isEmpty());
-        if ("pause".equals(policy)) {
-            assertEquals(SandboxStatus.PAUSED, store.get(key).orElseThrow().getStatus());
-        } else {
-            assertTrue(store.get(key).isEmpty());
-        }
-        // Reattach before teardown to delete the deliberately retained physical sandbox.
-        gateway.handleRequest(config, codeRequest(key)).join();
-    }
-
-    @Test
-    void automaticReleaseDoesNotDeleteAPinnedSandbox() throws IOException, InterruptedException {
-        List<HttpRequest> requests = new ArrayList<>();
-        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, new AtomicInteger()));
-        config.getLauncherConfig().getExtraParams().put("sandbox_id", "pinned");
-        String session = "pinned-360";
-        LoggingUtils.setSessionId(session);
-        String key = "session_pre_deploy_jiuwenbox_" + session;
-        gateway.handleRequest(config, codeRequest(key)).join();
-        gateway.releaseOwned(SandboxBinding.Owner.current(session)).join();
-        assertTrue(store.get(key).isEmpty());
-        assertTrue(pathsForMethod(requests, "DELETE", null).isEmpty());
-    }
-
-    @Test
-    void automaticReleaseFailureIsReportedAndRetryable() throws IOException, InterruptedException {
-        List<HttpRequest> requests = new ArrayList<>();
-        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, new AtomicInteger(),
-                new AtomicBoolean(true)));
-        String session = "retry-360";
-        LoggingUtils.setSessionId(session);
-        String key = "session_pre_deploy_jiuwenbox_" + session;
-        gateway.handleRequest(config, codeRequest(key)).join();
-        var owner = SandboxBinding.Owner.current(session);
-        assertThrows(CompletionException.class, () -> gateway.releaseOwned(owner).join());
-        assertTrue(store.get(key).isPresent());
-        gateway.releaseOwned(owner).join();
-        assertTrue(store.get(key).isEmpty());
-    }
-
-    @Test
-    void idleSweepUsesEachKeysOwnTtlAndRefreshesCacheHits() throws IOException, InterruptedException {
-        List<HttpRequest> requests = new ArrayList<>();
-        HttpClient client = mockHttpClient(requests, new AtomicInteger());
-        SandboxGatewayConfig persistent = gatewayConfig(client);
-        SandboxGatewayConfig timed = gatewayConfig(client);
-        timed.getLauncherConfig().setIdleTtlSeconds(300);
-        gateway.handleRequest(persistent, codeRequest("persistent")).join();
-        store.get("persistent").orElseThrow().setLastUsedTs(0);
-        gateway.handleRequest(timed, codeRequest("timed")).join();
-        store.get("timed").orElseThrow().setLastUsedTs(0);
-        gateway.handleRequest(timed, codeRequest("timed")).join();
-        gateway.evictIdle().join();
-        assertTrue(store.get("persistent").isPresent());
-        assertTrue(store.get("timed").orElseThrow().getLastUsedTs() > 0);
-        assertTrue(pathsForMethod(requests, "DELETE", null).isEmpty());
-    }
-
-    @Test
-    void positiveTtlReclaimsIdleSandboxWhenAnotherIsCreated() throws IOException, InterruptedException {
-        List<HttpRequest> requests = new ArrayList<>();
-        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, new AtomicInteger()));
-        config.getLauncherConfig().setIdleTtlSeconds(300);
-        gateway.handleRequest(config, codeRequest("idle")).join();
-        store.get("idle").orElseThrow().setLastUsedTs(0);
-        gateway.handleRequest(config, codeRequest("new")).join();
-        assertTrue(store.get("idle").isEmpty());
-        assertEquals(List.of("/api/v1/sandboxes/physical-1"), pathsForMethod(requests, "DELETE", null));
     }
 
     @Test

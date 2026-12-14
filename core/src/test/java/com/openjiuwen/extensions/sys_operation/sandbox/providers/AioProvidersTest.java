@@ -52,6 +52,26 @@ class AioProvidersTest {
     }
 
     @Test
+    void sharedTransportKeepsAuthenticationPerRequest() throws Exception {
+        server = startServer(exchange -> {
+            String auth = String.join(",", exchange.getRequestHeaders().getOrDefault("Authorization", List.of()));
+            writeJson(exchange, 200, Map.of("auth", auth));
+        });
+        var firstConfig = gatewayConfig();
+        firstConfig.getAuthHeaders().put("Authorization", "Bearer first");
+        var secondConfig = gatewayConfig();
+        secondConfig.getAuthHeaders().put("Authorization", "Bearer second");
+        var first = new AioProviderSupport.AioHttpClient(endpoint(), firstConfig, 5);
+        var second = new AioProviderSupport.AioHttpClient(endpoint(), secondConfig, 10);
+
+        var transport = AioProviderSupport.AioHttpClient.class.getDeclaredField("httpClient");
+        transport.setAccessible(true);
+        assertSame(transport.get(first), transport.get(second));
+        assertEquals("Bearer first", first.postJson("v1/shell/exec", Map.of()).path("auth").asText());
+        assertEquals("Bearer second", second.postJson("v1/shell/exec", Map.of()).path("auth").asText());
+    }
+
+    @Test
     void sandboxGatewayRegistersBuiltinAioProviders() {
         new SandboxGateway();
 
