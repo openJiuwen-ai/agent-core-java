@@ -43,6 +43,7 @@ import com.openjiuwen.core.singleagent.BaseAgent;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.sysop.cwd.CwdContext;
 import com.openjiuwen.core.sysop.Cwd;
+import com.openjiuwen.core.sysop.sandbox.gateway.SandboxGateway;
 import com.openjiuwen.core.workflow.Workflow;
 import com.openjiuwen.core.workflow.WorkflowChunk;
 
@@ -285,6 +286,12 @@ public final class Runner {
         return GLOBAL_RUNNER.runAgentStreamingAsync(agent, inputs, session, context, streamModes, envs);
     }
 
+    /**
+     * Releases checkpoint data and session-owned JiuwenBox sandboxes after the final turn.
+     *
+     * @param sessionId session to release in the current tenant
+     * @return completion of checkpoint and sandbox cleanup
+     */
     public static CompletionStage<Void> release(String sessionId) {
         return release(sessionId, false);
     }
@@ -985,6 +992,7 @@ public final class Runner {
 
         private CompletionStage<Void> release(String sessionId, boolean force) {
             TenantContext tenantContext = TenantContextHolder.getCurrentTenant();
+            CompletableFuture<Void> sandboxes = SandboxGateway.releaseSession(sessionId);
             return CompletableFuture.runAsync(() -> {
                 TenantContext previous = TenantContextHolder.getCurrentTenant();
                 TenantContextHolder.setCurrentTenant(tenantContext);
@@ -993,7 +1001,7 @@ public final class Runner {
                 } finally {
                     TenantContextHolder.setCurrentTenant(previous);
                 }
-            });
+            }).thenCombine(sandboxes, (checkpoint, sandbox) -> null);
         }
 
         private CompletionStage<Object> spawnDependencyPending(String methodName) {

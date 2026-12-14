@@ -26,6 +26,11 @@ sysOp.fs().writeFile("/tmp/test.txt", "content", "text", false, false, true, nul
 sysOp.code().executeCode("print('hello')", "python", 30, null, null);
 ```
 
+使用默认网关和 `SESSION` 隔离时，请在最后一轮结束后调用
+`Runner.release(sessionId).toCompletableFuture().join()`，并使用执行时相同的租户和会话 ID。
+会话仍需恢复时应保留沙箱。若要在停载后回收空闲沙箱，可在首次使用前设置
+`config.getLauncherConfig().setIdleTtlSeconds(600)`。详见[沙箱生命周期](../../documents/zh/2.开发指南/API文档/com.openjiuwen.core/sysop/sandbox/SandboxGateway.md)。
+
 回退配置（沙箱不可用时自动切换到本地）：
 
 ```java

@@ -25,6 +25,10 @@ import com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxCodePr
 import com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxFsProvider;
 import com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxShellProvider;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -39,9 +43,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
+import java.util.concurrent.SubmissionPublisher;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Mirrors Python's {@code SandboxGateway} in
@@ -55,11 +62,17 @@ public class SandboxGateway {
             .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true)
             .configure(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY, true);
 
-    private static SandboxGateway instance;
+    private static final Logger LOGGER = LoggerFactory.getLogger(SandboxGateway.class);
+    private static volatile SandboxGateway instance;
 
     private final GatewayConfig config;
 
-    private final Map<String, Object> providerCache = new ConcurrentHashMap<>();
+    // Isolation keys can contain colons (e.g. nested skill sessions). Never release by prefix.
+    private final Map<String, Map<String, Object>> providerCache = new LinkedHashMap<>();
+    private final Map<String, SandboxBinding> bindings = new LinkedHashMap<>();
+    private boolean sweepScheduled;
+    private long releaseSuccesses;
+    private long releaseFailures;
 
     private final AbstractSandboxStore store;
 
@@ -101,62 +114,154 @@ public class SandboxGateway {
         SandboxRegistry.registerProvider("jiuwenbox", "code", JiuwenBoxCodeProvider.class);
     }
 
+    /**
+     * Returns gateway-local cache sizes and cumulative release outcomes.
+     *
+     * @return a snapshot without session identifiers or provider references
+     */
+    public LifecycleStats lifecycleStats() {
+        synchronized (store) {
+            int providers = providerCache.values().stream().mapToInt(Map::size).sum();
+            return new LifecycleStats(bindings.size(), providers, pendingReleases.size(),
+                    releaseSuccesses, releaseFailures);
+        }
+    }
+
+    /** Point-in-time gateway counters, including all operation types. */
+    public record LifecycleStats(int bindings, int providers, int pendingReleases, long successes, long failures) {
+    }
+
+    /**
+     * Releases the current tenant's SESSION JiuwenBox bindings without initializing an unused gateway.
+     *
+     * @param sessionId completed session
+     * @return completion of all matching releases, including any in-flight calls
+     */
+    public static CompletableFuture<Void> releaseSession(String sessionId) {
+        SandboxGateway gateway = instance;
+        if (gateway == null || sessionId == null || sessionId.isBlank()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return gateway.releaseOwned(SandboxBinding.Owner.current(sessionId));
+    }
+
+    CompletableFuture<Void> releaseOwned(SandboxBinding.Owner owner) {
+        return releaseMatching((key, binding) -> binding.belongsTo(owner), false);
+    }
+
+    private CompletableFuture<Void> releaseMatching(BiPredicate<String, SandboxBinding> predicate, boolean idleOnly) {
+        Map<String, SandboxBinding> matches = new LinkedHashMap<>();
+        synchronized (store) {
+            bindings.forEach((key, binding) -> {
+                if (predicate.test(key, binding)) {
+                    matches.put(key, binding);
+                }
+            });
+        }
+        return CompletableFuture.allOf(matches.entrySet().stream()
+                .map(entry -> releaseBinding(entry.getKey(), entry.getValue(), idleOnly))
+                .toArray(CompletableFuture<?>[]::new));
+    }
+
+    private CompletableFuture<Void> releaseBinding(String key, SandboxBinding binding, boolean idleOnly) {
+        return releaseSandbox(key, binding.onStop, binding, idleOnly)
+                .thenAccept(SandboxGatewayClient::raiseIfFailed);
+    }
+
+    private <T> CompletableFuture<T> duringUse(SandboxGatewayConfig config, String key,
+            Supplier<CompletableFuture<T>> action) {
+        return duringUse(config, key, SandboxBinding.Owner.capture(), action);
+    }
+
+    private <T> CompletableFuture<T> duringUse(SandboxGatewayConfig config, String key,
+            SandboxBinding.Owner context, Supplier<CompletableFuture<T>> action) {
+        SandboxBinding binding;
+        synchronized (store) {
+            CompletableFuture<Void> pending = pendingReleases.get(key);
+            if (pending != null) {
+                return pending.thenCompose(unused -> duringUse(config, key, context, action));
+            }
+            binding = bindings.computeIfAbsent(key, ignored -> new SandboxBinding(key, config, context));
+            binding.acquire();
+        }
+        // A cancelled response must not unpin an operation still executing on the provider.
+        return CompletableFuture.completedFuture(null).thenCompose(unused -> action.get())
+                .whenComplete((result, error) -> {
+                    if (result instanceof SubmissionPublisher<?> publisher && !publisher.isClosed()) {
+                        // Built-in stream providers start work before returning their hot publisher.
+                        publisher.consume(item -> {
+                            // Only producer termination determines when it is safe to release.
+                        }).whenComplete((unused, failure) -> endUse(key, binding));
+                    } else {
+                        endUse(key, binding);
+                    }
+                }).copy();
+    }
+
+    private void endUse(String key, SandboxBinding binding) {
+        CompletableFuture<Void> drained;
+        synchronized (store) {
+            drained = binding.relinquish();
+            Optional<SandboxRecord> record = store.get(key);
+            if (record.isPresent()) {
+                record.get().setLastUsedTs(currentEpochSeconds());
+            } else if (!binding.busy()) {
+                bindings.remove(key, binding);
+            }
+        }
+        if (drained != null) {
+            drained.complete(null);
+        }
+    }
+
     public CompletableFuture<GatewayResponse> handleRequest(
             SandboxGatewayConfig config,
             GatewayInvokeRequest request) {
-        return getOrCreateProvider(config, request.getIsolationKey(), request.getOpType())
+        return duringUse(config, request.getIsolationKey(),
+                () -> resolveProvider(config, request.getIsolationKey(), request.getOpType())
                 .thenCompose(provider -> invokeRequest(provider, request).thenApply(response -> {
                     syncProviderSandboxId(provider, request.getIsolationKey());
                     return response;
-                }))
+                })))
                 .exceptionally(error -> errorResponse(rootCauseMessage(error), null));
     }
 
     public CompletableFuture<Flow.Publisher<?>> handleStreamRequest(
             SandboxGatewayConfig config,
             GatewayInvokeRequest request) {
-        return getOrCreateProvider(config, request.getIsolationKey(), request.getOpType())
+        return duringUse(config, request.getIsolationKey(),
+                () -> resolveProvider(config, request.getIsolationKey(), request.getOpType())
                 .thenCompose(provider -> invokeStreamRequest(provider, request).thenApply(stream -> {
                     syncProviderSandboxId(provider, request.getIsolationKey());
                     return stream;
-                }));
+                })));
     }
 
     CompletableFuture<Object> getOrCreateProvider(
             SandboxGatewayConfig config,
             String isolationKey,
             String opType) {
-        String cacheKey = cacheKey(isolationKey, opType);
+        return duringUse(config, isolationKey, () -> resolveProvider(config, isolationKey, opType));
+    }
+
+    private CompletableFuture<Object> resolveProvider(SandboxGatewayConfig config, String isolationKey, String opType) {
         synchronized (store) {
-            CompletableFuture<Void> pendingRelease = pendingReleases.get(isolationKey);
-            if (pendingRelease != null) {
-                return pendingRelease.thenCompose(unused -> getOrCreateProvider(config, isolationKey, opType));
-            }
-            Object cached = providerCache.get(cacheKey);
+            Object cached = providerCache.getOrDefault(isolationKey, Map.of()).get(opType);
             if (cached != null) {
                 return CompletableFuture.completedFuture(cached);
             }
         }
-        return getEndpoint(config, isolationKey).thenApply(endpoint -> {
+        return resolveEndpoint(config, isolationKey).thenApply(endpoint -> {
             Object provider = SandboxRegistry.createProvider(
                     config.getLauncherConfig().getSandboxType(),
                     opType,
                     endpoint,
                     providerConfig(config, isolationKey));
-            providerCache.put(cacheKey, provider);
-            return provider;
-        });
-    }
-
-    private Map<String, Object> detachProviderCache(String isolationKey) {
-        String prefix = String.valueOf(isolationKey) + ":";
-        Map<String, Object> removed = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> entry : providerCache.entrySet()) {
-            if (entry.getKey().startsWith(prefix) && providerCache.remove(entry.getKey(), entry.getValue())) {
-                removed.put(entry.getKey(), entry.getValue());
+            synchronized (store) {
+                return providerCache.computeIfAbsent(isolationKey, ignored -> new LinkedHashMap<>())
+                        .computeIfAbsent(opType, ignored -> provider);
             }
-        }
-        return removed;
+        });
     }
 
     public CompletableFuture<GatewayResponse> getSandbox(SandboxCreateRequest request) {
@@ -166,38 +271,61 @@ public class SandboxGateway {
     }
 
     public CompletableFuture<GatewayResponse> releaseSandbox(String isolationKey, String onStop) {
-        SandboxRecord record;
-        Optional<SandboxLifecycleProvider> provider;
-        CompletableFuture<Void> completion = new CompletableFuture<>();
-        Map<String, Object> removedProviders;
-        synchronized (store) {
-            Optional<SandboxRecord> removed = detachRecordForRelease(isolationKey);
-            if (removed.isEmpty()) {
-                return CompletableFuture.completedFuture(errorResponse("Sandbox record not found", Boolean.FALSE));
-            }
-            record = removed.get();
-            provider = findLifecycleProvider(record.getSandboxId(), record.getBaseUrl());
-            pendingReleases.put(isolationKey, completion);
-            removedProviders = detachProviderCache(isolationKey);
-        }
-        CompletableFuture<Void> releaseFuture = CompletableFuture.completedFuture(null)
-                .thenCompose(unused -> releaseRecord(record, onStop, provider));
-        return releaseFuture.handle((unused, error) -> {
-            finishRelease(isolationKey, record, removedProviders, onStop, error);
-            completion.complete(null);
-            if (error != null) {
-                return errorResponse(rootCauseMessage(error), Boolean.FALSE);
-            }
-            return successResponse(Boolean.TRUE);
-        }).copy();
+        return releaseSandbox(isolationKey, onStop, null, false);
     }
 
-    // Called while holding store, together with provider detachment and release registration.
-    private Optional<SandboxRecord> detachRecordForRelease(String isolationKey) {
-        if (pendingReleases.containsKey(isolationKey)) {
-            return Optional.empty();
+    private CompletableFuture<GatewayResponse> releaseSandbox(String isolationKey, String onStop,
+            SandboxBinding expected, boolean idleOnly) {
+        CompletableFuture<Void> completion = new CompletableFuture<>();
+        CompletableFuture<Void> ready;
+        synchronized (store) {
+            SandboxBinding binding = bindings.get(isolationKey);
+            if (expected != null && (binding != expected || idleOnly && !isExpired(isolationKey, binding))) {
+                return CompletableFuture.completedFuture(successResponse(Boolean.TRUE));
+            }
+            CompletableFuture<Void> pending = pendingReleases.get(isolationKey);
+            if (pending != null) {
+                return expected == null ? missingRecord()
+                        : pending.thenCompose(unused -> releaseSandbox(isolationKey, onStop, expected, idleOnly));
+            }
+            // Close admission before draining, otherwise a new turn could join a session being deleted.
+            pendingReleases.put(isolationKey, completion);
+            ready = binding != null && binding.busy() ? binding.whenIdle() : CompletableFuture.completedFuture(null);
         }
-        return store.hdel(isolationKey);
+        return ready.thenCompose(unused -> detachAndRelease(isolationKey, onStop))
+                .whenComplete((response, error) -> {
+                    synchronized (store) {
+                        pendingReleases.remove(isolationKey);
+                    }
+                    completion.complete(null);
+                }).copy();
+    }
+
+    private static CompletableFuture<GatewayResponse> missingRecord() {
+        return CompletableFuture.completedFuture(errorResponse("Sandbox record not found", Boolean.FALSE));
+    }
+
+    private CompletableFuture<GatewayResponse> detachAndRelease(String isolationKey, String onStop) {
+        SandboxRecord record;
+        Optional<SandboxLifecycleProvider> provider;
+        Map<String, Object> removedProviders;
+        synchronized (store) {
+            Optional<SandboxRecord> removed = store.hdel(isolationKey);
+            if (removed.isEmpty()) {
+                return missingRecord();
+            }
+            record = removed.get();
+            removedProviders = providerCache.getOrDefault(isolationKey, Map.of());
+            provider = findLifecycleProvider(removedProviders, record.getSandboxId(), record.getBaseUrl());
+            providerCache.remove(isolationKey);
+        }
+        return CompletableFuture.completedFuture(null)
+                .thenCompose(unused -> releaseRecord(record, onStop, provider))
+                .handle((unused, error) -> {
+                    finishRelease(isolationKey, record, removedProviders, onStop, error);
+                    return error == null ? successResponse(Boolean.TRUE)
+                            : errorResponse(rootCauseMessage(error), Boolean.FALSE);
+                });
     }
 
     private void finishRelease(String isolationKey, SandboxRecord record, Map<String, Object> removedProviders,
@@ -209,11 +337,18 @@ public class SandboxGateway {
             }
             if ((error != null || "pause".equals(onStop)) && store.get(isolationKey).isEmpty()) {
                 store.set(isolationKey, record);
-                if (error != null) {
-                    removedProviders.forEach(providerCache::putIfAbsent);
+                if (error != null && !removedProviders.isEmpty()) {
+                    providerCache.putIfAbsent(isolationKey, removedProviders);
                 }
             }
-            pendingReleases.remove(isolationKey);
+            if (error == null) {
+                releaseSuccesses++;
+                if (!"pause".equals(onStop)) {
+                    bindings.remove(isolationKey);
+                }
+            } else {
+                releaseFailures++;
+            }
         }
     }
 
@@ -240,8 +375,12 @@ public class SandboxGateway {
     public CompletableFuture<Void> deleteSandbox(SandboxRecord record) {
         String sandboxId = record.getSandboxId();
         if (sandboxId != null && !sandboxId.isBlank()) {
-            Optional<SandboxLifecycleProvider> provider =
-                    findLifecycleProvider(sandboxId, record.getBaseUrl());
+            Optional<SandboxLifecycleProvider> provider;
+            synchronized (store) {
+                provider = providerCache.values().stream()
+                        .flatMap(providers -> findLifecycleProvider(providers, sandboxId, record.getBaseUrl()).stream())
+                        .findFirst();
+            }
             if (provider.isPresent()) {
                 return provider.get().deleteSandbox(sandboxId)
                         .thenRun(() -> evictProvidersBySandboxId(sandboxId, record.getBaseUrl()));
@@ -254,22 +393,18 @@ public class SandboxGateway {
     public CompletableFuture<SandboxEndpoint> getEndpoint(
             SandboxGatewayConfig config,
             String isolationKey) {
+        return duringUse(config, isolationKey, () -> resolveEndpoint(config, isolationKey));
+    }
+
+    private CompletableFuture<SandboxEndpoint> resolveEndpoint(SandboxGatewayConfig config, String isolationKey) {
         SandboxLauncherConfig launcherConfig = Objects.requireNonNull(config.getLauncherConfig(), "launcherConfig");
         String launcherType = launcherConfig.getLauncherType();
         String key = isolationKey;
         double now = currentEpochSeconds();
 
-        Optional<SandboxRecord> cachedRecord;
-        synchronized (store) {
-            CompletableFuture<Void> pendingRelease = pendingReleases.get(isolationKey);
-            if (pendingRelease != null) {
-                return pendingRelease.thenCompose(unused -> getEndpoint(config, isolationKey));
-            }
-            cachedRecord = store.get(key);
-        }
+        Optional<SandboxRecord> cachedRecord = store.get(key);
         if (cachedRecord.isPresent() && cachedRecord.get().getStatus() == SandboxStatus.RUNNING) {
             SandboxRecord record = cachedRecord.get();
-            record.setLastUsedTs(now);
             return CompletableFuture.completedFuture(
                     new SandboxEndpoint(record.getBaseUrl(), record.getSandboxId()));
         }
@@ -305,7 +440,12 @@ public class SandboxGateway {
 
     CompletableFuture<LaunchedSandbox> createNewSandbox(String key, double now, SandboxGatewayConfig config) {
         SandboxLauncherConfig launcherConfig = Objects.requireNonNull(config.getLauncherConfig(), "launcherConfig");
-        return evictIdle(now, config).thenCompose(unused -> {
+        // Preserve immediate eviction for non-positive TTLs. Positive TTLs use the background sweep
+        // so an unrelated slow or failed deletion cannot stall a new launch.
+        Integer ttl = launcherConfig.getIdleTtlSeconds();
+        CompletableFuture<Void> eviction = ttl != null && ttl <= 0
+                ? evictIdle() : CompletableFuture.completedFuture(null);
+        return eviction.thenCompose(unused -> {
             SandboxLauncher launcher = SandboxRegistry.createLauncher(launcherConfig.getLauncherType());
             return launcher.launch(launcherConfig, config.getTimeoutSeconds(), key).thenApply(launched -> {
                 SandboxRecord record = new SandboxRecord(
@@ -316,22 +456,54 @@ public class SandboxGateway {
                         launcherConfig.getSandboxType(),
                         computeContainerConfigHash(launcherConfig));
                 record.setLastUsedTs(now);
-                store.set(key, record);
+                synchronized (store) {
+                    store.set(key, record);
+                    if (ttl != null && ttl > 0) {
+                        scheduleSweep();
+                    }
+                }
                 return launched;
             });
         });
     }
 
-    CompletableFuture<Void> evictIdle(double now, SandboxGatewayConfig config) {
-        Integer idleTtl = config.getLauncherConfig().getIdleTtlSeconds();
-        if (idleTtl == null) {
-            return CompletableFuture.completedFuture(null);
+    private boolean isExpired(String key, SandboxBinding binding) {
+        return binding.idleTtl != null && !binding.busy() && store.get(key)
+                .filter(record -> record.getStatus() == SandboxStatus.RUNNING)
+                .filter(record -> currentEpochSeconds() - record.getLastUsedTs() > binding.idleTtl)
+                .isPresent();
+    }
+
+    CompletableFuture<Void> evictIdle() {
+        return releaseMatching(this::isExpired, true);
+    }
+
+    // One timer per gateway with positive TTLs, never one thread or timer per session.
+    private void scheduleSweep() {
+        if (!sweepScheduled) {
+            sweepScheduled = true;
+            WeakReference<SandboxGateway> reference = new WeakReference<>(this);
+            CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS).execute(() -> {
+                SandboxGateway gateway = reference.get();
+                if (gateway != null) {
+                    gateway.sweep();
+                }
+            });
         }
-        CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
-        for (SandboxRecord record : store.evictExpired(idleTtl, now)) {
-            chain = chain.thenCompose(unused -> deleteSandbox(record));
-        }
-        return chain;
+    }
+
+    private void sweep() {
+        evictIdle().whenComplete((unused, error) -> {
+            if (error != null) {
+                LOGGER.warn("Failed to release idle sandbox", error);
+            }
+            synchronized (store) {
+                sweepScheduled = false;
+                if (bindings.values().stream().anyMatch(binding -> binding.idleTtl != null && binding.idleTtl > 0)) {
+                    scheduleSweep();
+                }
+            }
+        });
     }
 
     private void syncProviderSandboxId(Object provider, String isolationKey) {
@@ -345,8 +517,9 @@ public class SandboxGateway {
         updateRecordSandboxId(isolationKey, sandboxId);
     }
 
-    private Optional<SandboxLifecycleProvider> findLifecycleProvider(String sandboxId, String baseUrl) {
-        return providerCache.values().stream()
+    private Optional<SandboxLifecycleProvider> findLifecycleProvider(Map<String, Object> providers,
+            String sandboxId, String baseUrl) {
+        return providers.values().stream()
                 .filter(SandboxLifecycleProvider.class::isInstance)
                 .map(SandboxLifecycleProvider.class::cast)
                 .filter(provider -> Objects.equals(provider.getSandboxId(), sandboxId))
@@ -355,9 +528,13 @@ public class SandboxGateway {
     }
 
     private void evictProvidersBySandboxId(String sandboxId, String baseUrl) {
-        providerCache.entrySet().removeIf(entry -> entry.getValue() instanceof SandboxLifecycleProvider provider
-                && Objects.equals(provider.getSandboxId(), sandboxId)
-                && Objects.equals(provider.getSandboxBaseUrl(), baseUrl));
+        synchronized (store) {
+            providerCache.values().forEach(providers -> providers.values().removeIf(value ->
+                    value instanceof SandboxLifecycleProvider provider
+                            && Objects.equals(provider.getSandboxId(), sandboxId)
+                            && Objects.equals(provider.getSandboxBaseUrl(), baseUrl)));
+            providerCache.values().removeIf(Map::isEmpty);
+        }
     }
 
     private SandboxGatewayConfig providerConfig(SandboxGatewayConfig config, String isolationKey) {
@@ -597,10 +774,6 @@ public class SandboxGateway {
         } catch (ReflectiveOperationException ignored) {
             return null;
         }
-    }
-
-    private static String cacheKey(String isolationKey, String opType) {
-        return String.valueOf(isolationKey) + ":" + opType;
     }
 
     private static GatewayResponse successResponse(Object data) {

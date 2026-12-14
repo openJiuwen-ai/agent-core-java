@@ -5,6 +5,7 @@
 package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -28,6 +29,7 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -65,6 +67,24 @@ class JiuwenBoxProvidersTest {
             server.stop(0);
         }
         JiuwenBoxProviderSupport.clearSharedSandbox("http://127.0.0.1");
+    }
+
+    @Test
+    void defaultTransportIsSharedAndInjectedTransportIsPreserved() throws ReflectiveOperationException {
+        var transport = JiuwenBoxProviderSupport.JiuwenBoxClient.class.getDeclaredField("httpClient");
+        transport.setAccessible(true);
+        var config = SandboxGatewayConfig.builder().build();
+        var endpoint = new SandboxEndpoint("http://sandbox.mock", null);
+        var first = new JiuwenBoxProviderSupport.ProviderState(endpoint, config).getClient();
+        var second = new JiuwenBoxProviderSupport.ProviderState(endpoint, config).getClient();
+        assertNotSame(first, second);
+        assertSame(transport.get(first), transport.get(second));
+        assertEquals(HttpClient.Version.HTTP_1_1, ((HttpClient) transport.get(first)).version());
+
+        HttpClient injected = org.mockito.Mockito.mock(HttpClient.class);
+        config.getParams().put("_ojw_http_client", injected);
+        var third = new JiuwenBoxProviderSupport.ProviderState(endpoint, config).getClient();
+        assertSame(injected, transport.get(third));
     }
 
     @Test

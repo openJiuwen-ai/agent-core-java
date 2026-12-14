@@ -515,7 +515,7 @@ final class JiuwenBoxProviderSupport {
             this.sandboxId = endpoint.sandboxId();
         }
 
-        JiuwenBoxClient getClient() {
+        synchronized JiuwenBoxClient getClient() {
             if (client == null) {
                 String baseUrl = baseUrl();
                 if (baseUrl == null || baseUrl.isBlank()) {
@@ -672,7 +672,7 @@ final class JiuwenBoxProviderSupport {
                             sandboxId,
                             launcherExtraParams().get("preserve_files_upload"));
                 }
-            } else {
+            } else if ((envSandboxId == null || envSandboxId.isBlank()) && sandboxIdFromLauncherExtraParams() == null) {
                 synchronized (SHARED_LOCK) {
                     SHARED_SANDBOX_IDS.put(sharedScopeKey(), sandboxId);
                 }
@@ -779,13 +779,17 @@ final class JiuwenBoxProviderSupport {
             Map<String, String> authHeaders) {
             this.baseUrl = Objects.requireNonNull(baseUrl, "baseUrl").replaceAll("/+$", "");
             this.timeoutSeconds = timeoutSeconds <= 0 ? 30.0d : timeoutSeconds;
-            // Sandbox services are plain HTTP/1.1; the JDK default (HTTP/2) would attempt an
-            // h2c upgrade on every fresh cleartext connection, which HTTP/1.1-only servers reject.
-            this.httpClient = injectedClient != null ? injectedClient : HttpClient.newBuilder()
+            this.httpClient = injectedClient != null ? injectedClient : DefaultTransport.CLIENT;
+            this.authHeaders = authHeaders != null ? Map.copyOf(authHeaders) : Map.of();
+        }
+
+        // Only the transport is shared. Sandbox IDs and auth headers stay on the individual wrapper.
+        // HTTP/1.1 avoids h2c upgrades on cleartext connections to HTTP/1.1-only sandboxes.
+        private static final class DefaultTransport {
+            private static final HttpClient CLIENT = HttpClient.newBuilder()
                     .version(HttpClient.Version.HTTP_1_1)
                     .connectTimeout(Duration.ofSeconds(30))
                     .build();
-            this.authHeaders = authHeaders != null ? Map.copyOf(authHeaders) : Map.of();
         }
 
         private HttpRequest.Builder applyAuth(HttpRequest.Builder builder) {
@@ -997,7 +1001,7 @@ final class JiuwenBoxProviderSupport {
 
         @Override
         public void close() {
-            // java.net.http.HttpClient does not require explicit cleanup.
+            // The transport is shared or owned by the caller.
         }
 
         private URI resolveUri(String path, Map<String, String> queryParams) {

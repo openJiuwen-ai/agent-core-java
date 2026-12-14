@@ -50,6 +50,61 @@ class SandboxGatewayTest {
     }
 
     @Test
+    void releaseWaitsForInFlightWorkEvenWhenTheCallerCancels() {
+        SandboxRegistry.registerLauncher("gateway-test-launcher", TestLauncher.class);
+        SandboxRegistry.registerProvider("gateway-test-sandbox", "shell", TestGatewayProvider.class);
+        InMemorySandboxStore store = new InMemorySandboxStore();
+        SandboxGateway gateway = new SandboxGateway(null, store);
+        SandboxGatewayConfig config = gatewayConfig();
+        config.getLauncherConfig().setIdleTtlSeconds(60);
+        CompletableFuture<String> running = new CompletableFuture<>();
+        var request = GatewayInvokeRequest.builder().opType("shell").method("awaitResult")
+                .params(Map.of("running", running)).isolationKey("busy").build();
+
+        CompletableFuture<GatewayResponse> response = gateway.handleRequest(config, request);
+        assertTrue(response.cancel(false));
+        store.get("busy").orElseThrow().setLastUsedTs(0);
+        gateway.evictIdle().join();
+        assertTrue(store.get("busy").isPresent());
+        var release = gateway.releaseSandbox("busy", "delete");
+        assertFalse(release.isDone());
+        SandboxRecord original = store.get("busy").orElseThrow();
+        CompletableFuture<SandboxEndpoint> nextTurn = gateway.getEndpoint(config, "busy");
+        assertFalse(nextTurn.isDone());
+        running.complete("done");
+        assertEquals(Boolean.TRUE, release.join().data());
+        assertTrue(nextTurn.isDone());
+        assertNotSame(original, store.get("busy").orElseThrow());
+    }
+
+    @Test
+    void releaseWaitsForStreamProducerToFinish() {
+        SandboxRegistry.registerLauncher("gateway-test-launcher", TestLauncher.class);
+        SandboxRegistry.registerProvider("gateway-test-sandbox", "shell", TestGatewayProvider.class);
+        SandboxGateway gateway = new SandboxGateway();
+        try (SubmissionPublisher<String> publisher = new SubmissionPublisher<>()) {
+            var request = GatewayInvokeRequest.builder().opType("shell").method("openStream")
+                    .params(Map.of("publisher", publisher)).isolationKey("stream").build();
+            assertSame(publisher, gateway.handleStreamRequest(gatewayConfig(), request).join());
+            var release = gateway.releaseSandbox("stream", "delete");
+            assertFalse(release.isDone());
+            publisher.close();
+            assertEquals(Boolean.TRUE, release.orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join().data());
+        }
+    }
+
+    @Test
+    void releaseMatchesTheEntireIsolationKey() {
+        SandboxRegistry.registerLauncher("gateway-test-launcher", TestLauncher.class);
+        SandboxRegistry.registerProvider("gateway-test-sandbox", "shell", TestGatewayProvider.class);
+        SandboxGateway gateway = new SandboxGateway();
+        gateway.getOrCreateProvider(gatewayConfig(), "parent", "shell").join();
+        Object child = gateway.getOrCreateProvider(gatewayConfig(), "parent:child", "shell").join();
+        gateway.releaseSandbox("parent", "delete").join();
+        assertSame(child, gateway.getOrCreateProvider(gatewayConfig(), "parent:child", "shell").join());
+    }
+
+    @Test
     void releaseDetachesRecordAndDefersReuseUntilDeletionCompletes() {
         SandboxRegistry.registerLauncher("gateway-test-launcher", TestLauncher.class);
         SandboxRegistry.registerProvider("gateway-test-sandbox", "shell", TestGatewayProvider.class);
@@ -383,6 +438,14 @@ class SandboxGatewayTest {
         public TestGatewayProvider(SandboxEndpoint endpoint, SandboxGatewayConfig config) {
             this.endpoint = endpoint;
             providerConstructCount.incrementAndGet();
+        }
+
+        public CompletableFuture<String> awaitResult(CompletableFuture<String> running) {
+            return running;
+        }
+
+        public Flow.Publisher<String> openStream(SubmissionPublisher<String> publisher) {
+            return publisher;
         }
 
         public CompletableFuture<String> echo(String text) {

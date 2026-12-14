@@ -40,7 +40,7 @@ public final class Runner
 | `public static Object runAgentGroup(Object agentGroup, Object inputs, Object session, ModelContext context, Map<String, Object> envs)` | Execute a group of agents with given inputs and environment overrides. |
 | `public static Iterator<Object> runAgentGroupStreaming(Object agentGroup, Object inputs, Object session, ModelContext context, List<StreamMode> streamModes)` | Execute a group of agents with streaming output support. |
 | `public static Iterator<Object> runAgentGroupStreaming(Object agentGroup, Object inputs, Object session, ModelContext context, List<StreamMode> streamModes, Map<String, Object> envs)` | Execute a group of agents with streaming output support and environment overrides. |
-| `public static void release(String sessionId)` | Release resources associated with a session. |
+| `public static CompletionStage<Void> release(String sessionId)` | 释放 Checkpointer 数据及当前租户下匹配的 [JiuwenBox 会话沙箱](../sysop/sandbox/SandboxGateway.md)。等待返回的阶段完成可获知清理结果。 |
 
 ## 相关测试
 
