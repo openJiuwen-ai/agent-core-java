@@ -2076,12 +2076,11 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             activeSession.preRun(inputs instanceof Map<?, ?> ? Map.of("inputs", inputs) : Map.of());
             needCleanup = true;
         }
+        if (!(inputs instanceof Map) && !hasPendingToolState(activeSession)) {
+            activeSession.withExecutionScope(null);
+        }
         if (inputs instanceof Map<?, ?> map) {
             activeSession.withExecutionScope(executionId(map));
-        } else if (!hasPendingToolState(activeSession)) {
-            activeSession.withExecutionScope(null);
-        } else {
-            // Keep the execution identity for a plain-string resume with real pending state.
         }
         try {
             return innerInvoke(
