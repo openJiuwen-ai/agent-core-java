@@ -82,6 +82,55 @@ class ToolResultGuardProcessorTest {
     }
 
     @Test
+    void constructor_assembledStateLine_recordsDisabledSwitch() {
+        // Given: the switch-off assembly (disabled never requires a hook).
+        ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
+        config.setEnabled(false);
+
+        // When: the processor is instantiated at assembly time.
+        new ToolResultGuardProcessor(config);
+
+        // Then: one product audit line records the off state — the record
+        // auditors can tie to this instance's assembly (switch-off
+        // auditability).
+        List<String> guardLines = toolLogCapture.formattedMessages().stream()
+                .filter(message -> message.contains("[tool_result_guard]"))
+                .toList();
+        assertThat(guardLines).hasSize(1);
+        assertThat(guardLines.get(0)).contains("enabled=false");
+    }
+
+    @Test
+    void constructor_assembledStateLine_recordsEnabledSwitch() {
+        // Given: an enabled assembly carrying the standard hook.
+        ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
+        config.setGuardHook(STANDARD);
+
+        // When: the processor is instantiated at assembly time.
+        new ToolResultGuardProcessor(config);
+
+        // Then: the same state line records enabled=true — the switch state
+        // is observable at assembly time in both directions.
+        List<String> guardLines = toolLogCapture.formattedMessages().stream()
+                .filter(message -> message.contains("[tool_result_guard]"))
+                .toList();
+        assertThat(guardLines).hasSize(1);
+        assertThat(guardLines.get(0)).contains("enabled=true");
+    }
+
+    @Test
+    void constructor_failFastThrows_withoutStateLine() {
+        // Given: enabled without a hook — an assembly error.
+        // When/Then: instantiation fails fast and writes no state line —
+        // the failed assembly surfaces through the error itself, not the
+        // audit channel.
+        assertThatThrownBy(() -> new ToolResultGuardProcessor(new ToolResultGuardProcessorConfig()))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("enabled but no guard hook is available");
+        assertThat(toolLogCapture.formattedMessages()).isEmpty();
+    }
+
+    @Test
     void processor_fromMapConfig_enabledFailFast_fieldsSurviveConversion() {
         // Map/JSON configs cannot carry a hook (@JsonIgnore) — an enabled Map
         // config fails fast at instantiation; the thrown error itself proves
