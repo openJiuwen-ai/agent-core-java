@@ -21,6 +21,7 @@ import com.openjiuwen.core.session.stream.CustomSchema;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -42,6 +43,7 @@ public class AgentSession implements AgentSessionApi {
     private volatile boolean isKvcReleased;
     private String parentSessionIdBound;
     private String[] teamCacheScope;
+    private volatile String executionScope;
 
     public AgentSession(String sessionId, Map<String, Object> envs, Object card,
                         StreamWriterManager streamWriterManager,
@@ -98,6 +100,20 @@ public class AgentSession implements AgentSessionApi {
     @Override
     public String getSessionId() {
         return sessionId;
+    }
+
+    @Override
+    public AgentSession withExecutionScope(String executionId) {
+        if (executionId != null && executionId.isBlank()) {
+            throw new IllegalArgumentException("Execution scope must not be blank");
+        }
+        this.executionScope = executionId;
+        return this;
+    }
+
+    @Override
+    public Optional<String> executionScope() {
+        return Optional.ofNullable(executionScope);
     }
 
     /**

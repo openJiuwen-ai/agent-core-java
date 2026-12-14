@@ -1465,6 +1465,7 @@ public class DeepAgent implements AutoCloseable {
         Map<String, Object> normalized = new LinkedHashMap<>(inputs);
         normalized.putIfAbsent("conversation_id", card.getName() + "_session");
         normalized.putIfAbsent("query", "");
+        bindExecutionScope(normalized, session);
         return withDeepAgentInvokeLifecycle(normalized, () -> invokeInternal(normalized, session));
     }
 
@@ -1759,6 +1760,7 @@ public class DeepAgent implements AutoCloseable {
         if (config.isEnableTaskLoop() && !resumeInput) {
             normalized.put("_collect_inner_stream", true);
         }
+        bindExecutionScope(normalized, session);
         DeepAgentSession effectiveSession = newEffectiveSession(normalized, session, streamModes);
         applyEffectiveTenant(effectiveSession, session);
         if (session != null) {
@@ -2757,7 +2759,7 @@ public class DeepAgent implements AutoCloseable {
                 sessionEnvs(session),
                 card,
                 List.of(StreamMode.OUTPUT)
-        );
+        ).withExecutionScope(executionId(effectiveInputs));
         TenantContext ctx = sessionTenantContext(session);
         if (ctx != null && ctx.isTenantAware()) {
             innerSession.withTenantContext(ctx);
@@ -2896,10 +2898,29 @@ public class DeepAgent implements AutoCloseable {
         String requestLevelSessionId = String.valueOf(normalized.get("conversation_id"));
         Map<String, Object> envs = sessionEnvs(session);
         if (streamModes == null) {
-            return new DeepAgentSession(requestLevelSessionId, envs, card);
+            return new DeepAgentSession(requestLevelSessionId, envs, card)
+                    .withExecutionScope(executionId(normalized));
         }
         List<StreamMode> modes = streamModes.isEmpty() ? List.of(StreamMode.OUTPUT) : streamModes;
-        return new DeepAgentSession(requestLevelSessionId, envs, card, modes);
+        return new DeepAgentSession(requestLevelSessionId, envs, card, modes)
+                .withExecutionScope(executionId(normalized));
+    }
+
+    private static void bindExecutionScope(Map<String, Object> inputs, AgentSessionApi session) {
+        if (session != null) {
+            session.withExecutionScope(executionId(inputs));
+        }
+    }
+
+    private static String executionId(Map<String, Object> inputs) {
+        if (inputs == null || !inputs.containsKey("execution_id")) {
+            return null;
+        }
+        Object value = inputs.get("execution_id");
+        if (!(value instanceof String executionId) || executionId.isBlank()) {
+            throw new IllegalArgumentException("execution_id must be a non-blank string");
+        }
+        return executionId;
     }
 
     private void applyEffectiveTenant(DeepAgentSession effectiveSession, AgentSessionApi session) {
