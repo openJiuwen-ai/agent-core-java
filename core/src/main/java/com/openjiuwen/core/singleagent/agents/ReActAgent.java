@@ -848,6 +848,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             ToolCall toolCall = toolCalls.get(i);
             AbilityManager.ExecutionResult result = i < results.size() ? results.get(i) : null;
             if (result != null && result.toolMessage() != null) {
+                markHitlResumeToolOutput(ctx, result.toolMessage());
                 context.addMessages(result.toolMessage()).toCompletableFuture().join();
             }
             List<AbilityManager.ExecutionResult> perToolResults =
@@ -858,6 +859,20 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         }
         maybeForceFinishOnToolError(ctx, toolCalls, results);
         return results;
+    }
+
+    /**
+     * Marks rail-supplied tool results collected during a HITL resume
+     * re-execution as real tool output so the guard pipeline processes them;
+     * the resume-window key only exists while re-executing interrupted calls.
+     *
+     * @param ctx callback context carrying the resume-window state
+     * @param message tool message about to enter the context
+     */
+    private static void markHitlResumeToolOutput(AgentCallbackContext ctx, ToolMessage message) {
+        if (ctx != null && ctx.getExtra().containsKey(InterruptConstants.RESUME_USER_INPUT_KEY)) {
+            message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+        }
     }
 
     /**
