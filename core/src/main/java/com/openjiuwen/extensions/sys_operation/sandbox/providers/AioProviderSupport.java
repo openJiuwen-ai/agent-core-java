@@ -15,6 +15,7 @@ import com.openjiuwen.core.sysop.protocal.BaseFsProtocal;
 import com.openjiuwen.core.sysop.result.BaseResult;
 import com.openjiuwen.core.sysop.result.FileSystemItem;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
+import com.openjiuwen.core.sysop.sandbox.gateway.SandboxLifecycleProvider;
 
 import java.io.IOException;
 import java.net.URI;
@@ -311,7 +312,7 @@ final class AioProviderSupport {
     }
 
     static <T> Flow.Publisher<T> asyncPublisher(Consumer<SubmissionPublisher<T>> emitter) {
-        SubmissionPublisher<T> publisher = new SubmissionPublisher<>();
+        SubmissionPublisher<T> publisher = new SandboxLifecycleProvider.Stream<>();
         Thread publisherThread = OpenJiuwenExecutors.newThread(() -> {
             try {
                 emitter.accept(publisher);

@@ -99,11 +99,8 @@ public final class SandboxExample {
         }
 
         void release() {
-            try {
-                Runner.release(conversationId).toCompletableFuture().join();
-            } finally {
-                Runner.resourceMgr().removeSysOperation(sysOpId, null, TagMatchStrategy.ALL, true);
-            }
+            Runner.release(conversationId);
+            Runner.resourceMgr().removeSysOperation(sysOpId, null, TagMatchStrategy.ALL, true);
         }
 
         private ReActAgent getInnerAgent() {

@@ -30,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -77,19 +78,25 @@ class SandboxGatewayTest {
         assertNotSame(original, store.get("busy").orElseThrow());
     }
 
-    @Test
-    void releaseWaitsForStreamProducerToFinish() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void releaseWaitsForStreamProducerWithoutSubscribing(boolean fail) {
         SandboxRegistry.registerLauncher("gateway-test-launcher", TestLauncher.class);
         SandboxRegistry.registerProvider("gateway-test-sandbox", "shell", TestGatewayProvider.class);
         SandboxGateway gateway = new SandboxGateway();
-        try (SubmissionPublisher<String> publisher = new SubmissionPublisher<>()) {
+        try (var publisher = new SandboxLifecycleProvider.Stream<String>()) {
             var request = GatewayInvokeRequest.builder().opType("shell").method("openStream")
                     .params(Map.of("publisher", publisher)).isolationKey("stream").build();
             assertSame(publisher, gateway.handleStreamRequest(gatewayConfig(), request).join());
             var release = gateway.releaseSandbox("stream", "delete");
             assertFalse(release.isDone());
-            publisher.close();
-            assertEquals(Boolean.TRUE, release.orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join().data());
+            assertEquals(0, publisher.getNumberOfSubscribers());
+            if (fail) {
+                publisher.closeExceptionally(new IllegalStateException("producer failed"));
+            } else {
+                publisher.close();
+            }
+            assertEquals(Boolean.TRUE, release.orTimeout(5, TimeUnit.SECONDS).join().data());
         }
     }
 
@@ -98,10 +105,10 @@ class SandboxGatewayTest {
         SandboxRegistry.registerLauncher("gateway-test-launcher", TestLauncher.class);
         SandboxRegistry.registerProvider("gateway-test-sandbox", "shell", TestGatewayProvider.class);
         SandboxGateway gateway = new SandboxGateway();
-        gateway.getOrCreateProvider(gatewayConfig(), "parent", "shell").join();
-        Object child = gateway.getOrCreateProvider(gatewayConfig(), "parent:child", "shell").join();
+        provider(gateway, gatewayConfig(), "parent", "shell").join();
+        Object child = provider(gateway, gatewayConfig(), "parent:child", "shell").join();
         gateway.releaseSandbox("parent", "delete").join();
-        assertSame(child, gateway.getOrCreateProvider(gatewayConfig(), "parent:child", "shell").join());
+        assertSame(child, provider(gateway, gatewayConfig(), "parent:child", "shell").join());
     }
 
     @Test
@@ -110,12 +117,12 @@ class SandboxGatewayTest {
         SandboxRegistry.registerProvider("gateway-test-sandbox", "shell", TestGatewayProvider.class);
         InMemorySandboxStore store = new InMemorySandboxStore();
         SandboxGateway gateway = new SandboxGateway(null, store);
-        Object oldProvider = gateway.getOrCreateProvider(gatewayConfig(), "pending", "shell").join();
+        Object oldProvider = provider(gateway, gatewayConfig(), "pending", "shell").join();
         SandboxRecord oldRecord = store.get("pending").orElseThrow();
 
         completePendingDeletion(gateway, store);
 
-        assertNotSame(oldProvider, gateway.getOrCreateProvider(gatewayConfig(), "pending", "shell").join());
+        assertNotSame(oldProvider, provider(gateway, gatewayConfig(), "pending", "shell").join());
         assertNotSame(oldRecord, store.get("pending").orElseThrow());
     }
 
@@ -127,7 +134,7 @@ class SandboxGatewayTest {
         assertTrue(store.get("pending").isEmpty());
         assertEquals(Boolean.FALSE, gateway.releaseSandbox("pending", "delete").join().data());
         CompletableFuture<SandboxEndpoint> endpoint = gateway.getEndpoint(gatewayConfig(), "pending");
-        CompletableFuture<Object> provider = gateway.getOrCreateProvider(gatewayConfig(), "pending", "shell");
+        CompletableFuture<Object> provider = provider(gateway, gatewayConfig(), "pending", "shell");
         assertFalse(endpoint.isDone());
         assertFalse(provider.isDone());
         assertEquals(initialDeleteCount + 1, TestLauncher.deleteCount.get());
@@ -231,11 +238,11 @@ class SandboxGatewayTest {
         gateway.handleRequest(config, GatewayInvokeRequest.builder()
                 .opType("shell").method("resolve").params(Map.of("text", "initialized"))
                 .isolationKey("provider-retry").build()).join();
-        Object provider = gateway.getOrCreateProvider(config, "provider-retry", "shell").join();
+        Object provider = provider(gateway, config, "provider-retry", "shell").join();
         TestDynamicProvider.deleteResult = CompletableFuture.failedFuture(new IllegalStateException("delete failed"));
 
         assertEquals(Boolean.FALSE, gateway.releaseSandbox("provider-retry", "delete").join().data());
-        assertSame(provider, gateway.getOrCreateProvider(config, "provider-retry", "shell").join());
+        assertSame(provider, provider(gateway, config, "provider-retry", "shell").join());
         TestDynamicProvider.deletedSandboxId = null;
         TestDynamicProvider.deleteResult = CompletableFuture.completedFuture(null);
 
@@ -361,6 +368,11 @@ class SandboxGatewayTest {
         assertEquals("physical-sandbox-id", TestLauncher.lastPausedSandboxId);
         assertEquals("physical-sandbox-id", TestLauncher.lastResumedSandboxId);
         assertEquals("physical-sandbox-id", requireSandboxEndpoint(resumed.data()).sandboxId());
+    }
+
+    private static CompletableFuture<Object> provider(SandboxGateway gateway, SandboxGatewayConfig config,
+            String key, String type) {
+        return gateway.withProvider(config, key, type, CompletableFuture::completedFuture);
     }
 
     private static SandboxEndpoint requireSandboxEndpoint(Object endpoint) {

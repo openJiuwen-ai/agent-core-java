@@ -13,11 +13,14 @@ import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
 import com.openjiuwen.core.sysop.config.SandboxIsolationConfig;
 import com.openjiuwen.core.sysop.config.SandboxLauncherConfig;
 
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 /** Ownership and active calls for one isolation key. All mutations are guarded by the gateway store. */
 final class SandboxBinding {
+    final Map<String, Object> providers = new LinkedHashMap<>();
     private final Owner owner;
     final String onStop;
     final Integer idleTtl;
@@ -31,9 +34,10 @@ final class SandboxBinding {
         // A configured physical ID may be shared by multiple sessions or owned by the deployer.
         Object configured = launcher.getExtraParams() == null ? null : launcher.getExtraParams().get("sandbox_id");
         String external = "jiuwenbox".equals(launcher.getSandboxType()) ? System.getenv("JIUWENBOX_SANDBOX_ID") : null;
-        boolean pinned = configured instanceof String id && !id.isBlank() || external != null && !external.isBlank();
-        String policy = launcher.getOnStop();
-        onStop = pinned ? "keep" : policy == null ? "delete" : policy.trim().toLowerCase(Locale.ROOT);
+        boolean pinned = (configured instanceof String id && !id.isBlank())
+                || (external != null && !external.isBlank());
+        String policy = launcher.getOnStop() == null ? "delete" : launcher.getOnStop();
+        onStop = pinned ? "keep" : policy.trim().toLowerCase(Locale.ROOT);
     }
 
     private static Owner sessionOwner(String key, SandboxIsolationConfig isolation,
@@ -81,13 +85,30 @@ final class SandboxBinding {
     }
 
     record Owner(String tenantId, String sessionId) {
+        private static final String SESSION_PREFIX = SysOperation.generateIsolationKeyTemplate(
+                null, ContainerScope.SESSION, null, "pre_deploy", "jiuwenbox")
+                .replace(SysOperation.TEMPLATE_SESSION_PLACEHOLDER, "");
+
         static Owner capture() {
             return current(LoggingUtils.getSessionId());
         }
 
+        // Qualify only standard JiuwenBox session keys. Explicit release has no launcher config.
+        String scopedKey(String key) {
+            if (key == null || !key.startsWith(SESSION_PREFIX)) {
+                return key;
+            }
+            String suffix = key.substring(SESSION_PREFIX.length());
+            if (tenantId != null) {
+                return SESSION_PREFIX + "@" + tenantId + ":" + suffix;
+            }
+            // A literal session ID like @tenant:session must not alias a tenant-owned sandbox.
+            return suffix.startsWith("@") ? SESSION_PREFIX + "@" + suffix : key;
+        }
+
         static Owner current(String sessionId) {
             TenantContext tenant = TenantContextHolder.getCurrentTenant();
-            return new Owner(tenant == null ? null : tenant.getTenantId(), sessionId);
+            return new Owner(tenant == null || !tenant.isTenantAware() ? null : tenant.getTenantId(), sessionId);
         }
     }
 }
