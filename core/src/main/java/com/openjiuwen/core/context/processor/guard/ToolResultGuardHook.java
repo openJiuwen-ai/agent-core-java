@@ -75,7 +75,7 @@ public interface ToolResultGuardHook {
          * @param isTrusted {@code true} passes the original content through
          * @param guardedContent sanitized and wrapped text
          */
-        Decision(boolean isTrusted, String guardedContent) {
+        public Decision(boolean isTrusted, String guardedContent) {
             this(isTrusted, guardedContent, 0);
         }
     }
