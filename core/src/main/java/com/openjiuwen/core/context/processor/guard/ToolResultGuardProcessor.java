@@ -79,6 +79,11 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     /**
      * Creates the processor from a typed config.
      *
+     * <p>After the fail-fast check, writes one INFO state line on the audit
+     * channel ({@code Loggers.TOOL}) recording the switch state and config
+     * snapshot — the assembled switch position (on or off) stays auditable
+     * even when the pipeline itself stays silent.</p>
+     *
      * @param config typed configuration; {@code null} falls back to defaults
      * @throws com.openjiuwen.core.common.exception.BaseError when the guard is
      *         enabled without any hook — an assembly error that must surface at
@@ -93,6 +98,13 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
                     "ToolResultGuardProcessor is enabled but no guard hook is available — "
                             + "set the hook in its config before assembly");
         }
+        Loggers.TOOL.info("[tool_result_guard] assembled enabled={} timeoutMs={} maxContentBytes={} "
+                        + "trustedTools={} hasHook={}",
+                this.guardConfig.isEnabled(),
+                this.guardConfig.getTimeoutMs(),
+                this.guardConfig.getMaxContentBytes(),
+                this.guardConfig.getTrustedTools() == null ? 0 : this.guardConfig.getTrustedTools().size(),
+                effectiveHook() != null);
     }
 
     /**
@@ -216,6 +228,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         }
         try {
             return guardToolMessage(context, toolMessage, hook);
+            // code-gate-ignore: G.ERR.02 — fail-closed 自异常契约：任意运行时失败必须降级到占位符，收窄 catch 类型会漏防护
         } catch (RuntimeException ex) {
             Loggers.TOOL.error("[tool_result_guard] guard failure degraded to placeholder: {}",
                     ex.getMessage());
@@ -269,7 +282,8 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         String newContent = isFailClosed ? ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER : guardedContent;
         String eventRecord = toolName + "|declared=" + isCardTrusted
                 + "|allowlisted=" + isAllowlisted(toolName)
-                + "|guarded" + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
+                + "|guarded|sanitized=" + decision.sanitizeHits()
+                + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
         Loggers.TOOL.info("[tool_result_guard] toolCallId={} tool={} failClosed={} {}",
                 toolMessage.getToolCallId(), toolName, isFailClosed, eventRecord);
         return replaceToolMessage(toolMessage, newContent, content, eventRecord);
@@ -289,6 +303,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
                     hook.guard(request).toCompletableFuture()
                             .orTimeout(guardConfig.getTimeoutMs(), TimeUnit.MILLISECONDS);
             return stage.toCompletableFuture().join();
+            // code-gate-ignore: G.ERR.02 — fail-closed 自异常契约：任意运行时失败必须降级到占位符，收窄 catch 类型会漏防护
         } catch (RuntimeException ex) {
             Loggers.TOOL.warn("[tool_result_guard] hook failure degraded to placeholder: {}", ex.getMessage());
             return new ToolResultGuardHook.Decision(false, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);

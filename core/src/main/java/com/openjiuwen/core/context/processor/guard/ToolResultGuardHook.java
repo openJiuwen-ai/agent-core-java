@@ -63,7 +63,20 @@ public interface ToolResultGuardHook {
      * @param isTrusted {@code true} passes the original content through
      * @param guardedContent sanitized and wrapped text for distrusted
      *        results; ignored when {@code trusted} is {@code true}
+     * @param sanitizeHits number of forged boundary-tag fragments replaced
+     *        while producing {@code guardedContent}; {@code 0} when the
+     *        decision did not run the sanitizer (exemption, placeholder,
+     *        or a custom hook without hit reporting)
      */
-    record Decision(boolean isTrusted, String guardedContent) {
+    record Decision(boolean isTrusted, String guardedContent, int sanitizeHits) {
+        /**
+         * Compact form for decisions without sanitize-hit reporting.
+         *
+         * @param isTrusted {@code true} passes the original content through
+         * @param guardedContent sanitized and wrapped text
+         */
+        public Decision(boolean isTrusted, String guardedContent) {
+            this(isTrusted, guardedContent, 0);
+        }
     }
 }
