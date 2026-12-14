@@ -768,7 +768,7 @@ final class JiuwenBoxProviderSupport {
 
         private final String baseUrl;
         private final double timeoutSeconds;
-        private final HttpClient httpClient;
+        private final HttpClient injectedClient;
         private final Map<String, String> authHeaders;
 
         JiuwenBoxClient(String baseUrl, double timeoutSeconds) {
@@ -779,13 +779,14 @@ final class JiuwenBoxProviderSupport {
             Map<String, String> authHeaders) {
             this.baseUrl = Objects.requireNonNull(baseUrl, "baseUrl").replaceAll("/+$", "");
             this.timeoutSeconds = timeoutSeconds <= 0 ? 30.0d : timeoutSeconds;
-            // Sandbox services are plain HTTP/1.1; the JDK default (HTTP/2) would attempt an
-            // h2c upgrade on every fresh cleartext connection, which HTTP/1.1-only servers reject.
-            this.httpClient = injectedClient != null ? injectedClient : HttpClient.newBuilder()
-                    .version(HttpClient.Version.HTTP_1_1)
-                    .connectTimeout(Duration.ofSeconds(30))
-                    .build();
+            this.injectedClient = injectedClient;
             this.authHeaders = authHeaders != null ? Map.copyOf(authHeaders) : Map.of();
+        }
+
+        private <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+                throws IOException, InterruptedException {
+            return injectedClient != null ? injectedClient.send(request, handler)
+                    : AioProviderSupport.DefaultTransport.SHARED.send(request, handler);
         }
 
         private HttpRequest.Builder applyAuth(HttpRequest.Builder builder) {
@@ -802,7 +803,7 @@ final class JiuwenBoxProviderSupport {
                     .header("content-type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(AioProviderSupport.JSON.writeValueAsString(body), StandardCharsets.UTF_8)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
             JsonNode payload = AioProviderSupport.JSON.readTree(response.body());
             return payload.path("id").asText();
@@ -824,7 +825,7 @@ final class JiuwenBoxProviderSupport {
                     .header("content-type", "application/json")
                     .PUT(HttpRequest.BodyPublishers.ofString(AioProviderSupport.JSON.writeValueAsString(body), StandardCharsets.UTF_8)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "PUT", request.uri());
         }
 
@@ -837,7 +838,7 @@ final class JiuwenBoxProviderSupport {
                     .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
                     .DELETE())
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() == 404) {
                 return;
             }
@@ -874,7 +875,7 @@ final class JiuwenBoxProviderSupport {
                             AioProviderSupport.JSON.writeValueAsString(body),
                             StandardCharsets.UTF_8)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
             return parseJsonMap(response.body(), request.uri().toString());
         }
@@ -897,7 +898,7 @@ final class JiuwenBoxProviderSupport {
                     .header("content-type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.ofByteArrays(parts)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
         }
 
@@ -928,7 +929,7 @@ final class JiuwenBoxProviderSupport {
                     .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
                     .GET())
                     .build();
-            HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> response = send(request, HttpResponse.BodyHandlers.ofByteArray());
             ensureSuccess(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8), "GET", request.uri());
             return response.body();
         }
@@ -954,7 +955,7 @@ final class JiuwenBoxProviderSupport {
                     .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
                     .GET())
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "GET", request.uri());
             return parseJsonItems(response.body(), "items", request.uri().toString());
         }
@@ -976,7 +977,7 @@ final class JiuwenBoxProviderSupport {
                     .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
                     .GET())
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "GET", request.uri());
             return parseJsonItems(response.body(), "items", request.uri().toString());
         }
@@ -997,7 +998,7 @@ final class JiuwenBoxProviderSupport {
 
         @Override
         public void close() {
-            // java.net.http.HttpClient does not require explicit cleanup.
+            // The transport is shared or owned by the caller.
         }
 
         private URI resolveUri(String path, Map<String, String> queryParams) {
