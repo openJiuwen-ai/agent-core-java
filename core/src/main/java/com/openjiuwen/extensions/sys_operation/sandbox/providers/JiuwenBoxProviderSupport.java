@@ -16,6 +16,10 @@ import com.openjiuwen.core.sysop.config.SandboxLauncherConfig;
 import com.openjiuwen.core.sysop.result.FileSystemItem;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxLifecycleProvider;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxPhase;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -43,6 +47,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -51,6 +56,8 @@ import java.util.regex.Pattern;
  * {@code openjiuwen/extensions/sys_operation/sandbox/providers/jiuwenbox.py}.
  */
 final class JiuwenBoxProviderSupport {
+
+    private static final Logger LOG = LoggerFactory.getLogger(JiuwenBoxProviderSupport.class);
 
     private static final ObjectMapper SORTED_JSON = new ObjectMapper()
             .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true)
@@ -654,19 +661,28 @@ final class JiuwenBoxProviderSupport {
                 String extraSandboxId = sandboxIdFromLauncherExtraParams();
                 sandboxId = extraSandboxId == null ? endpoint.sandboxId() : extraSandboxId;
             }
+            SandboxInfo created = null;
             if (sandboxId == null || sandboxId.isBlank()) {
-                String sharedKey = sharedScopeKey();
-                boolean newlyCreated = false;
                 synchronized (SHARED_LOCK) {
-                    sandboxId = SHARED_SANDBOX_IDS.get(sharedKey);
+                    sandboxId = SHARED_SANDBOX_IDS.get(sharedScopeKey());
                     if (sandboxId == null || sandboxId.isBlank()) {
                         configureServerIdleTimeout();
-                        sandboxId = getClient().createSandbox(sandboxCreateOptionsFromLauncherExtraParams());
-                        newlyCreated = true;
+                        created = getClient().createSandboxRef(
+                                sandboxCreateOptionsFromLauncherExtraParams());
+                        if (created.id() == null || created.id().isBlank()) {
+                            throw new IllegalStateException("jiuwenbox create response missing sandbox id");
+                        }
+                        sandboxId = created.id();
                     }
-                    SHARED_SANDBOX_IDS.put(sharedKey, sandboxId);
+                    SHARED_SANDBOX_IDS.put(sharedScopeKey(), sandboxId);
                 }
-                if (newlyCreated) {
+                if (created != null) {
+                    // Polling must happen outside the shared lock, otherwise one slow
+                    // provisioning sandbox blocks creation for every other isolation key.
+                    // A create response that is already ready needs no extra status polling.
+                    if (!created.ready()) {
+                        awaitReady(created);
+                    }
                     uploadPreserveFilesBestEffort(
                             getClient(),
                             sandboxId,
@@ -681,24 +697,146 @@ final class JiuwenBoxProviderSupport {
             return sandboxId;
         }
 
+        SandboxInfo describe(String sandboxId) throws IOException, InterruptedException {
+            return getClient().getSandbox(sandboxId);
+        }
+
+        SandboxInfo stopSandbox(String sandboxId) throws Exception {
+            try {
+                return getClient().stopSandbox(sandboxId);
+            } catch (JiuwenBoxHttpException exception) {
+                if (exception.getStatusCode() == 409
+                        && "conch".equalsIgnoreCase(describe(sandboxId).runtime())) {
+                    LOG.warn("conch sandbox {} does not support stop; keep current state", sandboxId);
+                    return describe(sandboxId);
+                }
+                throw exception;
+            }
+        }
+
+        SandboxInfo awaitReady(String sandboxId) throws Exception {
+            return awaitReady(sandboxId, provisioningTimeout(), provisioningPollInterval());
+        }
+
+        SandboxInfo awaitReady(String sandboxId, Duration timeout, Duration interval) throws Exception {
+            long deadline = System.nanoTime() + timeout.toNanos();
+            while (System.nanoTime() < deadline) {
+                SandboxInfo info = describe(sandboxId);
+                switch (info.phase()) {
+                    case READY:
+                        return info;
+                    case ERROR:
+                        throw new IllegalStateException(
+                                "Sandbox " + sandboxId + " entered error: " + info.errorMessage());
+                    default:
+                        Thread.sleep(Math.max(interval.toMillis(), 50L));
+                }
+            }
+            bestEffortDelete(sandboxId);
+            throw new TimeoutException(
+                    "Sandbox " + sandboxId + " not ready within " + timeout.toSeconds() + "s");
+        }
+
+        private void awaitReady(SandboxInfo created) throws Exception {
+            if (created.phase() == SandboxPhase.ERROR) {
+                bestEffortDelete(created.id());
+                throw new IllegalStateException(
+                        "Sandbox " + created.id() + " entered error: " + created.errorMessage());
+            }
+            awaitReady(created.id());
+        }
+
+        void ensureReady(String sandboxId) throws Exception {
+            SandboxInfo info = describe(sandboxId);
+            switch (info.phase()) {
+                case READY:
+                    return;
+                case PROVISIONING:
+                    awaitReady(sandboxId);
+                    return;
+                case STOPPED:
+                    startAndAwait(sandboxId);
+                    return;
+                case ERROR:
+                    restartAndAwait(sandboxId);
+                    return;
+                default:
+                    // An externally deleted sandbox must self-heal: wait for it to disappear, then recreate.
+                    awaitGone(sandboxId);
+                    awaitReady(recreateSandboxAfterLoss(sandboxId));
+            }
+        }
+
+        SandboxInfo startAndAwait(String sandboxId) throws Exception {
+            getClient().startSandbox(sandboxId);
+            return awaitReady(sandboxId);
+        }
+
+        SandboxInfo restartAndAwait(String sandboxId) throws Exception {
+            getClient().restartSandbox(sandboxId);
+            return awaitReady(sandboxId);
+        }
+
+        private void bestEffortDelete(String sandboxId) {
+            try {
+                getClient().deleteSandbox(sandboxId);
+            } catch (Exception ignored) {
+                // Cleanup failure must not mask the original error.
+            }
+        }
+
+        private void awaitGone(String sandboxId) throws Exception {
+            long deadline = System.nanoTime() + provisioningTimeout().toNanos();
+            while (System.nanoTime() < deadline) {
+                try {
+                    SandboxInfo info = describe(sandboxId);
+                    if (info.phase() != SandboxPhase.DELETING) {
+                        return;
+                    }
+                    Thread.sleep(provisioningPollInterval().toMillis());
+                } catch (JiuwenBoxHttpException exception) {
+                    if (isSandboxNotFoundError(exception)) {
+                        return;
+                    }
+                    throw exception;
+                }
+            }
+        }
+
+        private Duration provisioningTimeout() {
+            Object raw = launcherExtraParams().get("provisioning_timeout_seconds");
+            long seconds = raw instanceof Number number ? number.longValue() : 60L;
+            return seconds > 0 ? Duration.ofSeconds(seconds) : Duration.ofSeconds(60);
+        }
+
+        private Duration provisioningPollInterval() {
+            Object raw = launcherExtraParams().get("provisioning_poll_interval_ms");
+            long millis = raw instanceof Number number ? number.longValue() : 200L;
+            return millis > 0 ? Duration.ofMillis(millis) : Duration.ofMillis(200);
+        }
+
         <T> T executeWithSandboxRetry(CheckedFunction<String, T> operation) throws Exception {
             int maxRetries = resolveRecreateRetries();
+            String current = getSandboxId();
             Exception last = null;
-            String staleSandboxId = getSandboxId();
             for (int attempt = 0; attempt <= maxRetries; attempt++) {
-                String currentSandboxId = attempt == 0 ? staleSandboxId : recreateSandboxAfterLoss(staleSandboxId);
-                if (attempt > 0) {
-                    Thread.sleep(RECREATE_RETRY_SLEEP_MILLIS);
-                }
                 try {
-                    return operation.apply(currentSandboxId);
+                    ensureReady(current);
+                    return operation.apply(current);
                 } catch (Exception exception) {
+                    last = exception;
+                    if (exception instanceof JiuwenBoxHttpException http
+                            && http.getStatusCode() == 409 && attempt < maxRetries) {
+                        // Conflict caused by a non-ready sandbox: recover state and retry once.
+                        continue;
+                    }
                     if (!isSandboxNotFoundError(exception)) {
                         throw exception;
                     }
-                    last = exception;
-                    staleSandboxId = currentSandboxId;
+                    current = recreateSandboxAfterLoss(current);
+                    awaitReady(current);
                 }
+                Thread.sleep(RECREATE_RETRY_SLEEP_MILLIS);
             }
             throw last == null ? new IllegalStateException("sandbox retry failed") : last;
         }
@@ -796,6 +934,11 @@ final class JiuwenBoxProviderSupport {
         }
 
         String createSandbox(Map<String, Object> createOptions) throws IOException, InterruptedException {
+            return createSandboxRef(createOptions).id();
+        }
+
+        SandboxInfo createSandboxRef(Map<String, Object> createOptions)
+                throws IOException, InterruptedException {
             Map<String, Object> body = createOptions == null ? Map.of() : createOptions;
             HttpRequest request = applyAuth(HttpRequest.newBuilder(resolveUri("/api/v1/sandboxes", Map.of()))
                     .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
@@ -804,8 +947,46 @@ final class JiuwenBoxProviderSupport {
                     .build();
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
-            JsonNode payload = AioProviderSupport.JSON.readTree(response.body());
-            return payload.path("id").asText();
+            return toSandboxInfo(AioProviderSupport.JSON.readTree(response.body()));
+        }
+
+        SandboxInfo getSandbox(String sandboxId) throws IOException, InterruptedException {
+            HttpRequest request = applyAuth(HttpRequest.newBuilder(
+                            resolveUri("/api/v1/sandboxes/" + urlPath(sandboxId), Map.of()))
+                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
+                    .GET())
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            ensureSuccess(response.statusCode(), response.body(), "GET", request.uri());
+            return toSandboxInfo(AioProviderSupport.JSON.readTree(response.body()));
+        }
+
+        SandboxInfo startSandbox(String sandboxId) throws IOException, InterruptedException {
+            return lifecycleAction(sandboxId, "start");
+        }
+
+        SandboxInfo stopSandbox(String sandboxId) throws IOException, InterruptedException {
+            return lifecycleAction(sandboxId, "stop");
+        }
+
+        SandboxInfo restartSandbox(String sandboxId) throws IOException, InterruptedException {
+            return lifecycleAction(sandboxId, "restart");
+        }
+
+        private SandboxInfo lifecycleAction(String sandboxId, String action)
+                throws IOException, InterruptedException {
+            HttpRequest request = applyAuth(HttpRequest.newBuilder(resolveUri(
+                            "/api/v1/sandboxes/" + urlPath(sandboxId) + "/" + action, Map.of()))
+                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
+                    .POST(HttpRequest.BodyPublishers.noBody()))
+                    .build();
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
+            return toSandboxInfo(AioProviderSupport.JSON.readTree(response.body()));
+        }
+
+        private SandboxInfo toSandboxInfo(JsonNode node) {
+            return AioProviderSupport.JSON.convertValue(node, SandboxInfo.class);
         }
 
         void setIdleTimeout(Integer idleTimeout, Integer idleCheckInterval) throws IOException, InterruptedException {

@@ -264,6 +264,10 @@ class JiuwenBoxProvidersTest {
                     handleSearch(exchange);
                     return;
                 }
+                if (path.startsWith("/api/v1/sandboxes/") && "GET".equals(exchange.getRequestMethod())) {
+                    handleDescribeSandbox(exchange);
+                    return;
+                }
                 if (path.startsWith("/api/v1/sandboxes/") && "DELETE".equals(exchange.getRequestMethod())) {
                     handleDeleteSandbox(exchange);
                     return;
@@ -281,7 +285,16 @@ class JiuwenBoxProvidersTest {
         private void handleCreateSandbox(HttpExchange exchange) throws IOException {
             String sandboxId = "sandbox-" + createCalls.incrementAndGet();
             sandboxFiles.putIfAbsent(sandboxId, new ConcurrentHashMap<>());
-            writeJson(exchange, 201, Map.of("id", sandboxId));
+            writeJson(exchange, 201, Map.of("id", sandboxId, "phase", "ready", "runtime", "process"));
+        }
+
+        private void handleDescribeSandbox(HttpExchange exchange) throws IOException {
+            String sandboxId = sandboxId(exchange.getRequestURI());
+            if (sandboxId.equals(staleSandboxId)) {
+                writeJson(exchange, 404, Map.of("error", "Sandbox '" + sandboxId + "' not found"));
+                return;
+            }
+            writeJson(exchange, 200, Map.of("id", sandboxId, "phase", "ready", "runtime", "process"));
         }
 
         private void handleExec(HttpExchange exchange) throws IOException {
