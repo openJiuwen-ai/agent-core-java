@@ -228,7 +228,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         }
         try {
             return guardToolMessage(context, toolMessage, hook);
-        // code-gate-ignore: G.ERR.02 — fail-closed 自异常契约：任意运行时失败必须降级到占位符，收窄 catch 类型会漏防护
+            // code-gate-ignore: G.ERR.02 — fail-closed 自异常契约：任意运行时失败必须降级到占位符，收窄 catch 类型会漏防护
         } catch (RuntimeException ex) {
             Loggers.TOOL.error("[tool_result_guard] guard failure degraded to placeholder: {}",
                     ex.getMessage());
@@ -303,7 +303,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
                     hook.guard(request).toCompletableFuture()
                             .orTimeout(guardConfig.getTimeoutMs(), TimeUnit.MILLISECONDS);
             return stage.toCompletableFuture().join();
-        // code-gate-ignore: G.ERR.02 — fail-closed 自异常契约：任意运行时失败必须降级到占位符，收窄 catch 类型会漏防护
+            // code-gate-ignore: G.ERR.02 — fail-closed 自异常契约：任意运行时失败必须降级到占位符，收窄 catch 类型会漏防护
         } catch (RuntimeException ex) {
             Loggers.TOOL.warn("[tool_result_guard] hook failure degraded to placeholder: {}", ex.getMessage());
             return new ToolResultGuardHook.Decision(false, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
