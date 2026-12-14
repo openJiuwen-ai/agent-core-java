@@ -2080,6 +2080,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             activeSession.withExecutionScope(executionId(map));
         } else if (!hasPendingToolState(activeSession)) {
             activeSession.withExecutionScope(null);
+        } else {
+            // Keep the execution identity for a plain-string resume with real pending state.
         }
         try {
             return innerInvoke(
