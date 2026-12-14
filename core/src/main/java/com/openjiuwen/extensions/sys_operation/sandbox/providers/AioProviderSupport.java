@@ -37,6 +37,7 @@ import java.util.Optional;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Mirrors Python's helper functions in
@@ -329,15 +330,59 @@ final class AioProviderSupport {
         T call() throws Exception;
     }
 
-    // Lazily share the transport across AIO and JiuwenBox. Authentication stays on each request.
+    // Both providers resolve the current client on each send, including already cached providers.
     static final class DefaultTransport {
         // HTTP/1.1 avoids h2c upgrade attempts against plain HTTP sandbox gateways.
-        static final HttpClient CLIENT = HttpClient.newBuilder()
+        static final DefaultTransport SHARED = new DefaultTransport(() -> HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(DEFAULT_CONNECT_TIMEOUT)
-                .build();
+                .build());
 
-        private DefaultTransport() {
+        private static final int MAX_CAUSE_DEPTH = 32;
+
+        private final Supplier<HttpClient> factory;
+        private HttpClient client;
+
+        DefaultTransport(Supplier<HttpClient> factory) {
+            this.factory = factory;
+        }
+
+        synchronized HttpClient client() {
+            if (client == null) {
+                client = factory.get();
+            }
+            return client;
+        }
+
+        <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+                throws IOException, InterruptedException {
+            HttpClient sender = client();
+            try {
+                return sender.send(request, handler);
+            } catch (IOException error) {
+                if (isSelectorClosed(error)) {
+                    invalidate(sender);
+                }
+                // The server may already have executed the command. Only the next call gets a fresh client.
+                throw error;
+            }
+        }
+
+        private synchronized void invalidate(HttpClient sender) {
+            if (client == sender) {
+                client = null;
+            }
+        }
+
+        private static boolean isSelectorClosed(IOException error) {
+            Throwable cause = error;
+            for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
+                if ("selector manager closed".equalsIgnoreCase(cause.getMessage())) {
+                    return true;
+                }
+                cause = cause.getCause();
+            }
+            return false;
         }
     }
 
@@ -345,7 +390,6 @@ final class AioProviderSupport {
 
         private final SandboxEndpoint endpoint;
         private final SandboxGatewayConfig config;
-        private final HttpClient httpClient;
         private final Duration requestTimeout;
 
         AioHttpClient(SandboxEndpoint endpoint, SandboxGatewayConfig config, int timeoutSeconds) {
@@ -355,7 +399,6 @@ final class AioProviderSupport {
                 throw new IllegalArgumentException("AIO provider requires endpoint.base_url");
             }
             this.requestTimeout = Duration.ofSeconds(Math.max(1L, timeoutSeconds));
-            this.httpClient = DefaultTransport.CLIENT;
         }
 
         JsonNode postJson(String path, Map<String, Object> payload) throws IOException, InterruptedException {
@@ -365,7 +408,7 @@ final class AioProviderSupport {
                     .header("content-type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
             applyAuthHeaders(builder);
-            HttpResponse<String> response = httpClient.send(
+            HttpResponse<String> response = DefaultTransport.SHARED.send(
                     builder.build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), path);
@@ -377,7 +420,8 @@ final class AioProviderSupport {
                     .timeout(requestTimeout)
                     .GET();
             applyAuthHeaders(builder);
-            HttpResponse<byte[]> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> response = DefaultTransport.SHARED.send(
+                    builder.build(), HttpResponse.BodyHandlers.ofByteArray());
             ensureSuccess(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8), path);
             return response.body();
         }
@@ -401,7 +445,7 @@ final class AioProviderSupport {
                     .header("content-type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.ofByteArrays(parts));
             applyAuthHeaders(builder);
-            HttpResponse<String> response = httpClient.send(
+            HttpResponse<String> response = DefaultTransport.SHARED.send(
                     builder.build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "v1/file/upload");

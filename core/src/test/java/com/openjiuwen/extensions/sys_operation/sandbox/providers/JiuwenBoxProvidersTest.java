@@ -5,9 +5,14 @@
 package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,6 +35,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -70,21 +76,21 @@ class JiuwenBoxProvidersTest {
     }
 
     @Test
-    void defaultTransportIsSharedAndInjectedTransportIsPreserved() throws ReflectiveOperationException {
-        var transport = JiuwenBoxProviderSupport.JiuwenBoxClient.class.getDeclaredField("httpClient");
-        transport.setAccessible(true);
+    void injectedClientFailureDoesNotReplaceEitherClient() throws Exception {
+        HttpClient shared = AioProviderSupport.DefaultTransport.SHARED.client();
+        assertEquals(HttpClient.Version.HTTP_1_1, shared.version());
+        HttpClient injected = mock(HttpClient.class);
+        var closed = new IOException("selector manager closed");
+        when(injected.send(any(HttpRequest.class), any())).thenThrow(closed);
         var config = SandboxGatewayConfig.builder().build();
-        var endpoint = new SandboxEndpoint("http://sandbox.mock", null);
-        var first = new JiuwenBoxProviderSupport.ProviderState(endpoint, config).getClient();
-        var second = new JiuwenBoxProviderSupport.ProviderState(endpoint, config).getClient();
-        assertNotSame(first, second);
-        assertSame(transport.get(first), transport.get(second));
-        assertEquals(HttpClient.Version.HTTP_1_1, ((HttpClient) transport.get(first)).version());
-
-        HttpClient injected = org.mockito.Mockito.mock(HttpClient.class);
         config.getParams().put("_ojw_http_client", injected);
-        var third = new JiuwenBoxProviderSupport.ProviderState(endpoint, config).getClient();
-        assertSame(injected, transport.get(third));
+        var endpoint = new SandboxEndpoint("http://sandbox.mock", null);
+        var client = new JiuwenBoxProviderSupport.ProviderState(endpoint, config).getClient();
+
+        assertSame(closed, assertThrows(IOException.class, () -> client.createSandbox(Map.of())));
+        assertSame(closed, assertThrows(IOException.class, () -> client.createSandbox(Map.of())));
+        verify(injected, times(2)).send(any(HttpRequest.class), any());
+        assertSame(shared, AioProviderSupport.DefaultTransport.SHARED.client());
     }
 
     @Test
