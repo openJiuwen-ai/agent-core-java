@@ -47,6 +47,7 @@ public final class TrustedCardToolResultGuardHook implements ToolResultGuardHook
                     new ToolResultGuardHook.Decision(false, FAIL_CLOSED_PLACEHOLDER));
         }
         String wrapped = wrapper.wrap(sanitized.content(), request.toolName());
-        return CompletableFuture.completedFuture(new ToolResultGuardHook.Decision(false, wrapped));
+        return CompletableFuture.completedFuture(
+                new ToolResultGuardHook.Decision(false, wrapped, sanitized.matchCount()));
     }
 }
