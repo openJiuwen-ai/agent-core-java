@@ -8,16 +8,24 @@ import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.ToolCard;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.session.interaction.AgentInterrupt;
+import com.openjiuwen.core.session.interaction.InteractionOutput;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
+import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.kvcache.KVCacheSubagentLifecycle;
 import com.openjiuwen.harness.tools.AbstractHarnessTool;
 import com.openjiuwen.harness.tools.ToolOutput;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,6 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code openjiuwen/harness/tools/subagent/task_tool.py}.</p>
  */
 public class TaskTool extends AbstractHarnessTool {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(TaskTool.class);
 
     /** Declared timeout for subagent tasks (matches the Python task_tool default). */
     public static final double DEFAULT_TASK_TIMEOUT_SECONDS = 720.0D;
@@ -151,12 +161,13 @@ public class TaskTool extends AbstractHarnessTool {
         }
         String subagentType = requiredString(inputs, "subagent_type");
         String taskDescription = requiredString(inputs, "task_description");
+        Map<String, Object> extraInputs = extractExtraInputs(inputs);
         PendingTaskKey taskKey = new PendingTaskKey(parentSession.getSessionId(), subagentType, taskDescription);
         if (inputs.containsKey("query")) {
             return resumeSubagent(taskKey, subagentType, inputs.get("query"));
         }
         String subSessionId = deriveSubSessionId(parentSession, subagentType);
-        PendingTask pendingTask = new PendingTask(subSessionId);
+        PendingTask pendingTask = new PendingTask(subSessionId, extraInputs);
         if (pendingTasks.putIfAbsent(taskKey, pendingTask) != null) {
             throw new IllegalStateException("An identical subagent task is already pending");
         }
@@ -214,7 +225,7 @@ public class TaskTool extends AbstractHarnessTool {
         try {
             DeepAgent subagent = createSubagent(subagentType, pendingTask.subSessionId);
             AgentSessionApi subSession = buildSubSession(parentSession, pendingTask.subSessionId, subagent.getCard());
-            pendingTask.retain(subagent, subSession);
+            pendingTask.retain(parentSession, subagent, subSession);
             KVCacheSubagentLifecycle.prepareSubagent(parentAgent, subSession, subagentType).join();
             isSetupComplete = true;
         } finally {
@@ -245,20 +256,37 @@ public class TaskTool extends AbstractHarnessTool {
         boolean isSucceeded = false;
         boolean isInterrupted = false;
         try {
-            Map<String, Object> result = pendingTask.subagent.invoke(linkedMap(
-                    "query", query,
-                    "conversation_id", pendingTask.subSessionId
-            ), pendingTask.subSession);
+            Map<String, Object> result = invokeSubagentWithStream(pendingTask, query);
             if (isInterruptResult(result)) {
                 Map<String, Object> interruptResult = interruptResult(result, pendingTask.subagent);
                 isInterrupted = true;
                 pendingTask.awaitResume();
                 return interruptResult;
             }
+            if (isErrorResult(result)) {
+                String errorOutput = stringValue(result.get("output"));
+                return ToolOutput.failure(errorOutput.isEmpty()
+                        ? "Subagent execution failed" : errorOutput);
+            }
             isSucceeded = true;
             return ToolOutput.success(resultData(result, pendingTask.subagent));
+        } catch (AgentInterrupt interrupt) {
+            // A subagent interactive tool raised an interrupt that escaped the subagent's
+            // invoke boundary. Convert it into a resumable interrupt result instead of
+            // crashing the parent tool call (Python converts this in the stream consumer).
+            Map<String, Object> interruptResult = interruptResultFromException(interrupt, pendingTask.subagent);
+            isInterrupted = true;
+            pendingTask.awaitResume();
+            return interruptResult;
         } catch (CompletionException exception) {
             Throwable cause = exception.getCause() == null ? exception : exception.getCause();
+            if (cause instanceof AgentInterrupt agentInterrupt) {
+                Map<String, Object> interruptResult =
+                        interruptResultFromException(agentInterrupt, pendingTask.subagent);
+                isInterrupted = true;
+                pendingTask.awaitResume();
+                return interruptResult;
+            }
             throw new IllegalStateException(
                     "Subagent " + subagentType + " execution failed: " + cause.getMessage(), cause);
         } catch (IllegalArgumentException | IllegalStateException exception) {
@@ -276,8 +304,329 @@ public class TaskTool extends AbstractHarnessTool {
         }
     }
 
+    /**
+     * Run the subagent while returning invoke-style output.
+     *
+     * <p>Mirrors Python's {@code _run_subagent_with_observable_stream}: when the
+     * subagent provides its own stream channel (its class overrides
+     * {@code stream(inputs, session)}), chunks (llm_output) are forwarded live to the
+     * parent session so callers observe progress during subagent execution, and the
+     * terminal answer chunk becomes the result map. Otherwise the plain
+     * {@code invoke} path runs exactly once — mirroring Python's
+     * {@code getattr(subagent, "stream", None)} duck-typing check.</p>
+     *
+     * <p>The capability check is required because {@link DeepAgent#stream} drives the
+     * inner engine (ReActAgent) rather than the subclass's {@code invoke} override:
+     * subagents that only implement {@code invoke} (third-party integrations, test
+     * doubles) have no working stream channel, and calling the machinery would both
+     * fail and mutate session state.</p>
+     *
+     * @param pendingTask pending subagent task holding the subagent and sub-session
+     * @param query task description or resume InteractiveInput
+     * @return invoke-style result map ({@code output}/{@code result_type}/{@code state})
+     */
+    private Map<String, Object> invokeSubagentWithStream(PendingTask pendingTask, Object query) {
+        Map<String, Object> subagentInputs = buildSubagentInputs(pendingTask, query);
+        if (!supportsOwnStreaming(pendingTask.subagent)) {
+            return pendingTask.subagent.invoke(subagentInputs, pendingTask.subSession);
+        }
+        StreamConsumeState state = new StreamConsumeState();
+        Iterator<Object> chunks = pendingTask.subagent.stream(subagentInputs, pendingTask.subSession);
+        while (chunks.hasNext()) {
+            consumeStreamChunk(state, chunks.next(), pendingTask);
+        }
+        if (state.terminalResult != null) {
+            return state.terminalResult;
+        }
+        // A stream that reported an error chunk but never delivered a terminal
+        // answer must not be disguised as a successful answer (Python raises
+        // when the terminal result_type is error). The error chunk's own
+        // output text takes precedence over the partial stream accumulation.
+        if (state.hasError) {
+            String errorOutput = state.errorOutput != null && !state.errorOutput.isEmpty()
+                    ? state.errorOutput : state.outputParts.toString();
+            return linkedMap(
+                    "output", errorOutput,
+                    "result_type", "error"
+            );
+        }
+        return linkedMap(
+                "output", state.outputParts.toString(),
+                "result_type", "answer"
+        );
+    }
+
+    /**
+     * Detect whether the subagent provides its own stream channel, mirroring Python's
+     * {@code callable(getattr(subagent, "stream", None))} check.
+     *
+     * <p>{@link DeepAgent#stream(Map, AgentSessionApi)} drives the inner engine rather
+     * than the subclass's {@code invoke} override, so only subclasses that explicitly
+     * override it are streamed. The lookup walks the class hierarchy up to
+     * {@link DeepAgent} itself; the base implementation does not count.</p>
+     *
+     * @param subagent candidate subagent
+     * @return true when the subagent class overrides {@code stream(inputs, session)}
+     */
+    private static boolean supportsOwnStreaming(DeepAgent subagent) {
+        if (subagent == null) {
+            return false;
+        }
+        Class<?> type = subagent.getClass();
+        while (type != null && type != DeepAgent.class) {
+            try {
+                type.getDeclaredMethod("stream", Map.class, AgentSessionApi.class);
+                return true;
+            } catch (NoSuchMethodException ignored) {
+                type = type.getSuperclass();
+            }
+        }
+        return false;
+    }
+
+    /** Mutable accumulator for one subagent stream consumption. */
+    private static final class StreamConsumeState {
+        private final StringBuilder outputParts = new StringBuilder();
+        private boolean hasLlmOutput;
+        private boolean hasError;
+        private String errorOutput;
+        private Map<String, Object> terminalResult;
+    }
+
+    /**
+     * Consume one stream chunk: forward llm_output to the parent session live and
+     * capture the terminal answer / interaction payload.
+     *
+     * @param state consumption accumulator
+     * @param chunk raw stream chunk (OutputSchema or Map)
+     * @param pendingTask pending subagent task
+     */
+    private void consumeStreamChunk(StreamConsumeState state, Object chunk, PendingTask pendingTask) {
+        if (chunk instanceof OutputSchema outputSchema) {
+            String type = stringValue(outputSchema.getType());
+            Object payload = outputSchema.getPayload();
+            switch (type) {
+                case "llm_output" -> {
+                    String content = stringContent(payload);
+                    if (!content.isEmpty()) {
+                        state.outputParts.append(content);
+                        state.hasLlmOutput = true;
+                        forwardChunkToParent(pendingTask, outputSchema);
+                    }
+                }
+                case "answer" -> {
+                    Map<String, Object> terminal = unwrapAnswerPayload(payload, state.outputParts.toString());
+                    if (terminal != null) {
+                        state.terminalResult = terminal;
+                    }
+                }
+                case "interaction", "__interaction__" -> {
+                    // Terminal interaction chunk: the subagent awaits user input.
+                    // Both type spellings exist (InterruptConstants.INTERACTION / CliRenderer).
+                    state.terminalResult = interruptResultFromInteraction(outputSchema, pendingTask.subagent);
+                }
+                case "error" -> {
+                    state.hasError = true;
+                    String errorText = stringContent(payload);
+                    if (!errorText.isEmpty()) {
+                        state.errorOutput = errorText;
+                    }
+                }
+                default -> forwardChunkToParent(pendingTask, outputSchema);
+            }
+            return;
+        }
+        if (chunk instanceof Map<?, ?> map) {
+            Map<String, Object> payload = stringObjectMap(map);
+            Object resultType = payload.get("result_type");
+            if ("interrupt".equals(resultType)) {
+                state.terminalResult = interruptResult(payload, pendingTask.subagent);
+                return;
+            }
+            if ("answer".equals(resultType) || "answer".equals(stringValue(payload.get("type")))) {
+                state.terminalResult = unwrapAnswerPayload(payload, state.outputParts.toString());
+                return;
+            }
+            if ("error".equals(resultType) || "error".equals(stringValue(payload.get("type")))) {
+                state.hasError = true;
+                String errorText = payload.containsKey("content")
+                        ? stringContent(payload.get("content"))
+                        : stringContent(payload.get("output"));
+                if (!errorText.isEmpty()) {
+                    state.errorOutput = errorText;
+                }
+                return;
+            }
+            String content = payload.containsKey("content")
+                    ? stringContent(payload.get("content"))
+                    : stringContent(payload.get("output"));
+            if (!content.isEmpty()) {
+                state.outputParts.append(content);
+                state.hasLlmOutput = true;
+                // Bare Map chunks carry the same llm_output semantics; forward
+                // them live so parent-side observers see the full progress.
+                forwardChunkToParent(pendingTask,
+                        new OutputSchema("llm_output", state.outputParts.length(), Map.of("content", content)));
+            }
+        }
+    }
+
+    /**
+     * Unwrap an answer chunk payload into the invoke-style terminal result.
+     *
+     * <p>{@code DeepAgent.writeTopLevelStreamResult} nests the whole result map under
+     * {@code output}; unwrap it so the returned map carries the real output text and
+     * result type (which may be {@code cancelled} or an error envelope).</p>
+     *
+     * @param payload answer chunk payload
+     * @param streamedOutput joined llm_output text, used when the payload has no output
+     * @return terminal result map, or null when the payload carries nothing usable
+     */
+    private static Map<String, Object> unwrapAnswerPayload(Object payload, String streamedOutput) {
+        Map<String, Object> terminal = payloadMap(payload);
+        Object output = terminal.get("output");
+        if (output instanceof Map<?, ?> nested) {
+            Map<String, Object> merged = stringObjectMap(nested);
+            merged.putIfAbsent("result_type", "answer");
+            return merged;
+        }
+        terminal.putIfAbsent("result_type", "answer");
+        terminal.putIfAbsent("output", streamedOutput);
+        return terminal;
+    }
+
+    private void forwardChunkToParent(PendingTask pendingTask, OutputSchema chunk) {
+        if (pendingTask.parentSession != null) {
+            pendingTask.parentSession.writeStream(chunk);
+        }
+    }
+
+    private static String stringContent(Object payload) {
+        if (payload instanceof String text) {
+            return text;
+        }
+        if (payload instanceof Map<?, ?> map) {
+            Object content = map.get("content");
+            if (content instanceof String text) {
+                return text;
+            }
+        }
+        return "";
+    }
+
+    private static Map<String, Object> payloadMap(Object payload) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (payload instanceof Map<?, ?> map) {
+            map.forEach((key, value) -> result.put(String.valueOf(key), value));
+        }
+        return result;
+    }
+
+    /**
+     * Build the subagent inputs, aligning with Python's {@code _build_subagent_inputs}:
+     * the caller's extra fields are nested under {@code run.context.extra} so subagents
+     * receive the full invocation context.
+     *
+     * @param pendingTask pending subagent task holding the extracted extra inputs
+     * @param query task description or resume InteractiveInput
+     * @return subagent inputs
+     */
+    private Map<String, Object> buildSubagentInputs(PendingTask pendingTask, Object query) {
+        Map<String, Object> subagentInputs = linkedMap(
+                "query", query,
+                "conversation_id", pendingTask.subSessionId
+        );
+        Map<String, Object> extraInputs = pendingTask.extraInputs;
+        if (extraInputs != null && !extraInputs.isEmpty()) {
+            Map<String, Object> contextExtra = new LinkedHashMap<>(extraInputs);
+            Map<String, Object> context = linkedMap("extra", contextExtra);
+            subagentInputs.put("run", linkedMap("context", context));
+        }
+        return subagentInputs;
+    }
+
+    /**
+     * Extract caller-supplied extra inputs (everything beyond the reserved keys) so
+     * they can be forwarded into the subagent's run context.
+     *
+     * @param inputs raw task_tool inputs
+     * @return extra inputs map, possibly empty
+     */
+    private static Map<String, Object> extractExtraInputs(Map<String, Object> inputs) {
+        Map<String, Object> extra = new LinkedHashMap<>();
+        if (inputs == null) {
+            return extra;
+        }
+        Set<String> reserved = Set.of("subagent_type", "task_description", "query", "resume_task_id");
+        for (Map.Entry<String, Object> entry : inputs.entrySet()) {
+            if (!reserved.contains(entry.getKey())) {
+                extra.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return extra;
+    }
+
+    /**
+     * Build an interrupt result map from an escaped interrupt exception, so the parent
+     * agent's tool framework ({@code ToolInterruptHandler.isSubAgentInterrupt}) can
+     * register and resume it.
+     *
+     * @param interrupt escaped interrupt
+     * @param subagent interrupted subagent
+     * @return interrupt result map with interrupt_ids
+     */
+    private static Map<String, Object> interruptResultFromException(AgentInterrupt interrupt, DeepAgent subagent) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("output", interrupt.getMessage() == null ? "" : interrupt.getMessage());
+        data.put("agent_id", subagent.getCard().getId());
+        data.put("result_type", "interrupt");
+        data.put("state", List.of());
+        data.put("interrupt_ids", List.of());
+        return data;
+    }
+
+    /**
+     * Build an interrupt result map from a terminal interaction chunk, including the
+     * interaction id so the parent framework can resume the exact subagent interaction.
+     *
+     * @param outputSchema terminal interaction chunk
+     * @param subagent interrupted subagent
+     * @return interrupt result map with interrupt_ids
+     */
+    private static Map<String, Object> interruptResultFromInteraction(OutputSchema outputSchema, DeepAgent subagent) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("output", "");
+        data.put("agent_id", subagent.getCard().getId());
+        data.put("result_type", "interrupt");
+        List<String> interruptIds = new ArrayList<>();
+        List<Object> states = new ArrayList<>();
+        Object payload = outputSchema.getPayload();
+        if (payload instanceof InteractionOutput interactionOutput) {
+            if (interactionOutput.getId() != null) {
+                interruptIds.add(interactionOutput.getId());
+            }
+            states.add(outputSchema);
+        } else if (payload instanceof Map<?, ?> payloadMap) {
+            Object id = payloadMap.get("id");
+            if (id != null) {
+                interruptIds.add(String.valueOf(id));
+            }
+            states.add(outputSchema);
+        } else {
+            LOGGER.debug("Interaction chunk payload is neither InteractionOutput nor Map: {}",
+                    payload == null ? "null" : payload.getClass().getName());
+        }
+        data.put("state", states);
+        data.put("interrupt_ids", interruptIds);
+        return data;
+    }
+
     private static boolean isInterruptResult(Map<String, Object> result) {
         return result != null && "interrupt".equals(result.get("result_type"));
+    }
+
+    private static boolean isErrorResult(Map<String, Object> result) {
+        return result != null && "error".equals(result.get("result_type"));
     }
 
     private static Map<String, Object> resultData(Map<String, Object> result, DeepAgent subagent) {
@@ -291,7 +640,10 @@ public class TaskTool extends AbstractHarnessTool {
         Map<String, Object> data = resultData(result, subagent);
         data.put("result_type", result.get("result_type"));
         data.put("state", result.get("state"));
-        data.put("interrupt_ids", result.get("interrupt_ids"));
+        // interrupt_ids must always be present: the parent framework's
+        // ToolInterruptHandler.isSubAgentInterrupt requires it to register the resume.
+        Object interruptIds = result.get("interrupt_ids");
+        data.put("interrupt_ids", interruptIds == null ? new ArrayList<>() : interruptIds);
         return data;
     }
 
@@ -345,15 +697,23 @@ public class TaskTool extends AbstractHarnessTool {
 
     private static final class PendingTask {
         private final String subSessionId;
+        private final Map<String, Object> extraInputs;
         private final AtomicBoolean awaitingResume = new AtomicBoolean();
+        private AgentSessionApi parentSession;
         private DeepAgent subagent;
         private AgentSessionApi subSession;
 
         private PendingTask(String subSessionId) {
-            this.subSessionId = subSessionId;
+            this(subSessionId, Map.of());
         }
 
-        private void retain(DeepAgent subagent, AgentSessionApi subSession) {
+        private PendingTask(String subSessionId, Map<String, Object> extraInputs) {
+            this.subSessionId = subSessionId;
+            this.extraInputs = extraInputs == null ? Map.of() : extraInputs;
+        }
+
+        private void retain(AgentSessionApi parentSession, DeepAgent subagent, AgentSessionApi subSession) {
+            this.parentSession = parentSession;
             this.subagent = subagent;
             this.subSession = subSession;
         }
