@@ -1380,6 +1380,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 Object value = externalToolMessageValue(externalResult);
                 ToolMessage message = new ToolMessage(AbilityManager.buildToolMessageContent(value),
                         toolCall.getId(), toolCall.getName());
+                message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
                 context.addMessages(message).toCompletableFuture().join();
                 results.add(new AbilityManager.ExecutionResult(value, message));
                 continue;
