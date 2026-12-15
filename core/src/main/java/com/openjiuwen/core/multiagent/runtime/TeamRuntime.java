@@ -234,11 +234,12 @@ public class TeamRuntime {
                     "sender is required for team runtime messages");
         }
         BaseAgent agent = resolveAgent(recipient);
+        Object agentInput = message;
         if (agent instanceof ReActAgent && message instanceof Map<?, ?> payload
                 && payload.size() == 1 && payload.get("message") instanceof String task) {
-            message = Map.of("message", task, "query", task);
+            agentInput = Map.of("message", task, "query", task);
         }
-        MessageEnvelope envelope = MessageEnvelope.builder().messageId(UUID.randomUUID().toString()).message(message)
+        MessageEnvelope envelope = MessageEnvelope.builder().messageId(UUID.randomUUID().toString()).message(agentInput)
                 .sender(sender).recipient(recipient).sessionId(sessionId).build();
         AgentGroupSession resolvedSession = resolveSession(sessionId, session);
         int depth = 0;
