@@ -9,6 +9,7 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.runner.base.AgentProvider;
 import com.openjiuwen.core.singleagent.BaseAgent;
+import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.session.AgentGroupSession;
 
@@ -215,7 +216,8 @@ public class TeamRuntime {
     }
 
     /**
-     * send.
+     * Sends a message to one agent. For a ReAct recipient, a map containing only a string
+     * {@code message} also supplies that text as the {@code query} expected by the agent.
      * 
      * @param message message
      * @param recipient recipient
@@ -232,6 +234,10 @@ public class TeamRuntime {
                     "sender is required for team runtime messages");
         }
         BaseAgent agent = resolveAgent(recipient);
+        if (agent instanceof ReActAgent && message instanceof Map<?, ?> payload
+                && payload.size() == 1 && payload.get("message") instanceof String task) {
+            message = Map.of("message", task, "query", task);
+        }
         MessageEnvelope envelope = MessageEnvelope.builder().messageId(UUID.randomUUID().toString()).message(message)
                 .sender(sender).recipient(recipient).sessionId(sessionId).build();
         AgentGroupSession resolvedSession = resolveSession(sessionId, session);
