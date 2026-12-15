@@ -57,6 +57,8 @@ public class ContextEngine {
         registerProcessor("MessageOffloader", MessageOffloader.class);
         registerProcessor("MessageSummaryOffloader", MessageSummaryOffloader.class);
         registerProcessor("ToolResultBudgetProcessor", ToolResultBudgetProcessor.class);
+        registerProcessor("ToolResultGuardProcessor",
+                com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessor.class);
     }
 
     private final ContextEngineConfig config;

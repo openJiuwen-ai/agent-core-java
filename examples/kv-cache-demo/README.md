@@ -1,12 +1,7 @@
 # kv-cache-demo
 
 Standalone Maven project for the KV-cache demos. Depends on `agent-core-java`
-from the local Maven repo:
-
-```bash
-cd /path/to/agent-core-java
-mvn install -DskipTests
-```
+from Maven Central.
 
 ## Demos
 

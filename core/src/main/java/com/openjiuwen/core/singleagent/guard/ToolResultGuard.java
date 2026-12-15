@@ -5,11 +5,14 @@
 package com.openjiuwen.core.singleagent.guard;
 
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 
 import java.text.Normalizer;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
@@ -109,7 +112,8 @@ public final class ToolResultGuard {
      * @param toolName tool name the model called; may be {@code null}
      * @param raw message carrying the raw result; {@code null} yields {@code null}
      * @return the raw message itself when it bypasses the pipeline, otherwise an independent
-     *     copy with the guarded content and the same {@code tool_call_id}, name and metadata
+     *     copy with the guarded content, the same {@code tool_call_id} and name, and a
+     *     shallow copy of the metadata that does not carry {@link BaseMessage#TOOL_OUTPUT_KEY}
      */
     public ToolMessage guard(String toolName, ToolMessage raw) {
         if (raw == null || bypasses(toolName)) {
@@ -117,8 +121,32 @@ public final class ToolResultGuard {
         }
         ToolMessage guarded = new ToolMessage(guardContent(toolName, textContent(raw.getContent())),
                 raw.getToolCallId(), raw.getName());
-        guarded.setMetadata(raw.getMetadata());
+        Map<String, Object> metadata = metadataForContextCopy(raw.getMetadata());
+        if (metadata != null) {
+            guarded.setMetadata(metadata);
+        }
         return guarded;
+    }
+
+    /**
+     * Metadata for the model-context copy.
+     *
+     * <p>The map is a shallow copy so removing the tool-output flag cannot touch the raw
+     * message or the northbound event that still holds it. A context processor treats a
+     * tool message that still has {@link BaseMessage#TOOL_OUTPUT_KEY} and no
+     * {@code guard_events} record as unguarded input and wraps it again; the copy drops
+     * the flag because this pipeline has already isolated the text.</p>
+     *
+     * @param rawMetadata metadata of the unguarded message; may be {@code null}
+     * @return a detached map without the tool-output flag, or {@code null} when the source is {@code null}
+     */
+    private static Map<String, Object> metadataForContextCopy(Map<String, Object> rawMetadata) {
+        if (rawMetadata == null) {
+            return null;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(rawMetadata);
+        copy.remove(BaseMessage.TOOL_OUTPUT_KEY);
+        return copy;
     }
 
     private static String textContent(Object content) {

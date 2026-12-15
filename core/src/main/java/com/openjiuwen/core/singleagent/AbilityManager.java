@@ -13,6 +13,7 @@ import com.openjiuwen.core.common.security.JsonUtils;
 import com.openjiuwen.core.common.schema.BaseCard;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.tool.ExternalTool;
@@ -1017,8 +1018,10 @@ public class AbilityManager {
                 return new ExecutionResult(output, null);
             }
             Object result = workflowOutput instanceof WorkflowOutput output ? output.getResult() : workflowOutput;
-            return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result), toolCall.getId(),
-                    toolCall.getName()));
+            ToolMessage workflowMessage = new ToolMessage(buildToolMessageContent(result), toolCall.getId(),
+                    toolCall.getName());
+            workflowMessage.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+            return new ExecutionResult(result, workflowMessage);
         } catch (BaseError | AgentInterrupt | CompletionException
                 | IllegalArgumentException | IllegalStateException | NullPointerException
                 | ClassCastException | UnsupportedOperationException exception) {
@@ -1048,8 +1051,10 @@ public class AbilityManager {
             Object childSession = buildAgentChildSession(session, childSessionId,
                     agent instanceof BaseAgent baseAgent ? baseAgent.getCard() : agentCard);
             Object result = Runner.runAgent(agent, inputs, childSession, null);
-            return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
-                    toolCall.getId(), toolCall.getName()));
+            ToolMessage agentMessage = new ToolMessage(buildToolMessageContent(result),
+                    toolCall.getId(), toolCall.getName());
+            agentMessage.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+            return new ExecutionResult(result, agentMessage);
         } catch (BaseError | AgentInterrupt | CompletionException
                 | IllegalArgumentException | IllegalStateException | NullPointerException
                 | ClassCastException | UnsupportedOperationException exception) {
@@ -1117,8 +1122,10 @@ public class AbilityManager {
         try {
             Object result = invokeWithTimeout(tool, inputs, session, callTimeout);
             logSuccessfulToolResult(toolCall.getName(), result);
-            return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
-                    toolCall.getId(), toolCall.getName()));
+            ToolMessage toolMessage = new ToolMessage(buildToolMessageContent(result),
+                    toolCall.getId(), toolCall.getName());
+            toolMessage.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+            return new ExecutionResult(result, toolMessage);
         } catch (ToolInterruptException interrupt) {
             throw interrupt;
         } catch (TimeoutException exception) {

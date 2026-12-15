@@ -5,6 +5,7 @@
 package com.openjiuwen.core.singleagent.guard;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -226,6 +228,7 @@ class ToolResultGuardTest {
         assertThat(guarded.getToolCallId()).isEqualTo("call-1");
         assertThat(guarded.getName()).isEqualTo(TOOL);
         assertThat(guarded.getMetadata()).containsEntry("trace", "t-1");
+        assertThat(guarded.getMetadata()).isNotSameAs(raw.getMetadata());
         String content = guarded.getContentAsString();
         assertThat(content).startsWith("<<<START_UNTRUSTED_CONTENT id=")
                 .contains("source_tool=" + TOOL + ">>>")
@@ -233,6 +236,36 @@ class ToolResultGuardTest {
                 .endsWith(">>>");
         assertThat(countOccurrences(content, "<<<START_UNTRUSTED_CONTENT")).isEqualTo(1);
         assertThat(countOccurrences(content, "<<<END_UNTRUSTED_CONTENT")).isEqualTo(1);
+    }
+
+    @Test
+    void guardCopyDropsToolOutputFlagWithoutMutatingRawMetadata() {
+        ToolResultGuard guard = new ToolResultGuard(new ToolResultGuardConfig(true, Set.of()));
+        ToolMessage raw = new ToolMessage("body", "call-1", TOOL);
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("trace", "t-1");
+        metadata.put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+        raw.setMetadata(metadata);
+
+        ToolMessage guarded = guard.guard(TOOL, raw);
+        guarded.getMetadata().put("trace", "changed");
+
+        assertThat(guarded).isNotSameAs(raw);
+        assertThat(guarded.getMetadata()).containsEntry("trace", "changed")
+                .doesNotContainKey(BaseMessage.TOOL_OUTPUT_KEY);
+        assertThat(raw.getMetadata()).containsEntry("trace", "t-1")
+                .containsEntry(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+        assertThat(metadata).containsEntry(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+    }
+
+    @Test
+    void guardBypassKeepsToolOutputFlagOnTheSameMessage() {
+        ToolResultGuard guard = new ToolResultGuard(new ToolResultGuardConfig(true, Set.of(TOOL)));
+        ToolMessage raw = new ToolMessage("body", "call-1", TOOL);
+        raw.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+
+        assertThat(guard.guard(TOOL, raw)).isSameAs(raw);
+        assertThat(raw.getMetadata()).containsEntry(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
     }
 
     @Test

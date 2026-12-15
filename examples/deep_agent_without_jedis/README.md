@@ -26,12 +26,6 @@ No API key is committed to the repository.
 
 ## Run
 
-Install the current core artifact first:
-
-```bash
-mvn -DskipTests install
-```
-
 Build the consumer and confirm the transitive dependency is absent:
 
 ```bash

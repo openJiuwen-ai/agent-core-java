@@ -18,6 +18,8 @@
 
 ## Quick Start
 
+![Cluster mode demo](documents/zh/images/cluster-mode.gif)
+
 ### Environment Requirements
 
 - **Operating System**: Compatible with Windows, Linux, macOS.
@@ -93,6 +95,8 @@ The financial `WorkflowAgent` demo that used to live in `examples/workflow_agent
 the current tree, so the snippet previously shown here has been removed.
 
 ## Architecture Design
+
+![openJiuwen architecture](documents/zh/images/agent-core-java架构图.png)
 
 As the core engine of the openJiuwen architecture, **openJiuwen Core Java** has the following core capabilities:
 
@@ -172,6 +176,22 @@ Main documents include:
     - [Graph Engine API](documents/zh/2.开发指南/API文档/com.openjiuwen.core/graph.README.md)
     - [Memory System API](documents/zh/2.开发指南/API文档/com.openjiuwen.core/memory.README.md)
 
+## Feature Development Examples
+
+The following are suggested features suitable for external developers to
+participate in. Each feature comes with a development guide that explains the
+build process based on the SDK and can serve as a starting point for feature
+development.
+
+| Feature | Description | Development Guide |
+|------|------|---------|
+| ReActAgent | Create prompts, use the plugin module, and create and run a `ReActAgent` | [documents/zh/2.开发指南/智能体/构建ReActAgent.md](documents/zh/2.开发指南/智能体/构建ReActAgent.md) |
+| DeepAgent | Extend `ReActAgent` with workspace, Rails, Skill, Tool, and permission interruption | [documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md](documents/zh/2.开发指南/高阶用法/DeepAgent/DeepAgent使用指南.md) |
+| AgentTeams | Build a multi-agent collaborative team in the Leader-Teammate mode | [documents/zh/2.开发指南/智能体团队/AgentTeams.md](documents/zh/2.开发指南/智能体团队/AgentTeams.md) |
+| Context Engine | Create a `ContextEngine` and a context, add messages and build the window, and compress or offload messages with `ContextProcessor` | [documents/zh/2.开发指南/高阶用法/上下文引擎.md](documents/zh/2.开发指南/高阶用法/上下文引擎.md) |
+| Workflow | Create a `Workflow` instance, register components, establish connections, and execute through `invoke(...)` / `stream(...)` | [documents/zh/2.开发指南/工作流/构建工作流.md](documents/zh/2.开发指南/工作流/构建工作流.md) |
+| WorkflowAgent | Orchestrate a workflow with pre-built components, and create and run a `WorkflowAgent` | [documents/zh/2.开发指南/智能体/构建WorkflowAgent.md](documents/zh/2.开发指南/智能体/构建WorkflowAgent.md) |
+
 ## Contributing
 
 We welcome all forms of contributions, including but not limited to:
@@ -179,6 +199,13 @@ We welcome all forms of contributions, including but not limited to:
 - Improving documentation
 - Submitting code
 - Sharing usage experiences
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution process.
+
+## Community Contacts
+
+- GitCode account: shenwei
+- Email: ultrarelax@163.com
 
 ## License
 

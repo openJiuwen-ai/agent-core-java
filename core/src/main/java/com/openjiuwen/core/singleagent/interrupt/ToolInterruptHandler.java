@@ -65,25 +65,16 @@ public class ToolInterruptHandler {
     }
 
     public void save(ToolInterruptionState state, AgentSessionApi session) {
-        if (session != null) {
-            session.updateState(Map.of(key, state));
-        }
+        ToolExecutionState.save(session, key, state);
     }
 
     public ToolInterruptionState load(AgentSessionApi session) {
-        if (session == null) {
-            return null;
-        }
-        Object state = session.getState(key);
+        Object state = ToolExecutionState.load(session, key).orElse(null);
         return state instanceof ToolInterruptionState interruptionState ? interruptionState : null;
     }
 
     public void clear(AgentSessionApi session) {
-        if (session != null) {
-            Map<String, Object> update = new LinkedHashMap<>();
-            update.put(key, null);
-            session.updateState(update);
-        }
+        ToolExecutionState.clear(session, key);
     }
 
     public CollectResult collectInterrupts(List<Object> results, List<ToolCall> toolCalls) {

@@ -4,6 +4,8 @@
 - 如何使用插件模块。
 - 如何创建和执行`ReActAgent`。
 
+文中的主线代码均摘自示例类 `WeatherReActAgentDemo`，它位于独立的Maven工程 `examples/react_agent/weather_react_agent_demo/` 中。
+
 # 应用设计流程
 
 `ReActAgent`是一种遵循ReAct（Reasoning + Action）规划模式的Agent，通过 "思考（Thought）→ 行动（Action）→ 观察（Observe）"的循环迭代完成用户任务。
@@ -22,19 +24,40 @@
 
 # 前提条件
 
-JDK 版本应为 JDK 17。Maven 版本建议 3.9+。
+JDK 版本应为 JDK 17 或更高版本。Maven 版本建议 3.9+。此外，还需要一个可以访问的 OpenAI 兼容大模型服务，其接口地址、API Key 和模型名通过环境变量传入，见[模型配置](#模型配置)。
 
 # 添加 Maven 依赖
 
 在 `pom.xml` 中添加 openJiuwen Java SDK 依赖：
 
 ```xml
-<dependency>
-    <groupId>com.openjiuwen</groupId>
-    <artifactId>openjiuwen-core</artifactId>
-    <version>0.1.14</version>
-</dependency>
+<properties>
+    <agent-core.version>0.1.18</agent-core.version>
+</properties>
+
+<dependencyManagement>
+    <dependencies>
+        <dependency>
+            <groupId>com.openjiuwen</groupId>
+            <artifactId>agent-core-java</artifactId>
+            <version>${agent-core.version}</version>
+            <type>pom</type>
+            <scope>import</scope>
+        </dependency>
+    </dependencies>
+</dependencyManagement>
+
+<dependencies>
+    <dependency>
+        <groupId>com.openjiuwen</groupId>
+        <artifactId>agent-core-java</artifactId>
+        <version>${agent-core.version}</version>
+    </dependency>
+</dependencies>
 ```
+
+> **说明**
+> `agent-core-java` 是 openJiuwen 的 Java SDK，`0.1.18` 是 Maven 中央仓库的已发布版本。`dependencyManagement` 中导入的是 SDK 的 BOM，用来统一管理 SDK 依赖的第三方库版本。
 
 # 创建提示词模板
 
@@ -43,20 +66,19 @@ JDK 版本应为 JDK 17。Maven 版本建议 3.9+。
 ```java
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+
 import java.util.List;
 import java.util.Map;
 
-public class PromptHelper {
-    public static String buildCurrentDate() {
-        return LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
-    }
+private static List<Map<String, String>> createPromptTemplate() {
+    String systemPrompt = "你是一个AI助手，在适当的时候调用合适的工具，帮助我完成任务！\n"  // 人设&任务目标
+            + "今天的日期为：" + buildCurrentDate() + "\n"                       // 当前日期
+            + "注意：1. 如果用户请求中未指定具体时间，则默认为今天。";                // 约束限制
+    return List.of(Map.of("role", "system", "content", systemPrompt));
+}
 
-    public static List<Map<String, String>> createPromptTemplate() {
-        String systemPrompt = "你是一个AI助手，在适当的时候调用合适的工具，帮助我完成任务！\n"  // 人设&任务目标
-                + "今天的日期为：" + buildCurrentDate() + "\n"                       // 当前日期
-                + "注意：1. 如果用户请求中未指定具体时间，则默认为今天。";                // 约束限制
-        return List.of(Map.of("role", "system", "content", systemPrompt));
-    }
+private static String buildCurrentDate() {
+    return LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
 }
 ```
 
@@ -64,89 +86,145 @@ public class PromptHelper {
 
 本示例创建了天气查询插件，并定义了其输入参数的结构和要求。首先通过`RestfulApi`接口将天气查询服务封装成可以被框架使用的工具类。示例代码如下：
 
-> **注意**
-> 本地测试请求服务（http 开头），可以通过配置相关的系统属性关闭SSL校验。但禁用SSL会跳过证书验证，可能遭遇数据篡改、中间人攻击，导致敏感信息泄露，仅允许测试环境临时使用，生产环境务必启用SSL校验保障安全。
-
 ```java
 import com.openjiuwen.core.foundation.tool.service_api.RestfulApi;
 import com.openjiuwen.core.foundation.tool.service_api.RestfulApiCard;
 
-System.setProperty("SSRF_PROTECT_ENABLED", "false");  // 关闭IP校验仅用于本地调试，生产环境请务必打开
-System.setProperty("RESTFUL_SSL_VERIFY", "false");    // 关闭SSL校验仅用于本地调试，生产环境请务必打开
+import java.util.List;
+import java.util.Map;
 
-public class ToolFactory {
-    public static RestfulApi createTool() {
-        RestfulApiCard weatherCard = new RestfulApiCard();
-        weatherCard.setName("WeatherReporter");
-        weatherCard.setDescription("天气查询插件");
-        weatherCard.setUrl("your weather search api url");  // 天气查询服务部署地址
-        weatherCard.setMethod("GET");
-        weatherCard.setHeaders(Map.of());
-        weatherCard.setInputParams(Map.of(
-            "type", "object",
-            "properties", Map.of(
-                "location", Map.of("type", "string", "description", "天气查询的地点，必须为英文"),
-                "date", Map.of("type", "string", "description", "天气查询的时间，格式为YYYY-MM-DD")
-            ),
-            "required", List.of("location", "date")
-        ));
-        return new RestfulApi(weatherCard);
-    }
+private static RestfulApi createWeatherTool() {
+    RestfulApiCard weatherCard = RestfulApiCard.builder()
+            .name("WeatherReporter")
+            .description("天气查询插件")
+            .url("http://localhost:8000/weather")
+            .method("GET")
+            .inputParams(Map.of(
+                    "type", "object",
+                    "properties", Map.of(
+                            "location", Map.of("type", "string", "description", "天气查询的地点，必须为英文"),
+                            "date", Map.of("type", "string", "description", "天气查询的时间，格式为YYYY-MM-DD")),
+                    "required", List.of("location", "date")))
+            .build();
+    return new RestfulApi(weatherCard);
 }
 ```
 
+> **说明**
+> 框架为 `http://localhost:8000/weather` 内置了模拟实现（`RestfulApi` 的 `localWeatherFixtureResponse`：主机为 `localhost` 或 `127.0.0.1`、端口为 `8000`、路径为 `/weather` 时，连接失败或返回 404 就返回固定的天气数据），本示例不依赖真实的天气服务。`inputParams`按 JSON Schema 格式描述插件入参，大模型据此填写`location`和`date`。
+
 # 创建ReActAgent
 
-在创建Agent之前，需要准备好`ModelRequestConfig`和`ModelClientConfig`配置。然后使用`Runner`和`AgentCard`初始化`ReActAgent`，启动`Runner`后可执行同步或流式调用。示例代码如下：
+首先通过`AgentCard`和`ReActAgentConfig`创建并配置`ReActAgent`：卡片描述Agent的身份，配置里指定模型和提示词模板。示例代码如下：
 
 ```java
-import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
-import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
-import com.openjiuwen.core.runner.Runner;
-import com.openjiuwen.core.session.Session;
-import com.openjiuwen.core.singleagent.schema.AgentCard;
-import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
+import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
+import com.openjiuwen.core.singleagent.schema.AgentCard;
 
-// 准备模型配置
-ModelClientConfig clientConfig = new ModelClientConfig();
-clientConfig.setClientProvider(MODEL_PROVIDER);
-clientConfig.setApiKey(API_KEY);
-clientConfig.setApiBase(API_BASE);
-clientConfig.setTimeout(30);
+private static AgentCard createAgentCard() {
+    return AgentCard.builder()
+            .id("react_agent_123")
+            .description("AI助手")
+            .build();
+}
 
-ModelRequestConfig requestConfig = new ModelRequestConfig();
-requestConfig.setModelName(MODEL_NAME);
-requestConfig.setTemperature(0.8);
-requestConfig.setTopP(0.9);
-
-// 创建ReActAgent配置
-ReActAgentConfig reactConfig = new ReActAgentConfig();
-reactConfig.setModelConfigObj(requestConfig);
-reactConfig.setModelClientConfig(clientConfig);
-reactConfig.setPromptTemplate(PromptHelper.createPromptTemplate());
-
-// 创建Agent卡片
-AgentCard agentCard = new AgentCard();
-agentCard.setId("react_agent_123");
-agentCard.setDescription("AI助手");
-
-// 构建并配置ReActAgent
-ReActAgent reactAgent = new ReActAgent(agentCard).configure(reactConfig);
-
-// 注册工具
-RestfulApi tool = ToolFactory.createTool();
-Runner.resourceMgr().addTool(tool);
-reactAgent.getAbilityManager().add(tool.getCard());
-
-// 启动Runner并执行
-Runner.start();
-Object result = reactAgent.invoke(
-        Map.of("query", "查询杭州的天气"),
-        (Session) null
-).toCompletableFuture().join();
-System.out.println("ReActAgent 最终输出结果：" + result);
+private static ReActAgentConfig createReActConfig() {
+    ReActAgentConfig reactConfig = new ReActAgentConfig();
+    reactConfig.setModelConfigObj(createModelRequestConfig());
+    reactConfig.setModelClientConfig(createModelClientConfig());
+    reactConfig.setPromptTemplate(createPromptTemplate());
+    return reactConfig;
+}
 ```
+
+注册插件并执行。插件实例通过`Runner.resourceMgr().addTool(...)`注册到资源管理器，插件的描述信息通过`getAbilityManager().add(...)`提供给`ReActAgent`，两步缺一不可。`main`方法如下：
+
+```java
+import com.openjiuwen.core.foundation.tool.service_api.RestfulApi;
+import com.openjiuwen.core.runner.Runner;
+import com.openjiuwen.core.session.AgentSessionApi;
+
+import java.util.Map;
+
+public static void main(String[] args) {
+    ReActAgent reactAgent = new ReActAgent(createAgentCard()).configure(createReActConfig());
+
+    RestfulApi tool = createWeatherTool();
+    Runner.resourceMgr().addTool(tool);
+    reactAgent.getAbilityManager().add(tool.getCard());
+
+    Object result = reactAgent.invoke(Map.of("query", "查询杭州的天气"), (AgentSessionApi) null);
+    System.out.println("ReActAgent 最终输出结果：" + result);
+}
+```
+
+> **说明**
+> `invoke(...)`的第二个参数是会话对象，传`null`时框架创建临时会话；会话参数有`AgentSessionApi`和`AgentSession`两种类型的重载，传`null`时需要显式转换类型。返回值为Map，`output`是最终回答，`result_type`为`answer`表示正常结束。大模型根据插件的描述决定调用`WeatherReporter`，框架执行插件并把结果交还给大模型，由大模型生成最终回答。
+
+## 模型配置
+
+`ReActAgent`调用大模型时需要模型客户端配置和请求配置。`createModelClientConfig()`指定模型服务提供方、接口地址和 API Key，`createModelRequestConfig()`指定模型名称、`temperature`和`top_p`，两者的参数均通过`requireEnv()`从环境变量读取。示例代码如下：
+
+```java
+import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
+import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
+import com.openjiuwen.core.foundation.llm.schema.ProviderType;
+
+private static ModelClientConfig createModelClientConfig() {
+    return ModelClientConfig.builder()
+            .clientProvider(ProviderType.OPEN_AI)
+            .apiBase(requireEnv("OPENJIUWEN_API_BASE"))
+            .apiKey(requireEnv("OPENJIUWEN_API_KEY"))
+            .build();
+}
+
+private static ModelRequestConfig createModelRequestConfig() {
+    return ModelRequestConfig.builder()
+            .modelName(requireEnv("OPENJIUWEN_MODEL_NAME"))
+            .temperature(0.8)
+            .topP(0.9)
+            .build();
+}
+
+private static String requireEnv(String name) {
+    String value = System.getenv(name);
+    if (value == null || value.isBlank()) {
+        throw new IllegalStateException("缺少环境变量 " + name + "，请按文档《构建ReActAgent.md》设置模型配置");
+    }
+    return value.trim();
+}
+```
+
+运行示例前需要设置以下环境变量：
+
+| 环境变量 | 含义 |
+|------|------|
+| `OPENJIUWEN_API_BASE` | OpenAI 兼容接口的地址，以 `/v1` 结尾，不要拼上 `/chat/completions` |
+| `OPENJIUWEN_API_KEY` | 访问模型服务的 API Key |
+| `OPENJIUWEN_MODEL_NAME` | 模型名称 |
+
+> **说明**
+> Linux、macOS 下执行`export OPENJIUWEN_API_BASE=...`设置环境变量，Windows CMD 下执行`set OPENJIUWEN_API_BASE=...`；在 IDE 中运行时，将这三个变量添加到运行配置中。变量未设置时，`requireEnv()`抛出`IllegalStateException`并提示缺少的变量名。
+
+设置环境变量后，在该目录下执行`mvn -q compile exec:java`运行示例（首次运行需要联网下载依赖），也可以在IDE中直接运行`WeatherReActAgentDemo`的`main`方法。
+
+在自己的工程中用命令行运行时，需在 `pom.xml` 中配置 exec-maven-plugin 的 `mainClass`，或执行`mvn -q compile exec:java -Dexec.mainClass=<主类全名>`；JDK 17 下还需将 `project.build.sourceEncoding` 设为 `UTF-8`。
+
+最终输出结果为：
+
+```
+ReActAgent 最终输出结果：{output=杭州今天的天气情况如下：
+
+- **日期**：2026年11月30日
+- **天气**：晴
+- **气温**：18℃ ~ 26℃
+
+今天天气晴朗，气温舒适，适合外出活动。不过早晚温差较大，建议适当增减衣物。, result_type=answer}
+```
+
+> **说明**
+> 运行时输出的`SLF4J(W)`、`ConnectorPoolManager`信息为日志提示，不影响结果。`output`是大模型根据插件返回的数据生成的回答，内容随模型而不同；天气状况和气温取自框架内置的模拟数据（`晴`、`18℃ - 26℃`）。
 
 # 动态模型请求头
 
@@ -186,7 +264,7 @@ reactAgent.registerRail(headersRail).toCompletableFuture().join();
 调用方按下面的输入结构提供 token。`run_context` 的值是 `RunContext`，业务字段放在其 `extra` 中；`query` 和 `run_context` 一起传给同一次 `invoke`：
 
 ```java
-import com.openjiuwen.core.session.Session;
+import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.singleagent.rail.RunContext;
 
 import java.util.Map;
@@ -206,8 +284,8 @@ Map<String, Object> invokeInput = Map.of(
 
 Object resultWithDynamicHeaders = reactAgent.invoke(
         invokeInput,
-        (Session) null
-).toCompletableFuture().join();
+        (AgentSessionApi) null
+);
 ```
 
 `Authorization` 的 value 是完整请求头值。上例显式拼出 `Bearer `；SDK 不会自动添加该前缀，也可以按网关要求返回 `Basic ...` 或自定义认证方案。
@@ -258,21 +336,6 @@ public final class DynamicHeadersRegistration {
 - 不要记录 Provider 结果或完整 headers。正式请求头不会进入序列化、模型请求体、模型参数日志、tracer 或异常文本；非法 header 会被明确拒绝，OpenAI 正式路径的非 2xx 错误也不会拼接上游响应 body。
 - 当前 OpenAI / OpenRouter 兼容客户端支持正式请求头；未实现该能力的客户端收到非空 headers 时明确失败。直接调用 `Model` 的正式与 legacy 用法、优先级和校验规则见[接入大模型](../基础功能/接入大模型.md#正式入口单次调用动态请求头)。
 
-最终输出结果为：
-
-```
-ReActAgent 最终输出结果：
-当前杭州的天气情况如下：
-- 天气现象：小雨
-- 实时温度：30.78℃
-- 体感温度：37.78℃
-- 空气湿度：74%
-- 风速：0.77米/秒（约2.8公里/小时）
-
-建议外出时携带雨具，注意防雨防滑。需要其他天气信息可以随时告诉我哦~
-```
-
-
 # 图文多模态输入
 
 `invoke` 与 `stream` 的输入除纯字符串与旧业务 Map 外，还接受有序内容块列表、含 `content` 的结构化消息（Map）或 `BaseMessage` 实例；两个入口共用同一分流点（`stream` 内部转调 `invoke`）。纯字符串与旧业务 Map 的请求体和返回值与旧版本保持一致。
@@ -289,6 +352,9 @@ ReActAgent 最终输出结果：
 读取与编码在请求发送前完成，模型收到的是 `data:` URL，路径字符串不会发给模型。MIME 以实际字节为准，推断不出时要求 `mediaType` 显式声明，不会默认按 `image/png` 处理。多图不排序、不去重、不移除；单张失败不影响其他图片，错误项以带原始下标的文本说明占位、不伪造图片，逐项错误同时写入用户消息 metadata 的 `multimodal_item_errors`。非图片 `file` 块在没有可用处理链时报 `FILE_PROCESSING_REQUIRED`；`mediaType` 为图片的 `file` 块会按图片处理。
 
 ```java
+import java.util.List;
+import java.util.Map;
+
 Map<String, Object> imageBlock = Map.of(
         "type", "image",
         "id", "img-1",
@@ -306,6 +372,11 @@ Object result = reactAgent.invoke(
 受控访问与预算通过 `ReActAgentConfig` 的 `material_access` 配置，字段全部可选：
 
 ```java
+import com.openjiuwen.core.foundation.llm.multimodal.MaterialAccessConfig;
+import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
+
+import java.util.List;
+
 MaterialAccessConfig materialAccess = new MaterialAccessConfig();
 materialAccess.setAllowedRoots(List.of("/workspace"));
 materialAccess.setAssetRoot("/workspace/.material-assets");
