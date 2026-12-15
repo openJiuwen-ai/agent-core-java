@@ -16,10 +16,12 @@ Try one change at a time in a disposable copy. Keep the actual working tree inta
 
 | Fixture | Expected result |
 | --- | --- |
-| Unmodified checkout | Exit zero and print the number of specifications. |
+| Unmodified checkout | Exit zero with no output. |
 | Remove every index link for a page | Nonzero exit and the missing page path. |
 | Point an index entry at a nonexistent page | Nonzero exit and a stale link diagnostic. |
 | Change a page ID without renaming the file | Nonzero exit and a mismatched ID diagnostic. |
 | Rename a Java file in the header alone | Nonzero exit with a missing or undeclared path. |
+
+Validation failures raise one `IllegalStateException` listing all detected issues. This lets a Java caller handle the failure and gives the command-line launcher a nonzero exit status.
 
 This lightweight check recognizes the repository's formatting conventions. It does not parse arbitrary Markdown or YAML, verify method names or execute JUnit. Follow the [testing guide](../../jw-testing/SKILL.md) to check actual behavior.

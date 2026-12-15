@@ -1,6 +1,13 @@
-// Source conventions adapted from openJiuwen contributors, GitCode, 2026 (code repositories).
-// https://gitcode.com/openJiuwen/agent-core/tree/68ffe58161ad0d38fdf4c3a1bcfda21d22ea551c/.agents
-// https://gitcode.com/openJiuwen/agent-core-java/tree/ae528ab3a2e3eba3c9ad422a334bea7ee7025b69
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
+/*
+ * Source conventions adapted from openJiuwen contributors, GitCode, 2026 (code repositories).
+ * https://gitcode.com/openJiuwen/agent-core/tree/68ffe58161ad0d38fdf4c3a1bcfda21d22ea551c/.agents
+ * https://gitcode.com/openJiuwen/agent-core-java/tree/ae528ab3a2e3eba3c9ad422a334bea7ee7025b69
+ */
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,17 +17,28 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Checks the local specification index and its repository-relative Java paths with JDK 17. */
+/**
+ * Checks the local specification index and its repository-relative Java paths with JDK 17.
+ *
+ * @since 2026-12-15
+ */
 public final class CheckSpecs {
     private static final Path SPECS = Path.of(".agents", "agent-docs", "specs");
     private static final Pattern INDEX_LINK = Pattern.compile("\\]\\(([^)]+/S_[^)]+\\.md)\\)");
     private static final Pattern JAVA_LINK = Pattern.compile("\\]\\(([^)]+\\.java)\\)");
 
     private CheckSpecs() {
+        // All checks run through the command-line entry point.
     }
 
+    /**
+     * Validates the specification pages from the repository root.
+     *
+     * @param args unused command-line arguments
+     * @throws IOException if the index or a specification cannot be read
+     * @throws IllegalStateException if any specification checks fail
+     */
     public static void main(String[] args) throws IOException {
-        List<String> errors = new ArrayList<>();
         Set<String> indexed = new HashSet<>();
         var links = INDEX_LINK.matcher(Files.readString(SPECS.resolve("INDEX.md")));
         while (links.find()) {
@@ -33,6 +51,7 @@ public final class CheckSpecs {
                     .filter(path -> path.getFileName().toString().matches("S_.+\\.md"))
                     .sorted().toList();
         }
+        List<String> errors = new ArrayList<>();
         if (pages.isEmpty()) {
             errors.add("No specifications found under " + SPECS);
         }
@@ -45,10 +64,8 @@ public final class CheckSpecs {
         }
         indexed.stream().sorted().forEach(name -> errors.add("Stale index link to " + name));
         if (!errors.isEmpty()) {
-            errors.forEach(System.err::println);
-            System.exit(1);
+            throw new IllegalStateException(String.join(System.lineSeparator(), errors));
         }
-        System.out.println("Verified index and Java file references for " + pages.size() + " specifications.");
     }
 
     private static void checkPage(Path page, List<String> errors) throws IOException {
