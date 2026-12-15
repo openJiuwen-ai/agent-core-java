@@ -13,11 +13,15 @@ import com.openjiuwen.core.sysop.OperationRegistry;
 import com.openjiuwen.core.sysop.result.ExecuteCmdBackgroundResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdStreamResult;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJob;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
 
+import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -76,6 +80,14 @@ public class SandboxShellOperation extends BaseShellOperation {
                 environment, options, shellType)), ExecuteCmdStreamResult.class);
     }
 
+    /**
+     * Launches a command in the background and returns its job id.
+     *
+     * <p>{@code grace} comes from the shared shell contract: the local provider uses it as
+     * an early-failure detection window after spawn. The sandbox backend has no equivalent
+     * handshake, so {@code grace} is currently ignored in sandbox mode and never limits how
+     * long the background job may run.</p>
+     */
     @Override
     public CompletableFuture<ExecuteCmdBackgroundResult> executeCmdBackground(String command, String cwd,
                                                                               Map<String, String> environment,
@@ -88,6 +100,59 @@ public class SandboxShellOperation extends BaseShellOperation {
         params.put("shellType", shellTypeValue(shellType));
         return sandboxClient.invoke("executeCmdBackground", params)
                 .thenApply(raw -> convert(raw, ExecuteCmdBackgroundResult.class));
+    }
+
+    /**
+     * Returns the state of a background job.
+     *
+     * @param jobId provider job ID
+     * @return a future completed with the job snapshot
+     * @since 0.1.19
+     */
+    public CompletableFuture<SandboxBackgroundJob> getBackgroundJob(String jobId) {
+        return sandboxClient.invoke("getBackgroundJob", Map.of("jobId", jobId))
+                .thenApply(raw -> convert(raw, SandboxBackgroundJob.class));
+    }
+
+    /**
+     * Lists background jobs of the active sandbox.
+     *
+     * @param runningOnly when {@code true}, only running jobs are returned
+     * @return a future completed with job snapshots
+     * @since 0.1.19
+     */
+    public CompletableFuture<List<SandboxBackgroundJob>> listBackgroundJobs(boolean runningOnly) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("runningOnly", runningOnly);
+        return sandboxClient.invoke("listBackgroundJobs", params)
+                .thenApply(raw -> convertList(raw, SandboxBackgroundJob.class));
+    }
+
+    /**
+     * Requests termination of a background job.
+     *
+     * @param jobId provider job ID
+     * @param signal POSIX signal number; defaults to 15 when not positive
+     * @return a future completed with the kill result
+     * @since 0.1.19
+     */
+    public CompletableFuture<SandboxKillJobResult> killBackgroundJob(String jobId, int signal) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("jobId", jobId);
+        params.put("signal", signal);
+        return sandboxClient.invoke("killBackgroundJob", params)
+                .thenApply(raw -> convert(raw, SandboxKillJobResult.class));
+    }
+
+    private static <T> List<T> convertList(Object raw, Class<T> elementClass) {
+        if (!(raw instanceof List<?> list)) {
+            return List.of();
+        }
+        List<T> values = new ArrayList<>(list.size());
+        for (Object item : list) {
+            values.add(convert(item, elementClass));
+        }
+        return values;
     }
 
     private static Map<String, Object> executeParams(String command, String cwd, Integer timeout,

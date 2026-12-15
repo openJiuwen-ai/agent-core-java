@@ -27,4 +27,12 @@ public class ExecuteCmdBackgroundData {
     private Integer pid;
 
     private String shellType;
+
+    private String jobId;
+
+    private Boolean started;
+
+    private Boolean stdoutRedirected;
+
+    private Boolean stderrRedirected;
 }

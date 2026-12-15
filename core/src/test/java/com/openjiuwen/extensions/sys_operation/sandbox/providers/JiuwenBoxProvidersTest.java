@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.sysop.config.PreDeployLauncherConfig;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
+import com.openjiuwen.core.sysop.result.ExecuteCmdBackgroundResult;
 import com.openjiuwen.core.sysop.result.ExecuteCodeResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdResult;
 import com.openjiuwen.core.sysop.result.ReadFileResult;
@@ -20,6 +21,8 @@ import com.openjiuwen.core.sysop.result.SearchFilesResult;
 import com.openjiuwen.core.sysop.sandbox.SandboxRegistry;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxGateway;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJob;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
@@ -223,6 +226,34 @@ class JiuwenBoxProvidersTest {
                 .build();
     }
 
+    @Test
+    void backgroundJobsCanBeSubmittedQueriedListedAndKilled() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+        JiuwenBoxShellProvider provider =
+                new JiuwenBoxShellProvider(new SandboxEndpoint(baseUrl, "background-id"), config);
+
+        ExecuteCmdBackgroundResult submitted = provider
+                .executeCmdBackground("sleep 5", null, null, 30, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), submitted.getCode());
+        assertEquals("job-1", submitted.getData().getJobId());
+        assertEquals(42, submitted.getData().getPid());
+        assertTrue(submitted.getData().getStarted());
+
+        SandboxBackgroundJob job = provider.getBackgroundJob("job-1").join();
+        assertEquals("job-1", job.jobId());
+        assertTrue(job.running());
+
+        List<SandboxBackgroundJob> jobs = provider.listBackgroundJobs(true).join();
+        assertEquals(1, jobs.size());
+        assertEquals("job-1", jobs.get(0).jobId());
+
+        SandboxKillJobResult killResult = provider.killBackgroundJob("job-1", 15).join();
+        assertTrue(killResult.killed());
+    }
+
     private static final class MockJiuwenBoxState {
 
         private final Map<String, Map<String, byte[]>> sandboxFiles = new ConcurrentHashMap<>();
@@ -242,6 +273,32 @@ class JiuwenBoxProvidersTest {
                 String path = exchange.getRequestURI().getPath();
                 if ("/api/v1/sandboxes".equals(path) && "POST".equals(exchange.getRequestMethod())) {
                     handleCreateSandbox(exchange);
+                    return;
+                }
+                if (path.endsWith("/exec_background") && "POST".equals(exchange.getRequestMethod())) {
+                    writeJson(exchange, 200, Map.of(
+                            "job_id", "job-1",
+                            "sandbox_id", sandboxId(exchange.getRequestURI()),
+                            "pid", 42,
+                            "started", true,
+                            "stdout_redirected", false,
+                            "stderr_redirected", false));
+                    return;
+                }
+                if (path.endsWith("/background") && "GET".equals(exchange.getRequestMethod())) {
+                    writeJson(exchange, 200, Map.of("items", List.of(Map.of(
+                            "job_id", "job-1", "running", true, "pid", 42))));
+                    return;
+                }
+                if (path.matches("/api/v1/sandboxes/[^/]+/background/[^/]+/kill")
+                        && "POST".equals(exchange.getRequestMethod())) {
+                    writeJson(exchange, 200, Map.of("job_id", "job-1", "killed", true));
+                    return;
+                }
+                if (path.matches("/api/v1/sandboxes/[^/]+/background/[^/]+")
+                        && "GET".equals(exchange.getRequestMethod())) {
+                    writeJson(exchange, 200, Map.of(
+                            "job_id", "job-1", "running", true, "pid", 42, "stdout", "partial\n"));
                     return;
                 }
                 if (path.startsWith("/api/v1/sandboxes/") && path.endsWith("/exec")) {

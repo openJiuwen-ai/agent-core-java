@@ -16,7 +16,10 @@ import com.openjiuwen.core.sysop.config.SandboxLauncherConfig;
 import com.openjiuwen.core.sysop.result.FileSystemItem;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxLifecycleProvider;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJob;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJobRequest;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxPhase;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -841,6 +844,58 @@ final class JiuwenBoxProviderSupport {
             throw last == null ? new IllegalStateException("sandbox retry failed") : last;
         }
 
+        SandboxBackgroundJob execBackground(
+                String command,
+                String cwd,
+                Map<String, String> environment,
+                String jobId) throws Exception {
+            if (command == null || command.isBlank()) {
+                throw new IllegalArgumentException("command can not be empty");
+            }
+            String sandboxId = getSandboxId();
+            ensureReady(sandboxId);
+            SandboxBackgroundJobRequest request = new SandboxBackgroundJobRequest(
+                    shellCommand(command),
+                    jobId,
+                    cwd == null || ".".equals(cwd) ? null : cwd,
+                    environment,
+                    null);
+            try {
+                return getClient().execBackground(sandboxId, request);
+            } catch (JiuwenBoxHttpException exception) {
+                if (exception.getStatusCode() != 409) {
+                    throw exception;
+                }
+                // A ready sandbox with 409 means the custom job_id is already in use.
+                // A non-ready sandbox only needs one recovery attempt.
+                if (describe(sandboxId).ready()) {
+                    throw exception;
+                }
+                String recoveredId = getSandboxId();
+                ensureReady(recoveredId);
+                return getClient().execBackground(recoveredId, request);
+            }
+        }
+
+        SandboxBackgroundJob getBackgroundJob(String jobId) throws Exception {
+            return getClient().getBackgroundJob(requireSandboxId(), jobId);
+        }
+
+        List<SandboxBackgroundJob> listBackgroundJobs(boolean runningOnly) throws Exception {
+            return getClient().listBackgroundJobs(requireSandboxId(), runningOnly);
+        }
+
+        SandboxKillJobResult killBackgroundJob(String jobId, Integer signal) throws Exception {
+            return getClient().killBackgroundJob(requireSandboxId(), jobId, signal);
+        }
+
+        String requireSandboxId() {
+            if (sandboxId == null || sandboxId.isBlank()) {
+                throw new IllegalStateException("Sandbox has not been created yet");
+            }
+            return sandboxId;
+        }
+
         String recreateSandboxAfterLoss(String staleSandboxId) throws Exception {
             String baseUrl = baseUrl();
             if (baseUrl == null || baseUrl.isBlank()) {
@@ -1058,6 +1113,80 @@ final class JiuwenBoxProviderSupport {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
             return parseJsonMap(response.body(), request.uri().toString());
+        }
+
+        SandboxBackgroundJob execBackground(String sandboxId, SandboxBackgroundJobRequest request)
+                throws IOException, InterruptedException {
+            JsonNode payload = requestJson(
+                    "POST",
+                    "/api/v1/sandboxes/" + urlPath(sandboxId) + "/exec_background",
+                    request);
+            return AioProviderSupport.JSON.convertValue(payload, SandboxBackgroundJob.class);
+        }
+
+        SandboxBackgroundJob getBackgroundJob(String sandboxId, String jobId)
+                throws IOException, InterruptedException {
+            JsonNode payload = requestJson(
+                    "GET",
+                    "/api/v1/sandboxes/" + urlPath(sandboxId) + "/background/" + urlPath(jobId),
+                    null);
+            return AioProviderSupport.JSON.convertValue(payload, SandboxBackgroundJob.class);
+        }
+
+        List<SandboxBackgroundJob> listBackgroundJobs(String sandboxId, boolean runningOnly)
+                throws IOException, InterruptedException {
+            JsonNode payload = requestJson(
+                    "GET",
+                    "/api/v1/sandboxes/" + urlPath(sandboxId) + "/background",
+                    Map.of("running_only", Boolean.toString(runningOnly)),
+                    null);
+            List<SandboxBackgroundJob> jobs = new ArrayList<>();
+            for (JsonNode item : payload.path("items")) {
+                jobs.add(AioProviderSupport.JSON.convertValue(item, SandboxBackgroundJob.class));
+            }
+            return jobs;
+        }
+
+        SandboxKillJobResult killBackgroundJob(String sandboxId, String jobId, Integer signal)
+                throws IOException, InterruptedException {
+            Map<String, Object> body = new LinkedHashMap<>();
+            if (signal != null && signal > 0) {
+                body.put("signal", signal);
+            }
+            JsonNode payload = requestJson(
+                    "POST",
+                    "/api/v1/sandboxes/" + urlPath(sandboxId)
+                            + "/background/" + urlPath(jobId) + "/kill",
+                    body);
+            return AioProviderSupport.JSON.convertValue(payload, SandboxKillJobResult.class);
+        }
+
+        private JsonNode requestJson(String method, String path, Object body)
+                throws IOException, InterruptedException {
+            return requestJson(method, path, Map.of(), body);
+        }
+
+        private JsonNode requestJson(
+                String method, String path, Map<String, String> queryParams, Object body)
+                throws IOException, InterruptedException {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(resolveUri(path, queryParams))
+                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)));
+            if (body == null) {
+                builder.method(method, HttpRequest.BodyPublishers.noBody());
+            } else {
+                builder.header("content-type", "application/json")
+                        .method(method, HttpRequest.BodyPublishers.ofString(
+                                AioProviderSupport.JSON.writeValueAsString(body),
+                                StandardCharsets.UTF_8));
+            }
+            HttpRequest request = applyAuth(builder).build();
+            HttpResponse<String> response = httpClient.send(
+                    request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            ensureSuccess(response.statusCode(), response.body(), method, request.uri());
+            String text = response.body();
+            return text == null || text.isBlank()
+                    ? AioProviderSupport.JSON.createObjectNode()
+                    : AioProviderSupport.JSON.readTree(text);
         }
 
         void uploadBytes(String sandboxId, String sandboxPath, byte[] content) throws IOException, InterruptedException {
