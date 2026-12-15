@@ -840,10 +840,6 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return List.of();
         }
         listEffectiveToolInfo(session);
-        Object previousSession = SessionContextHolder.getCurrentSession();
-        if (previousSession == null && session != null) {
-            SessionContextHolder.setCurrentSession(session);
-        }
         List<Long> toolStartNanos = new ArrayList<>(toolCalls.size());
         List<Boolean> notFoundFlags = new ArrayList<>(toolCalls.size());
         for (ToolCall toolCall : toolCalls) {
@@ -851,9 +847,25 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             logToolCallStarted(ctx, toolCall);
             notFoundFlags.add(isToolRuntimeMissing(toolCall, session));
         }
-        List<AbilityManager.ExecutionResult> results;
+        List<AbilityManager.ExecutionResult> results =
+                executeToolCalls(ctx, toolCalls, session, toolStartNanos);
+        writeGuardedToolResults(ctx, toolCalls, results, notFoundFlags, toolStartNanos, context);
+        maybeForceFinishOnToolError(ctx, toolCalls, results);
+        return results;
+    }
+
+    private List<AbilityManager.ExecutionResult> executeToolCalls(
+            AgentCallbackContext ctx,
+            List<ToolCall> toolCalls,
+            AgentSessionApi session,
+            List<Long> toolStartNanos
+    ) {
+        Object previousSession = SessionContextHolder.getCurrentSession();
+        if (previousSession == null && session != null) {
+            SessionContextHolder.setCurrentSession(session);
+        }
         try {
-            results = getAbilityManager().execute(
+            return getAbilityManager().execute(
                     ctx,
                     toolCalls,
                     session,
@@ -871,6 +883,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 SessionContextHolder.restoreCurrentSession(null);
             }
         }
+    }
+
+    private void writeGuardedToolResults(
+            AgentCallbackContext ctx,
+            List<ToolCall> toolCalls,
+            List<AbilityManager.ExecutionResult> results,
+            List<Boolean> notFoundFlags,
+            List<Long> toolStartNanos,
+            ModelContext context
+    ) {
         for (int i = 0; i < toolCalls.size(); i++) {
             ToolCall toolCall = toolCalls.get(i);
             AbilityManager.ExecutionResult result = i < results.size() ? results.get(i) : null;
@@ -889,8 +911,6 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     classifyToolOutcome(perToolResults, Boolean.TRUE.equals(notFoundFlags.get(i))),
                     toolStartNanos.get(i));
         }
-        maybeForceFinishOnToolError(ctx, toolCalls, results);
-        return results;
     }
 
     /**

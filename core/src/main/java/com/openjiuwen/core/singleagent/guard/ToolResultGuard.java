@@ -121,10 +121,7 @@ public final class ToolResultGuard {
         }
         ToolMessage guarded = new ToolMessage(guardContent(toolName, textContent(raw.getContent())),
                 raw.getToolCallId(), raw.getName());
-        Map<String, Object> metadata = metadataForContextCopy(raw.getMetadata());
-        if (metadata != null) {
-            guarded.setMetadata(metadata);
-        }
+        guarded.setMetadata(metadataForContextCopy(raw.getMetadata()));
         return guarded;
     }
 
@@ -138,11 +135,11 @@ public final class ToolResultGuard {
      * the flag because this pipeline has already isolated the text.</p>
      *
      * @param rawMetadata metadata of the unguarded message; may be {@code null}
-     * @return a detached map without the tool-output flag, or {@code null} when the source is {@code null}
+     * @return a detached map without the tool-output flag, or an empty map when the source is {@code null}
      */
     private static Map<String, Object> metadataForContextCopy(Map<String, Object> rawMetadata) {
         if (rawMetadata == null) {
-            return null;
+            return Map.of();
         }
         Map<String, Object> copy = new LinkedHashMap<>(rawMetadata);
         copy.remove(BaseMessage.TOOL_OUTPUT_KEY);
