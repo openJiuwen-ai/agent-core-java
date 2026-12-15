@@ -69,13 +69,15 @@ class JiuwenBoxPolicyTest {
 
     @Test
     void updateDefaultPolicy_appendPassesThrough() {
-        Map<String, Object> policy = Map.of("network", Map.of("egress", List.of("pypi.org")));
+        Map<String, Object> policy = Map.of("network", Map.of("egress", Map.of(
+                "default", "deny",
+                "allowed_ips", List.of("pypi.org"))));
         service.updateDefaultPolicy(policy, "append", true, false).join();
         JsonNode body = mock.lastBody;
         assertThat(body.path("policy_mode").asText()).isEqualTo("append");
         assertThat(body.path("update_default_policy").asBoolean()).isTrue();
         assertThat(body.path("update_existing_sandboxes").asBoolean()).isFalse();
-        assertThat(body.path("policy").path("network").path("egress")).hasSize(1);
+        assertThat(body.path("policy").path("network").path("egress").path("allowed_ips")).hasSize(1);
     }
 
     @Test
@@ -94,8 +96,22 @@ class JiuwenBoxPolicyTest {
     }
 
     @Test
+    void updateSandboxPolicy_preservesIngressAndEgressForConch() {
+        Map<String, Object> policy = Map.of("conch", Map.of("network", Map.of(
+                "ingress", Map.of("default", "deny", "allowed_ips", List.of("client.example.com")),
+                "egress", Map.of("default", "deny", "allowed_ips", List.of("pypi.org")))));
+        service.updateSandboxPolicy("sb-1", policy, "override", "conch").join();
+        JsonNode network = mock.lastBody.path("policy").path("conch").path("network");
+        assertThat(network.path("ingress").path("allowed_ips").toString())
+                .isEqualTo("[\"client.example.com\"]");
+        assertThat(network.path("egress").path("allowed_ips").toString())
+                .isEqualTo("[\"pypi.org\"]");
+    }
+
+    @Test
     void processRuntime_rejectsConchNetwork_locally() {
-        Map<String, Object> policy = Map.of("conch", Map.of("network", Map.of("egress", List.of())));
+        Map<String, Object> policy = Map.of("conch", Map.of("network", Map.of(
+                "egress", Map.of("default", "deny"))));
         assertThatThrownBy(() -> service
                 .updateSandboxPolicy("sb-1", policy, "override", "process")
                 .join())
@@ -107,7 +123,9 @@ class JiuwenBoxPolicyTest {
 
     @Test
     void conchRuntime_rejectsProcessNetwork_locally() {
-        Map<String, Object> policy = Map.of("network", Map.of("egress", List.of("pypi.org")));
+        Map<String, Object> policy = Map.of("network", Map.of("egress", Map.of(
+                "default", "deny",
+                "allowed_ips", List.of("pypi.org"))));
         assertThatThrownBy(() -> service
                 .updateSandboxPolicy("sb-1", policy, "override", "conch")
                 .join())

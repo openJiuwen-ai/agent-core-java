@@ -44,6 +44,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
@@ -570,17 +571,98 @@ final class JiuwenBoxProviderSupport {
         Map<String, Object> sandboxCreateOptionsFromLauncherExtraParams() {
             Map<String, Object> extraParams = launcherExtraParams();
             Map<String, Object> options = new LinkedHashMap<>();
-            Object policy = extraParams.get("policy");
-            if (policy instanceof Map<?, ?> rawMap) {
-                options.put("policy", new LinkedHashMap<>((Map<?, ?>) rawMap));
+
+            copyMap(extraParams, options, "env");
+            copyString(extraParams, options, "stdout");
+            copyString(extraParams, options, "stderr");
+            copyStringList(extraParams, options, "command");
+            copyMap(extraParams, options, "policy");
+            copyPolicyMode(extraParams, options);
+
+            // Align with Python: api_sandbox_runtime takes precedence over sandbox_runtime.
+            Object runtime = extraParams.get("api_sandbox_runtime");
+            if (!(runtime instanceof String apiRuntime) || apiRuntime.isBlank()) {
+                runtime = extraParams.get("sandbox_runtime");
             }
-            Object policyMode = extraParams.get("policy_mode");
-            if (policyMode instanceof String text && !text.isBlank()) {
-                options.put("policy_mode", text);
-            } else if (policyMode instanceof Enum<?> enumValue) {
-                options.put("policy_mode", enumValue.name().toLowerCase());
+            if (runtime instanceof String runtimeText && !runtimeText.isBlank()) {
+                options.put("sandbox_runtime", normalizeRuntime(runtimeText));
             }
+
+            // The create body always mirrors extra_params.sandbox_id; whether a create
+            // happens at all is decided by resolveReusableSandboxId().
+            copyString(extraParams, options, "sandbox_id");
+
+            validateRedirectPath(options, "stdout");
+            validateRedirectPath(options, "stderr");
             return options;
+        }
+
+        private static void copyMap(
+                Map<String, Object> source, Map<String, Object> target, String key) {
+            Object value = source.get(key);
+            if (!(value instanceof Map<?, ?> raw)) {
+                return;
+            }
+            Map<String, Object> copy = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : raw.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    copy.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+            }
+            if (!copy.isEmpty()) {
+                target.put(key, copy);
+            }
+        }
+
+        private static void copyString(
+                Map<String, Object> source, Map<String, Object> target, String key) {
+            Object value = source.get(key);
+            if (value instanceof String text && !text.isBlank()) {
+                target.put(key, text);
+            }
+        }
+
+        private static void copyStringList(
+                Map<String, Object> source, Map<String, Object> target, String key) {
+            Object value = source.get(key);
+            if (!(value instanceof List<?> raw)) {
+                return;
+            }
+            List<String> copy = new ArrayList<>();
+            for (Object item : raw) {
+                if (item instanceof String text && !text.isBlank()) {
+                    copy.add(text);
+                }
+            }
+            if (!copy.isEmpty()) {
+                target.put(key, copy);
+            }
+        }
+
+        private static void copyPolicyMode(Map<String, Object> source, Map<String, Object> target) {
+            Object policyMode = source.get("policy_mode");
+            if (policyMode instanceof String text && !text.isBlank()) {
+                target.put("policy_mode", text);
+            } else if (policyMode instanceof Enum<?> enumValue) {
+                target.put("policy_mode", enumValue.name().toLowerCase(Locale.ROOT));
+            }
+        }
+
+        private static String normalizeRuntime(String runtime) {
+            String normalized = runtime.trim().toLowerCase(Locale.ROOT);
+            return "bwrap".equals(normalized) ? "process" : normalized;
+        }
+
+        private static void validateRedirectPath(Map<String, Object> options, String key) {
+            Object raw = options.get(key);
+            if (!(raw instanceof String text) || text.isBlank()) {
+                return;
+            }
+            if (!text.startsWith("/") || text.contains("\n") || text.contains("\r")
+                    || text.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException(
+                        key + " must be an absolute host path without control characters");
+            }
         }
 
         String sharedScopeKey() {
@@ -625,6 +707,39 @@ final class JiuwenBoxProviderSupport {
             return value instanceof String text && !text.isBlank() ? text : null;
         }
 
+        /**
+         * Resolves the sandbox id that should be reused, or {@code null} when a new sandbox
+         * must be created.
+         *
+         * <p>Precedence: {@code JIUWENBOX_SANDBOX_ID} env var &gt; resolved field (seeded from
+         * {@code endpoint.sandbox_id} at construction) &gt; {@code extra_params.sandbox_id} &gt;
+         * {@code endpoint.sandbox_id}. An endpoint id therefore always wins over the create
+         * switch: the gateway already pinned a physical sandbox, so creating another one would
+         * leave an orphan behind.
+         *
+         * <p>When {@code create_with_sandbox_id} is enabled, {@code extra_params.sandbox_id} is
+         * the target of the create call instead of a reuse target, so neither it nor the
+         * endpoint fallback may be consumed here.
+         */
+        private String resolveReusableSandboxId() {
+            String envSandboxId = System.getenv("JIUWENBOX_SANDBOX_ID");
+            if (!isBlank(envSandboxId)) {
+                return envSandboxId;
+            }
+            if (!isBlank(sandboxId)) {
+                return sandboxId;
+            }
+            if (Boolean.TRUE.equals(launcherExtraParams().get("create_with_sandbox_id"))) {
+                return null;
+            }
+            String extraSandboxId = sandboxIdFromLauncherExtraParams();
+            return extraSandboxId != null ? extraSandboxId : endpoint.sandboxId();
+        }
+
+        private static boolean isBlank(String value) {
+            return value == null || value.isBlank();
+        }
+
         TimeoutConfig idleTimeoutFromLauncher() {
             SandboxLauncherConfig launcherConfig = config == null ? null : config.getLauncherConfig();
             Integer idleTimeout = launcherConfig == null ? null : launcherConfig.getIdleTtlSeconds();
@@ -657,19 +772,15 @@ final class JiuwenBoxProviderSupport {
         }
 
         String getSandboxId() throws Exception {
-            String envSandboxId = System.getenv("JIUWENBOX_SANDBOX_ID");
-            if (envSandboxId != null && !envSandboxId.isBlank() && !Objects.equals(sandboxId, envSandboxId)) {
-                sandboxId = envSandboxId;
-            }
-            if (sandboxId == null || sandboxId.isBlank()) {
-                String extraSandboxId = sandboxIdFromLauncherExtraParams();
-                sandboxId = extraSandboxId == null ? endpoint.sandboxId() : extraSandboxId;
+            String reusableSandboxId = resolveReusableSandboxId();
+            if (!isBlank(reusableSandboxId)) {
+                sandboxId = reusableSandboxId;
             }
             SandboxInfo created = null;
-            if (sandboxId == null || sandboxId.isBlank()) {
+            if (isBlank(sandboxId)) {
                 synchronized (SHARED_LOCK) {
                     sandboxId = SHARED_SANDBOX_IDS.get(sharedScopeKey());
-                    if (sandboxId == null || sandboxId.isBlank()) {
+                    if (isBlank(sandboxId)) {
                         configureServerIdleTimeout();
                         created = getClient().createSandboxRef(
                                 sandboxCreateOptionsFromLauncherExtraParams());
@@ -1411,7 +1522,7 @@ final class JiuwenBoxProviderSupport {
                     for (String key : List.of("error", "detail", "message")) {
                         JsonNode value = payload.get(key);
                         if (value != null && !value.isNull()) {
-                            return value.isTextual() ? value.asText() : value.toString();
+                            return describeErrorValue(value);
                         }
                     }
                     return payload.toString();
@@ -1420,6 +1531,46 @@ final class JiuwenBoxProviderSupport {
             } catch (JsonProcessingException exception) {
                 return body.strip();
             }
+        }
+
+        /**
+         * Flattens FastAPI request-validation payloads ({@code {"detail":[{"loc":..,"msg":..}]}})
+         * into readable text so a server-side rejection such as a reserved env key surfaces as
+         * {@code env: Value error, SANDBOX_IP is reserved by the sandbox runtime}.
+         */
+        private String describeErrorValue(JsonNode value) {
+            if (!value.isArray()) {
+                return value.isTextual() ? value.asText() : value.toString();
+            }
+            List<String> parts = new ArrayList<>();
+            for (JsonNode item : value) {
+                if (!item.isObject()) {
+                    parts.add(item.asText());
+                    continue;
+                }
+                String msg = item.path("msg").asText("");
+                String field = errorField(item.path("loc"));
+                if (msg.isBlank()) {
+                    parts.add(item.toString());
+                } else {
+                    parts.add(field.isBlank() ? msg : field + ": " + msg);
+                }
+            }
+            return parts.isEmpty() ? value.toString() : String.join("; ", parts);
+        }
+
+        private String errorField(JsonNode loc) {
+            if (!loc.isArray()) {
+                return "";
+            }
+            List<String> segments = new ArrayList<>();
+            for (JsonNode segment : loc) {
+                segments.add(segment.asText());
+            }
+            if (!segments.isEmpty() && "body".equals(segments.get(0))) {
+                segments.remove(0);
+            }
+            return String.join(".", segments);
         }
 
         private String urlEncode(String value) {

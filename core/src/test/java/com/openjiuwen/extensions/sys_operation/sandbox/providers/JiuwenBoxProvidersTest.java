@@ -26,6 +26,7 @@ import com.openjiuwen.core.sysop.sandbox.gateway.SandboxGateway;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJob;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxPolicyUpdateRequest;
+import com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxProviderSupport.ProviderState;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
@@ -220,7 +221,7 @@ class JiuwenBoxProvidersTest {
         return httpServer;
     }
 
-    private SandboxGatewayConfig gatewayConfig(String baseUrl, Map<String, Object> extraParams) {
+    private static SandboxGatewayConfig gatewayConfig(String baseUrl, Map<String, Object> extraParams) {
         PreDeployLauncherConfig launcherConfig = new PreDeployLauncherConfig(baseUrl);
         launcherConfig.setSandboxType("jiuwenbox");
         launcherConfig.setExtraParams(new LinkedHashMap<>(extraParams));
@@ -286,9 +287,190 @@ class JiuwenBoxProvidersTest {
         assertTrue(error.getCause() instanceof IllegalArgumentException);
     }
 
+    @Test
+    void createOptionsForwardEnvRuntimeRedirectsAndExplicitSandboxId() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of(
+                "env", Map.of("FOO", "bar"),
+                "stdout", "/tmp/stdout.log",
+                "stderr", "/tmp/stderr.log",
+                "command", List.of("bash", "-lc", "sleep 1"),
+                "api_sandbox_runtime", "bwrap",
+                "create_with_sandbox_id", true,
+                "sandbox_id", "explicit-id"));
+        JiuwenBoxShellProvider provider =
+                new JiuwenBoxShellProvider(new SandboxEndpoint(baseUrl, null), config);
+
+        ExecuteCmdResult result = provider.executeCmd("echo options", null, 30, null, null).join();
+
+        assertEquals(StatusCode.SUCCESS.getCode(), result.getCode());
+        assertEquals(1, state.createBodies.size());
+        JsonNode body = state.createBodies.get(0);
+        assertEquals("bar", body.path("env").path("FOO").asText());
+        assertEquals("process", body.path("sandbox_runtime").asText());
+        assertEquals("explicit-id", body.path("sandbox_id").asText());
+        assertEquals("/tmp/stdout.log", body.path("stdout").asText());
+        assertEquals("/tmp/stderr.log", body.path("stderr").asText());
+        assertEquals("bash", body.path("command").get(0).asText());
+    }
+
+    @Test
+    void createBody_containsEnv() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, null, Map.of("env", Map.of("K", "V")));
+
+        assertEquals("sandbox-1", providerState.getSandboxId());
+        assertEquals("V", state.createBodies.get(0).path("env").path("K").asText());
+    }
+
+    @Test
+    void sandboxRuntime_conch() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        providerState(baseUrl, null, Map.of("sandbox_runtime", "conch")).getSandboxId();
+
+        assertEquals("conch", state.createBodies.get(0).path("sandbox_runtime").asText());
+    }
+
+    @Test
+    void runtimeAlias_bwrapToProcess() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        providerState(baseUrl, null, Map.of("sandbox_runtime", "bwrap")).getSandboxId();
+
+        assertEquals("process", state.createBodies.get(0).path("sandbox_runtime").asText());
+    }
+
+    @Test
+    void runtimePriority_apiSandboxRuntime() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        providerState(baseUrl, null, Map.of(
+                "api_sandbox_runtime", "conch",
+                "sandbox_runtime", "bwrap")).getSandboxId();
+
+        assertEquals("conch", state.createBodies.get(0).path("sandbox_runtime").asText());
+    }
+
+    @Test
+    void envReservedKey_rejectedByServer() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        state.createStatus = 422;
+        state.createErrorBody = Map.of("detail", List.of(Map.of(
+                "type", "value_error",
+                "loc", List.of("body", "env"),
+                "msg", "Value error, SANDBOX_IP is reserved by the sandbox runtime")));
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(
+                baseUrl, null, Map.of("env", Map.of("SANDBOX_IP", "10.0.0.1")));
+
+        JiuwenBoxProviderSupport.JiuwenBoxHttpException error = assertThrows(
+                JiuwenBoxProviderSupport.JiuwenBoxHttpException.class, providerState::getSandboxId);
+
+        assertEquals("10.0.0.1", state.createBodies.get(0).path("env").path("SANDBOX_IP").asText(),
+                "保留键不应被客户端提前拦截，必须原样提交给服务端");
+        assertEquals(422, error.getStatusCode());
+        assertTrue(error.getMessage().contains(
+                        "env: Value error, SANDBOX_IP is reserved by the sandbox runtime"),
+                "服务端 422 的错误体应可读上抛: " + error.getMessage());
+    }
+
+    @Test
+    void sandboxId_default_reuse() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, null, Map.of("sandbox_id", "reuse-id"));
+
+        assertEquals("reuse-id", providerState.getSandboxId());
+        assertEquals(0, state.createCalls.get(), "reuse must not create a new sandbox");
+    }
+
+    @Test
+    void createWithSandboxId_sendsId() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, null, Map.of(
+                "create_with_sandbox_id", true,
+                "sandbox_id", "explicit-id"));
+
+        assertEquals("sandbox-1", providerState.getSandboxId());
+        assertEquals("explicit-id", state.createBodies.get(0).path("sandbox_id").asText());
+    }
+
+    @Test
+    void endpointSandboxId_reusedWithoutCreate() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, "endpoint-id", Map.of());
+
+        assertEquals("endpoint-id", providerState.getSandboxId());
+        assertEquals(0, state.createCalls.get(), "endpoint 指定的物理沙箱必须复用，不再创建");
+    }
+
+    @Test
+    void endpointSandboxId_winsOverCreateSwitch() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, "endpoint-id", Map.of(
+                "create_with_sandbox_id", true,
+                "sandbox_id", "explicit-id"));
+
+        assertEquals("endpoint-id", providerState.getSandboxId(),
+                "网关已显式指定物理沙箱时，开关不触发创建，避免遗留孤儿沙箱");
+        assertEquals(0, state.createCalls.get());
+    }
+
+    @Test
+    void stdoutRelativePath_rejected() {
+        ProviderState providerState = providerState(
+                "http://127.0.0.1:1", null, Map.of("stdout", "logs/a.log"));
+
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                providerState::sandboxCreateOptionsFromLauncherExtraParams);
+        assertTrue(error.getMessage().contains("stdout"));
+    }
+
+    @Test
+    void sandboxIdConflict_readable() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        state.createStatus = 409;
+        state.createError = "sandbox id already exists";
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, null, Map.of(
+                "create_with_sandbox_id", true,
+                "sandbox_id", "taken"));
+
+        JiuwenBoxProviderSupport.JiuwenBoxHttpException error = assertThrows(
+                JiuwenBoxProviderSupport.JiuwenBoxHttpException.class, providerState::getSandboxId);
+        assertEquals(409, error.getStatusCode());
+        assertTrue(error.getMessage().contains("sandbox id already exists"));
+        assertEquals(1, state.createBodies.size(), "conflict must not be retried with a new id");
+    }
+
+    private static ProviderState providerState(
+            String baseUrl, String sandboxId, Map<String, Object> extraParams) {
+        return new JiuwenBoxProviderSupport.ProviderState(
+                new SandboxEndpoint(baseUrl, sandboxId), gatewayConfig(baseUrl, extraParams));
+    }
+
     private static final class MockJiuwenBoxState {
 
         private final Map<String, Map<String, byte[]>> sandboxFiles = new ConcurrentHashMap<>();
+        private final List<JsonNode> createBodies = new ArrayList<>();
         private final AtomicInteger createCalls = new AtomicInteger();
         private final AtomicInteger execCalls = new AtomicInteger();
         private final AtomicInteger upgradeHeaderRequests = new AtomicInteger();
@@ -296,6 +478,9 @@ class JiuwenBoxProvidersTest {
 
         private volatile boolean forceNonZeroExit;
         private volatile String staleSandboxId;
+        private volatile int createStatus = 201;
+        private volatile String createError = "";
+        private volatile Object createErrorBody;
 
         void handle(HttpExchange exchange) throws IOException {
             try {
@@ -380,6 +565,13 @@ class JiuwenBoxProvidersTest {
         }
 
         private void handleCreateSandbox(HttpExchange exchange) throws IOException {
+            createBodies.add(readJson(exchange));
+            int status = createStatus;
+            if (status != 201) {
+                writeJson(exchange, status,
+                        createErrorBody != null ? createErrorBody : Map.of("error", createError));
+                return;
+            }
             String sandboxId = "sandbox-" + createCalls.incrementAndGet();
             sandboxFiles.putIfAbsent(sandboxId, new ConcurrentHashMap<>());
             writeJson(exchange, 201, Map.of("id", sandboxId, "phase", "ready", "runtime", "process"));
