@@ -189,17 +189,6 @@ class JiuwenBoxLifecycleTest {
         assertThat(FakeLauncher.PAUSED).contains("sb-2");
     }
 
-    @Test
-    void conchStopConflict_keepsCurrentState() {
-        mock.runtime = "conch";
-        mock.phaseById.put("sb-1", "ready");
-        mock.stopConflict = true;
-        JiuwenBoxShellProvider provider = provider("sb-1", Map.of());
-        SandboxInfo info = provider.stopSandbox("sb-1").join();
-        assertThat(info.phase()).isEqualTo(SandboxPhase.READY);
-        assertThat(mock.stoppedIds).containsExactly("sb-1");
-    }
-
     private Map<String, Object> exec(ProviderState state, String sandboxId) throws Exception {
         return state.getClient().exec(
                 sandboxId, List.of("sh", "-c", "echo ok"), null, 10, null, null);
@@ -253,7 +242,6 @@ class JiuwenBoxLifecycleTest {
         private volatile String describePhase = "ready";
         private volatile String runtime = "process";
         private volatile boolean execNotFound;
-        private volatile boolean stopConflict;
 
         private void handle(HttpExchange exchange) throws IOException {
             try {
@@ -328,10 +316,6 @@ class JiuwenBoxLifecycleTest {
                 }
                 case "stop" -> {
                     stoppedIds.add(id);
-                    if (stopConflict) {
-                        write(exchange, 409, Map.of("detail", "stop unsupported"));
-                        return;
-                    }
                     phaseById.put(id, "stopped");
                     write(exchange, 200, info(id));
                 }

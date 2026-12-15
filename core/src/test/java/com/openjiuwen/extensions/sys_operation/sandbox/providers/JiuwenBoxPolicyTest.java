@@ -21,14 +21,12 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * UT-C-01 ~ UT-C-08: policy read/write and local precheck.
+ * UT-C-01 ~ UT-C-06: policy read/write through {@link SandboxPolicyService}.
  */
 class JiuwenBoxPolicyTest {
 
@@ -93,46 +91,6 @@ class JiuwenBoxPolicyTest {
         assertThat(mock.lastBody.path("policy_mode").asText()).isEqualTo("override");
         assertThat(mock.lastBody.has("update_default_policy")).isFalse();
         assertThat(mock.requests).contains("PUT /api/v1/policies/sb-1");
-    }
-
-    @Test
-    void updateSandboxPolicy_preservesIngressAndEgressForConch() {
-        Map<String, Object> policy = Map.of("conch", Map.of("network", Map.of(
-                "ingress", Map.of("default", "deny", "allowed_ips", List.of("client.example.com")),
-                "egress", Map.of("default", "deny", "allowed_ips", List.of("pypi.org")))));
-        service.updateSandboxPolicy("sb-1", policy, "override", "conch").join();
-        JsonNode network = mock.lastBody.path("policy").path("conch").path("network");
-        assertThat(network.path("ingress").path("allowed_ips").toString())
-                .isEqualTo("[\"client.example.com\"]");
-        assertThat(network.path("egress").path("allowed_ips").toString())
-                .isEqualTo("[\"pypi.org\"]");
-    }
-
-    @Test
-    void processRuntime_rejectsConchNetwork_locally() {
-        Map<String, Object> policy = Map.of("conch", Map.of("network", Map.of(
-                "egress", Map.of("default", "deny"))));
-        assertThatThrownBy(() -> service
-                .updateSandboxPolicy("sb-1", policy, "override", "process")
-                .join())
-                .isInstanceOf(CompletionException.class)
-                .hasCauseInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("conch.network");
-        assertThat(mock.requests).noneMatch(request -> request.startsWith("PUT"));
-    }
-
-    @Test
-    void conchRuntime_rejectsProcessNetwork_locally() {
-        Map<String, Object> policy = Map.of("network", Map.of("egress", Map.of(
-                "default", "deny",
-                "allowed_ips", List.of("pypi.org"))));
-        assertThatThrownBy(() -> service
-                .updateSandboxPolicy("sb-1", policy, "override", "conch")
-                .join())
-                .isInstanceOf(CompletionException.class)
-                .hasCauseInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("network");
-        assertThat(mock.requests).noneMatch(request -> request.startsWith("PUT"));
     }
 
     @Test

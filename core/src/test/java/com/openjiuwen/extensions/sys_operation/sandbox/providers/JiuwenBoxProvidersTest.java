@@ -286,14 +286,6 @@ class JiuwenBoxProvidersTest {
         SandboxPolicyService service = new SandboxPolicyService(config);
         Map<String, Object> viaFacade = service.getSandboxPolicy("existing-sandbox").join();
         assertTrue(viaFacade.containsKey("ok"));
-
-        CompletionException error = assertThrows(CompletionException.class, () ->
-                service.updateSandboxPolicy(
-                        "existing-sandbox",
-                        Map.of("conch", Map.of("network", Map.of("egress", Map.of()))),
-                        "override",
-                        "process").join());
-        assertTrue(error.getCause() instanceof IllegalArgumentException);
     }
 
     @Test
@@ -364,13 +356,13 @@ class JiuwenBoxProvidersTest {
     }
 
     @Test
-    void sandboxRuntime_conch() throws Exception {
+    void sandboxRuntime_passedThrough() throws Exception {
         MockJiuwenBoxState state = new MockJiuwenBoxState();
         server = startServer(state);
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-        providerState(baseUrl, null, Map.of("sandbox_runtime", "conch")).getSandboxId();
+        providerState(baseUrl, null, Map.of("sandbox_runtime", "lite")).getSandboxId();
 
-        assertEquals("conch", state.createBodies.get(0).path("sandbox_runtime").asText());
+        assertEquals("lite", state.createBodies.get(0).path("sandbox_runtime").asText());
     }
 
     @Test
@@ -389,10 +381,10 @@ class JiuwenBoxProvidersTest {
         server = startServer(state);
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
         providerState(baseUrl, null, Map.of(
-                "api_sandbox_runtime", "conch",
+                "api_sandbox_runtime", "lite",
                 "sandbox_runtime", "bwrap")).getSandboxId();
 
-        assertEquals("conch", state.createBodies.get(0).path("sandbox_runtime").asText());
+        assertEquals("lite", state.createBodies.get(0).path("sandbox_runtime").asText());
     }
 
     @Test

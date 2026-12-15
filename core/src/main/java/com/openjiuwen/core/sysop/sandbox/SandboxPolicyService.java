@@ -58,55 +58,6 @@ public final class SandboxPolicyService {
                         policy, policyMode == null ? "override" : policyMode)));
     }
 
-    /**
-     * Updates a sandbox policy after validating it against the reported runtime.
-     *
-     * @param sandboxId physical sandbox ID
-     * @param policy policy document
-     * @param policyMode {@code override} or {@code append}
-     * @param runtime runtime reported by {@code SandboxInfo.runtime()}
-     * @return a future completed with the server response
-     * @since 0.1.19
-     */
-    public CompletableFuture<Map<String, Object>> updateSandboxPolicy(
-            String sandboxId, Map<String, Object> policy, String policyMode, String runtime) {
-        return run(() -> {
-            precheckPolicyUpdate(runtime, policy);
-            return admin.updateSandboxPolicy(
-                    sandboxId,
-                    SandboxPolicyUpdateRequest.sandbox(
-                            policy, policyMode == null ? "override" : policyMode));
-        });
-    }
-
-    private static void precheckPolicyUpdate(String runtime, Map<String, Object> policy) {
-        if (policy == null || policy.isEmpty() || runtime == null || runtime.isBlank()) {
-            return;
-        }
-        boolean hasProcessNetwork = policy.get("network") instanceof Map<?, ?>;
-        boolean hasConchNetwork = policy.get("conch") instanceof Map<?, ?> conch
-                && conch.get("network") instanceof Map<?, ?>;
-        if ("conch".equalsIgnoreCase(runtime)) {
-            if (hasProcessNetwork) {
-                throw new IllegalArgumentException(
-                        "conch sandbox requires policy.conch.network, not policy.network");
-            }
-            if (!hasConchNetwork) {
-                throw new IllegalArgumentException(
-                        "conch sandbox requires policy.conch.network");
-            }
-        } else if ("process".equalsIgnoreCase(runtime)) {
-            if (hasConchNetwork) {
-                throw new IllegalArgumentException(
-                        "process sandbox requires policy.network, not policy.conch.network");
-            }
-            if (!hasProcessNetwork) {
-                throw new IllegalArgumentException(
-                        "process sandbox requires policy.network");
-            }
-        }
-    }
-
     private static <T> CompletableFuture<T> run(CheckedSupplier<T> supplier) {
         return CompletableFuture.supplyAsync(() -> {
             try {

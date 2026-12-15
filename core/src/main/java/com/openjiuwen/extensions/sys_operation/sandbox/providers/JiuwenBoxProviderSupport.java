@@ -837,16 +837,7 @@ final class JiuwenBoxProviderSupport {
         }
 
         SandboxInfo stopSandbox(String sandboxId) throws Exception {
-            try {
-                return getClient().stopSandbox(sandboxId);
-            } catch (JiuwenBoxHttpException exception) {
-                if (exception.getStatusCode() == 409
-                        && "conch".equalsIgnoreCase(describe(sandboxId).runtime())) {
-                    LOG.warn("conch sandbox {} does not support stop; keep current state", sandboxId);
-                    return describe(sandboxId);
-                }
-                throw exception;
-            }
+            return getClient().stopSandbox(sandboxId);
         }
 
         SandboxInfo awaitReady(String sandboxId) throws Exception {
