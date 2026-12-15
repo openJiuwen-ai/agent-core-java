@@ -6,6 +6,7 @@ package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -19,7 +20,12 @@ import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
 import com.openjiuwen.core.sysop.result.ExecuteCmdBackgroundResult;
 import com.openjiuwen.core.sysop.result.ExecuteCodeResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdResult;
+import com.openjiuwen.core.sysop.result.FileSystemItem;
+import com.openjiuwen.core.sysop.result.ListDirsResult;
+import com.openjiuwen.core.sysop.result.ListFilesResult;
 import com.openjiuwen.core.sysop.result.ReadFileResult;
+import com.openjiuwen.core.sysop.result.SearchFilesResult;
+import com.openjiuwen.core.sysop.result.WriteFileResult;
 import com.openjiuwen.core.sysop.result.SearchFilesResult;
 import com.openjiuwen.core.sysop.sandbox.SandboxPolicyService;
 import com.openjiuwen.core.sysop.sandbox.SandboxRegistry;
@@ -491,10 +497,131 @@ class JiuwenBoxProvidersTest {
         assertEquals(1, state.createBodies.size(), "conflict must not be retried with a new id");
     }
 
+    // --- R6.2: legacy implementation convergence -------------------------------
+
+    @Test
+    void legacyClasses_deprecated() throws Exception {
+        String prefix = "com.openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox.";
+        List<String> classes = List.of(
+                "JiuwenBoxClient",
+                "JiuwenBoxCodeProvider",
+                "JiuwenBoxFSProvider",
+                "JiuwenBoxProviderMixin",
+                "JiuwenBoxShellProvider",
+                "LifecycleHook",
+                "PreserveFilesUpload",
+                "SandboxLifecycleHelper",
+                "SandboxNotFoundException",
+                "SandboxOperationException",
+                "SandboxRecreateExhaustedException");
+
+        for (String name : classes) {
+            assertTrue(Class.forName(prefix + name).isAnnotationPresent(Deprecated.class),
+                    name + " must be @Deprecated");
+        }
+    }
+
+    @Test
+    void registryOnlyMainImpl() {
+        new SandboxGateway();
+
+        assertSame(JiuwenBoxFsProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "fs"));
+        assertSame(JiuwenBoxShellProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "shell"));
+        assertSame(JiuwenBoxCodeProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "code"));
+        for (String opType : List.of("fs", "shell", "code")) {
+            Class<?> registered = SandboxRegistry.getProviderCls("jiuwenbox", opType);
+            assertNotNull(registered, opType);
+            assertFalse(registered.getPackageName().endsWith(".jiuwenbox"),
+                    opType + " must not route to the legacy package");
+        }
+    }
+
+    @Test
+    void basicOps_regression() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+        SandboxEndpoint endpoint = new SandboxEndpoint(baseUrl, null);
+        JiuwenBoxShellProvider shellProvider = new JiuwenBoxShellProvider(endpoint, config);
+        JiuwenBoxFsProvider fsProvider = new JiuwenBoxFsProvider(endpoint, config);
+
+        ExecuteCmdResult execResult = shellProvider.executeCmd(
+                "echo shared-sandbox", null, 30, null, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), execResult.getCode());
+        assertTrue(execResult.getData().getStdout().contains("shared-sandbox"));
+
+        WriteFileResult writeResult = fsProvider.writeFile(
+                "/root/a.txt", "hello", "text", false, false, false, true, "644", "utf-8", null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), writeResult.getCode());
+
+        ReadFileResult readResult = fsProvider.readFile(
+                "/root/a.txt", "text", null, null, null, "utf-8", 0, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), readResult.getCode());
+        assertEquals("hello", readResult.getData().getContent());
+
+        ListFilesResult listResult = fsProvider.listFiles(
+                "/root", false, null, null, false, null, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), listResult.getCode());
+        assertTrue(listResult.getData().getListItems().stream()
+                .anyMatch(item -> "a.txt".equals(item.getName())));
+
+        SearchFilesResult searchResult = fsProvider.searchFiles("/root", "*.txt", null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), searchResult.getCode());
+        assertTrue(searchResult.getData().getMatchingFiles().stream()
+                .anyMatch(item -> "a.txt".equals(item.getName())));
+    }
+
     private static ProviderState providerState(
             String baseUrl, String sandboxId, Map<String, Object> extraParams) {
         return new JiuwenBoxProviderSupport.ProviderState(
                 new SandboxEndpoint(baseUrl, sandboxId), gatewayConfig(baseUrl, extraParams));
+    }
+
+    // --- R6.1: is_directory field parsing ---------------------------------------
+
+    @Test
+    void directoryItem_isDirectoryTrue() {
+        FileSystemItem item = JiuwenBoxProviderSupport.itemFromPayload(Map.of(
+                "name", "dir", "path", "/root/dir", "is_directory", true, "size", 0));
+
+        assertTrue(item.isDirectory());
+    }
+
+    @Test
+    void fileItem_isDirectoryFalse() {
+        FileSystemItem item = JiuwenBoxProviderSupport.itemFromPayload(Map.of(
+                "name", "a.txt", "path", "/root/a.txt", "is_directory", false, "size", 3));
+
+        assertFalse(item.isDirectory());
+    }
+
+    @Test
+    void legacyProvider_usesIsDirectory() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        state.sandboxFiles.put("legacy-id", Map.of(
+                "/root/a.txt", "hello".getBytes(StandardCharsets.UTF_8),
+                "/root/sub/b.txt", "world".getBytes(StandardCharsets.UTF_8)));
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+
+        com.openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox.JiuwenBoxFSProvider legacy =
+                new com.openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox.JiuwenBoxFSProvider(
+                        new SandboxEndpoint(baseUrl, "legacy-id"), gatewayConfig(baseUrl, Map.of()));
+
+        ListDirsResult dirs = legacy.listDirectories("/root", false, null, null, false, null);
+        assertEquals(0, dirs.getCode());
+        assertTrue(dirs.getData().getListItems().stream()
+                        .filter(item -> "sub".equals(item.getName()))
+                        .allMatch(FileSystemItem::isDirectory),
+                "directory must be parsed from is_directory");
+
+        ListFilesResult files = legacy.listFiles("/root", false, null, null, false, null, null);
+        assertEquals(0, files.getCode());
+        assertTrue(files.getData().getListItems().stream()
+                        .filter(item -> "a.txt".equals(item.getName()))
+                        .noneMatch(FileSystemItem::isDirectory),
+                "file must not be treated as directory");
     }
 
     private static final class MockJiuwenBoxState {

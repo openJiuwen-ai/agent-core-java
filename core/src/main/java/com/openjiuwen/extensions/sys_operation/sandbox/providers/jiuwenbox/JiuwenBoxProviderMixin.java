@@ -33,7 +33,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * 
  * @version 1.0
  * @since 0.1.7
+ * @deprecated 遗留实现，已由
+ *             {@code com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxProviderSupport.ProviderState}
+ *             替代（同类职责、不同包）；本类仅为兼容保留，不再新增能力。
  */
+@Deprecated(since = "0.1.19")
 public class JiuwenBoxProviderMixin {
     private static final Logger logger = LoggerFactory.getLogger(JiuwenBoxProviderMixin.class);
     private static final int DEFAULT_SANDBOX_RECREATE_RETRIES = 3;
