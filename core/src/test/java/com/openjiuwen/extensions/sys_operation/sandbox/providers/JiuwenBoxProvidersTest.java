@@ -6,6 +6,7 @@ package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -18,11 +19,13 @@ import com.openjiuwen.core.sysop.result.ExecuteCodeResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdResult;
 import com.openjiuwen.core.sysop.result.ReadFileResult;
 import com.openjiuwen.core.sysop.result.SearchFilesResult;
+import com.openjiuwen.core.sysop.sandbox.SandboxPolicyService;
 import com.openjiuwen.core.sysop.sandbox.SandboxRegistry;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxGateway;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJob;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxPolicyUpdateRequest;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
@@ -39,6 +42,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -254,6 +258,34 @@ class JiuwenBoxProvidersTest {
         assertTrue(killResult.killed());
     }
 
+    @Test
+    void policyAdminAndFacadeUseControlPlaneEndpoints() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+
+        JiuwenBoxPolicyAdmin admin = new JiuwenBoxPolicyAdmin(config);
+        assertTrue(admin.getDefaultPolicy().containsKey("ok"));
+        Map<String, Object> updated = admin.updateSandboxPolicy(
+                "existing-sandbox",
+                SandboxPolicyUpdateRequest.sandbox(
+                        Map.of("network", Map.of("egress", Map.of())), "append"));
+        assertEquals("append", updated.get("policy_mode"));
+
+        SandboxPolicyService service = new SandboxPolicyService(config);
+        Map<String, Object> viaFacade = service.getSandboxPolicy("existing-sandbox").join();
+        assertTrue(viaFacade.containsKey("ok"));
+
+        CompletionException error = assertThrows(CompletionException.class, () ->
+                service.updateSandboxPolicy(
+                        "existing-sandbox",
+                        Map.of("conch", Map.of("network", Map.of("egress", Map.of()))),
+                        "override",
+                        "process").join());
+        assertTrue(error.getCause() instanceof IllegalArgumentException);
+    }
+
     private static final class MockJiuwenBoxState {
 
         private final Map<String, Map<String, byte[]>> sandboxFiles = new ConcurrentHashMap<>();
@@ -301,6 +333,14 @@ class JiuwenBoxProvidersTest {
                             "job_id", "job-1", "running", true, "pid", 42, "stdout", "partial\n"));
                     return;
                 }
+                if ("/api/v1/policies".equals(path)) {
+                    handlePolicy(exchange);
+                    return;
+                }
+                if (path.matches("/api/v1/policies/[^/]+")) {
+                    handlePolicy(exchange);
+                    return;
+                }
                 if (path.startsWith("/api/v1/sandboxes/") && path.endsWith("/exec")) {
                     handleExec(exchange);
                     return;
@@ -343,6 +383,17 @@ class JiuwenBoxProvidersTest {
             String sandboxId = "sandbox-" + createCalls.incrementAndGet();
             sandboxFiles.putIfAbsent(sandboxId, new ConcurrentHashMap<>());
             writeJson(exchange, 201, Map.of("id", sandboxId, "phase", "ready", "runtime", "process"));
+        }
+
+        private void handlePolicy(HttpExchange exchange) throws IOException {
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("ok", true);
+            if ("PUT".equals(exchange.getRequestMethod())) {
+                Map<String, Object> body = JSON.convertValue(readJson(exchange), Map.class);
+                response.put("policy", body.get("policy"));
+                response.put("policy_mode", body.get("policy_mode"));
+            }
+            writeJson(exchange, 200, response);
         }
 
         private void handleDescribeSandbox(HttpExchange exchange) throws IOException {

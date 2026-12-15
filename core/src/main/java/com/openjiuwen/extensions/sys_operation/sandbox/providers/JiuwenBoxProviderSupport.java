@@ -21,6 +21,7 @@ import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJobRequest;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxPhase;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxPolicyUpdateRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -1159,6 +1160,33 @@ final class JiuwenBoxProviderSupport {
                             + "/background/" + urlPath(jobId) + "/kill",
                     body);
             return AioProviderSupport.JSON.convertValue(payload, SandboxKillJobResult.class);
+        }
+
+        Map<String, Object> getDefaultPolicy() throws IOException, InterruptedException {
+            return toMap(requestJson("GET", "/api/v1/policies", null));
+        }
+
+        Map<String, Object> updateDefaultPolicy(SandboxPolicyUpdateRequest request)
+                throws IOException, InterruptedException {
+            return toMap(requestJson("PUT", "/api/v1/policies", request));
+        }
+
+        Map<String, Object> getSandboxPolicy(String sandboxId)
+                throws IOException, InterruptedException {
+            return toMap(requestJson(
+                    "GET", "/api/v1/policies/" + urlPath(sandboxId), null));
+        }
+
+        Map<String, Object> updateSandboxPolicy(
+                String sandboxId, SandboxPolicyUpdateRequest request)
+                throws IOException, InterruptedException {
+            return toMap(requestJson(
+                    "PUT", "/api/v1/policies/" + urlPath(sandboxId), request));
+        }
+
+        @SuppressWarnings("unchecked")
+        private Map<String, Object> toMap(JsonNode payload) {
+            return AioProviderSupport.JSON.convertValue(payload, Map.class);
         }
 
         private JsonNode requestJson(String method, String path, Object body)
