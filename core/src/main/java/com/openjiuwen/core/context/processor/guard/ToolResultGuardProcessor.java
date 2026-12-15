@@ -32,8 +32,9 @@ import java.util.concurrent.TimeUnit;
  * LLM context (the single interception point — the context-window side passes
  * through unguarded). Per tool message: idempotence check
  * on metadata, tool-name resolution (message field or toolCallId
- * backtracking), card-declaration lookup and host-allowlist
- * veto (double consent), guard-hook invocation with timeout, and
+ * backtracking), card-declaration lookup and host-allowlist check (materials
+ * carried to the hook — the hook owns the judgment and the size gate),
+ * guard-hook invocation with timeout, and
  * decision application on a <b>new</b> message object (never mutating the
  * incoming instance — the northbound renderers share that reference).
  * Idempotence key: the message's own {@code guard_events} metadata; when the
@@ -98,11 +99,9 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
                     "ToolResultGuardProcessor is enabled but no guard hook is available — "
                             + "set the hook in its config before assembly");
         }
-        Loggers.TOOL.info("[tool_result_guard] assembled enabled={} timeoutMs={} maxContentBytes={} "
-                        + "trustedTools={} hasHook={}",
+        Loggers.TOOL.info("[tool_result_guard] assembled enabled={} timeoutMs={} trustedTools={} hasHook={}",
                 this.guardConfig.isEnabled(),
                 this.guardConfig.getTimeoutMs(),
-                this.guardConfig.getMaxContentBytes(),
                 this.guardConfig.getTrustedTools() == null ? 0 : this.guardConfig.getTrustedTools().size(),
                 effectiveHook() != null);
     }
@@ -258,19 +257,6 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         }
         String toolName = resolveToolName(context, toolMessage);
         Boolean isCardTrusted = lookupTrusted(toolName);
-        // Double-consent exemption preview (same data the request carries):
-        // exempt results pass through without the size gate - the gate bounds
-        // the scan cost, which only applies to content actually scanned.
-        boolean isExemptByConsent = Boolean.TRUE.equals(isCardTrusted) && isAllowlisted(toolName);
-        // Oversized content fails closed without scanning: this bounds the
-        // scan cost on extreme inputs, and the original stays recoverable in
-        // metadata.
-        if (!isExemptByConsent && content.length() > guardConfig.getMaxContentBytes()) {
-            Loggers.TOOL.warn("[tool_result_guard] toolCallId={} tool={} failClosed=true content-overflow length={}",
-                    toolMessage.getToolCallId(), toolMessage.getName(), content.length());
-            return replaceToolMessage(toolMessage, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER, content,
-                    "guard|failClosed|content-overflow");
-        }
         ToolResultGuardHook.Request request = new ToolResultGuardHook.Request(toolName,
                 toolMessage.getToolCallId(), isCardTrusted, isAllowlisted(toolName), content);
         ToolResultGuardHook.Decision decision = callHook(hook, request);
@@ -320,11 +306,11 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     }
 
     /**
-     * Host-allowlist veto on the tool name; blank or unknown names are
+     * Host-allowlist lookup on the tool name; blank or unknown names are
      * never allowlisted.
      *
      * @param toolName tool name to look up in the host allowlist
-     * @return whether the name is allowlisted (the veto side of double consent)
+     * @return whether the name is allowlisted
      */
     private boolean isAllowlisted(String toolName) {
         if (toolName == null || toolName.isBlank()) {

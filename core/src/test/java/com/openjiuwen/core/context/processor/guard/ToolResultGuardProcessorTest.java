@@ -139,7 +139,6 @@ class ToolResultGuardProcessorTest {
         mapConfig.put("enabled", true);
         mapConfig.put("trustedTools", List.of("read_file"));
         mapConfig.put("timeoutMs", 5000L);
-        mapConfig.put("maxContentBytes", 5L);
 
         assertThatThrownBy(() -> new ToolResultGuardProcessor(mapConfig))
                 .isInstanceOf(RuntimeException.class)
@@ -352,7 +351,7 @@ class ToolResultGuardProcessorTest {
     }
 
     @Test
-    void onAddMessages_allowlistDoesNotPardonUndeclared() {
+    void onAddMessages_undeclaredAndAllowlisted_passesThrough() {
         ToolResultGuardProcessorConfig config = new ToolResultGuardProcessorConfig();
         config.setTrustedLookup(name -> null);
         config.setTrustedTools(List.of("web_search"));
@@ -362,7 +361,11 @@ class ToolResultGuardProcessorTest {
         List<BaseMessage> result = processor.onAddMessages(context(processor), List.of(toolMessage), false,
                 Map.of()).toCompletableFuture().join().messages();
 
-        assertThat(result.get(0).getContent().toString()).contains("<<<START_UNTRUSTED_CONTENT id=");
+        // Undeclared tool + allowlist hit → the allowlist decides: passthrough.
+        assertThat(result.get(0).getContent()).isEqualTo("原始内容");
+        assertThat(result.get(0).getMetadata())
+                .doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY)
+                .doesNotContainKey(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY);
     }
 
     @Test

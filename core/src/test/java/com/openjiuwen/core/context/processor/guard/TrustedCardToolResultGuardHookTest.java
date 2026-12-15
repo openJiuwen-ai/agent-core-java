@@ -19,9 +19,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Standard guard hook: double-consent decision matrix —
- * the card declaration is the exemption application, the host allowlist is
- * the veto; exemption iff {@code TRUE} declaration <b>and</b> allowlisted).
+ * Standard guard hook: exemption matrix, size gate (non-exempt over-limit
+ * content fails closed), and sanitize-and-wrap.
  */
 class TrustedCardToolResultGuardHookTest {
     private final TrustedCardToolResultGuardHook hook = new TrustedCardToolResultGuardHook();
@@ -64,9 +63,20 @@ class TrustedCardToolResultGuardHookTest {
     }
 
     @Test
-    void guard_cardUndeclared_allowlistHasNoPardonPower() {
+    void guard_cardUndeclaredAndAllowlisted_passesThrough() {
         ToolResultGuardHook.Request request =
                 new ToolResultGuardHook.Request("local_tool", "call_4", null, true, "本地工具结果");
+
+        ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
+
+        assertThat(decision.isTrusted()).isTrue();
+        assertThat(decision.guardedContent()).isNull();
+    }
+
+    @Test
+    void guard_cardUndeclaredNotAllowlisted_wrapped() {
+        ToolResultGuardHook.Request request =
+                new ToolResultGuardHook.Request("local_tool", "call_4b", null, false, "本地工具结果");
 
         ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
 
@@ -75,15 +85,32 @@ class TrustedCardToolResultGuardHookTest {
     }
 
     @Test
-    void guard_oversizedContent_returnsPlaceholder() {
-        String oversized = "x".repeat(1024 * 1024 + 1);
+    void guard_oversizedNonExemptContent_failsClosed() {
+        String oversized = "x".repeat(10 * 1024 * 1024 + 1);
         ToolResultGuardHook.Request request =
                 new ToolResultGuardHook.Request("tool", "call_5", null, false, oversized);
 
         ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
 
+        // The size gate lives in the hook (fixed 10 MiB limit): over-limit
+        // non-exempt content degrades to an empty decision (the processor
+        // materializes the placeholder); the sanitizer never scans it.
         assertThat(decision.isTrusted()).isFalse();
-        assertThat(decision.guardedContent()).isEqualTo(ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
+        assertThat(decision.guardedContent()).isNull();
+    }
+
+    @Test
+    void guard_oversizedExemptContent_passesThrough() {
+        String oversized = "trusted long payload ".repeat(600_000);
+        ToolResultGuardHook.Request request =
+                new ToolResultGuardHook.Request("read_file", "call_big", Boolean.TRUE, true, oversized);
+
+        ToolResultGuardHook.Decision decision = hook.guard(request).toCompletableFuture().join();
+
+        // Exemption is judged before the size gate — exempt content is never
+        // scanned, so its size is irrelevant.
+        assertThat(decision.isTrusted()).isTrue();
+        assertThat(decision.guardedContent()).isNull();
     }
 
     @Test
