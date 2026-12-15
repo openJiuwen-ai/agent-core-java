@@ -74,6 +74,41 @@ class ToolCardTrustedTest {
     }
 
     @Test
+    void trusted_jsonDeclaredEmpty_survivesRoundTrip() throws Exception {
+        ToolCard card = MAPPER.readValue(
+                "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trusted\":null}", ToolCard.class);
+        assertThat(card.getTrusted()).isFalse();
+
+        String json = MAPPER.writeValueAsString(card);
+
+        // The declaration rides the trustedDeclared key; the veto survives.
+        assertThat(json).contains("\"trustedDeclared\":true");
+        assertThat(json).doesNotContain("\"trusted\":");
+        ToolCard restored = MAPPER.readValue(json, ToolCard.class);
+        assertThat(restored.getTrusted()).isFalse();
+    }
+
+    @Test
+    void trusted_jsonFlagAlone_marksDeclaredEmpty() throws Exception {
+        ToolCard card = MAPPER.readValue(
+                "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trustedDeclared\":true}",
+                ToolCard.class);
+
+        assertThat(card.getTrusted()).isFalse();
+    }
+
+    @Test
+    void trusted_jsonContradictoryKeys_keepVeto() throws Exception {
+        // "trusted": false declares (the setter flips the flag); the false
+        // flag key cannot remove it — OR semantics, order independent.
+        ToolCard card = MAPPER.readValue(
+                "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trusted\":false,"
+                        + "\"trustedDeclared\":false}", ToolCard.class);
+
+        assertThat(card.getTrusted()).isFalse();
+    }
+
+    @Test
     void trusted_jsonExplicitValues_mapToVerdict() throws Exception {
         ToolCard trusted = MAPPER.readValue(jsonWith("true"), ToolCard.class);
         ToolCard distrusted = MAPPER.readValue(jsonWith("false"), ToolCard.class);

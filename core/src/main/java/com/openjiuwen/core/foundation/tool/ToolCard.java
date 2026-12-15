@@ -47,7 +47,14 @@ public class ToolCard extends BaseCard {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean isTrusted;
 
-    /** Whether the trusted attribute was ever declared (setter invoked). */
+    /**
+     * Whether the trusted attribute was ever declared (setter invoked or
+     * trustedDeclared key read). Serialized under {@code trustedDeclared}
+     * only when true; the JSON binding is one-way — a declaration can be
+     * added, never removed, so contradictory keys cannot disarm a veto.
+     */
+    @JsonProperty("trustedDeclared")
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean isTrustedDeclared;
 
     public ToolCard() {
@@ -143,6 +150,19 @@ public class ToolCard extends BaseCard {
     public void setTrusted(Boolean isTrusted) {
         this.isTrusted = isTrusted;
         this.isTrustedDeclared = true;
+    }
+
+    /**
+     * JSON binding of the declaration flag. Package private on purpose:
+     * external code has no business flipping it, Jackson reaches it through
+     * the annotation. One-way (OR) semantics — the declaration survives
+     * contradictory key pairs and key order.
+     *
+     * @param isDeclared declaration flag carried by the trustedDeclared key
+     */
+    @JsonProperty("trustedDeclared")
+    void setTrustedDeclared(boolean isDeclared) {
+        this.isTrustedDeclared = this.isTrustedDeclared || isDeclared;
     }
 
     /**
