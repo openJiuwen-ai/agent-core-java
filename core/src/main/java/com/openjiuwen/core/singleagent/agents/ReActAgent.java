@@ -849,9 +849,18 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         }
         List<AbilityManager.ExecutionResult> results =
                 executeToolCalls(ctx, toolCalls, session, toolStartNanos);
-        writeGuardedToolResults(ctx, toolCalls, results, notFoundFlags, toolStartNanos, context);
+        writeGuardedToolResults(ctx,
+                new ToolCallBatch(toolCalls, results, notFoundFlags, toolStartNanos), context);
         maybeForceFinishOnToolError(ctx, toolCalls, results);
         return results;
+    }
+
+    private record ToolCallBatch(
+            List<ToolCall> toolCalls,
+            List<AbilityManager.ExecutionResult> results,
+            List<Boolean> notFoundFlags,
+            List<Long> toolStartNanos
+    ) {
     }
 
     private List<AbilityManager.ExecutionResult> executeToolCalls(
@@ -887,12 +896,13 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
 
     private void writeGuardedToolResults(
             AgentCallbackContext ctx,
-            List<ToolCall> toolCalls,
-            List<AbilityManager.ExecutionResult> results,
-            List<Boolean> notFoundFlags,
-            List<Long> toolStartNanos,
+            ToolCallBatch batch,
             ModelContext context
     ) {
+        List<ToolCall> toolCalls = batch.toolCalls();
+        List<AbilityManager.ExecutionResult> results = batch.results();
+        List<Boolean> notFoundFlags = batch.notFoundFlags();
+        List<Long> toolStartNanos = batch.toolStartNanos();
         for (int i = 0; i < toolCalls.size(); i++) {
             ToolCall toolCall = toolCalls.get(i);
             AbilityManager.ExecutionResult result = i < results.size() ? results.get(i) : null;
