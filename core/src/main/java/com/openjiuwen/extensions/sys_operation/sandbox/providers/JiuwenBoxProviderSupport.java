@@ -29,11 +29,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.StandardProtocolFamily;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.net.UnixDomainSocketAddress;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.channels.Channels;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -90,6 +95,30 @@ final class JiuwenBoxProviderSupport {
             return DEFAULT_PROVIDER_TIMEOUT_SECONDS;
         }
         return config.getTimeoutSeconds();
+    }
+
+    /**
+     * Resolves the Bearer token from the same two sources as Python's jiuwenbox provider:
+     * the explicit value handed to {@link JiuwenBoxClient} (highest priority) and the
+     * {@code JIUWENBOX_API_TOKEN} environment variable. A blank explicit value counts as
+     * "not configured" and does not fall back to the environment, mirroring Python's
+     * {@code _resolve_api_token}.
+     *
+     * @param apiToken explicit token handed to the client, may be {@code null}
+     * @return trimmed token, or {@code null} when no token should be sent
+     * @since 0.1.19
+     */
+    static String resolveApiToken(String apiToken) {
+        String raw = apiToken != null ? apiToken : System.getenv("JIUWENBOX_API_TOKEN");
+        if (raw == null) {
+            return null;
+        }
+        String token = raw.trim();
+        return token.isEmpty() ? null : token;
+    }
+
+    static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     static <R> R buildFsErrorResult(String execution, String errorMessage, Class<R> resultClass) {
@@ -534,7 +563,7 @@ final class JiuwenBoxProviderSupport {
                     throw new IllegalArgumentException("jiuwenbox provider requires endpoint.base_url");
                 }
                 client = new JiuwenBoxClient(baseUrl, timeoutSeconds, resolveInjectedHttpClient(),
-                    resolveAuthHeaders());
+                        blankToNull(config == null ? null : config.getApiToken()));
             }
             return client;
         }
@@ -545,15 +574,6 @@ final class JiuwenBoxProviderSupport {
             }
             Object injected = config.getParams().get("_ojw_http_client");
             return injected instanceof java.net.http.HttpClient httpClient ? httpClient : null;
-        }
-
-        @SuppressWarnings("unchecked")
-        private Map<String, String> resolveAuthHeaders() {
-            if (config == null || config.getParams() == null) {
-                return Map.of();
-            }
-            Object headers = config.getParams().get("_ojw_auth_headers");
-            return headers instanceof Map<?, ?> map ? (Map<String, String>) map : Map.of();
         }
 
         Map<String, Object> launcherExtraParams() {
@@ -1075,13 +1095,14 @@ final class JiuwenBoxProviderSupport {
         private final double timeoutSeconds;
         private final HttpClient httpClient;
         private final Map<String, String> authHeaders;
+        private final JiuwenBoxTransport transport;
 
         JiuwenBoxClient(String baseUrl, double timeoutSeconds) {
-            this(baseUrl, timeoutSeconds, null, Map.of());
+            this(baseUrl, timeoutSeconds, null, null);
         }
 
         JiuwenBoxClient(String baseUrl, double timeoutSeconds, HttpClient injectedClient,
-            Map<String, String> authHeaders) {
+            String apiToken) {
             this.baseUrl = Objects.requireNonNull(baseUrl, "baseUrl").replaceAll("/+$", "");
             this.timeoutSeconds = timeoutSeconds <= 0 ? 30.0d : timeoutSeconds;
             // Sandbox services are plain HTTP/1.1; the JDK default (HTTP/2) would attempt an
@@ -1090,7 +1111,11 @@ final class JiuwenBoxProviderSupport {
                     .version(HttpClient.Version.HTTP_1_1)
                     .connectTimeout(Duration.ofSeconds(30))
                     .build();
-            this.authHeaders = authHeaders != null ? Map.copyOf(authHeaders) : Map.of();
+            String token = resolveApiToken(apiToken);
+            this.authHeaders = token == null
+                    ? Map.of()
+                    : Map.of("Authorization", "Bearer " + token);
+            this.transport = createTransport(this.baseUrl, this.httpClient);
         }
 
         private HttpRequest.Builder applyAuth(HttpRequest.Builder builder) {
@@ -1106,26 +1131,16 @@ final class JiuwenBoxProviderSupport {
 
         SandboxInfo createSandboxRef(Map<String, Object> createOptions)
                 throws IOException, InterruptedException {
-            Map<String, Object> body = createOptions == null ? Map.of() : createOptions;
-            HttpRequest request = applyAuth(HttpRequest.newBuilder(resolveUri("/api/v1/sandboxes", Map.of()))
-                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
-                    .header("content-type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(AioProviderSupport.JSON.writeValueAsString(body), StandardCharsets.UTF_8)))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
-            return toSandboxInfo(AioProviderSupport.JSON.readTree(response.body()));
+            JsonNode payload = requestJson(
+                    "POST",
+                    "/api/v1/sandboxes",
+                    createOptions == null ? Map.of() : createOptions);
+            return toSandboxInfo(payload);
         }
 
         SandboxInfo getSandbox(String sandboxId) throws IOException, InterruptedException {
-            HttpRequest request = applyAuth(HttpRequest.newBuilder(
-                            resolveUri("/api/v1/sandboxes/" + urlPath(sandboxId), Map.of()))
-                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
-                    .GET())
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            ensureSuccess(response.statusCode(), response.body(), "GET", request.uri());
-            return toSandboxInfo(AioProviderSupport.JSON.readTree(response.body()));
+            return toSandboxInfo(requestJson(
+                    "GET", "/api/v1/sandboxes/" + urlPath(sandboxId), null));
         }
 
         SandboxInfo startSandbox(String sandboxId) throws IOException, InterruptedException {
@@ -1142,14 +1157,8 @@ final class JiuwenBoxProviderSupport {
 
         private SandboxInfo lifecycleAction(String sandboxId, String action)
                 throws IOException, InterruptedException {
-            HttpRequest request = applyAuth(HttpRequest.newBuilder(resolveUri(
-                            "/api/v1/sandboxes/" + urlPath(sandboxId) + "/" + action, Map.of()))
-                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
-                    .POST(HttpRequest.BodyPublishers.noBody()))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
-            return toSandboxInfo(AioProviderSupport.JSON.readTree(response.body()));
+            return toSandboxInfo(requestJson(
+                    "POST", "/api/v1/sandboxes/" + urlPath(sandboxId) + "/" + action, null));
         }
 
         private SandboxInfo toSandboxInfo(JsonNode node) {
@@ -1167,29 +1176,21 @@ final class JiuwenBoxProviderSupport {
             if (body.isEmpty()) {
                 return;
             }
-            HttpRequest request = applyAuth(HttpRequest.newBuilder(resolveUri("/api/v1/timeout", Map.of()))
-                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
-                    .header("content-type", "application/json")
-                    .PUT(HttpRequest.BodyPublishers.ofString(AioProviderSupport.JSON.writeValueAsString(body), StandardCharsets.UTF_8)))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            ensureSuccess(response.statusCode(), response.body(), "PUT", request.uri());
+            requestJson("PUT", "/api/v1/timeout", body);
         }
 
         void deleteSandbox(String sandboxId) throws IOException, InterruptedException {
             if (sandboxId == null || sandboxId.isBlank()) {
                 return;
             }
-            HttpRequest request = applyAuth(HttpRequest.newBuilder(
-                            resolveUri("/api/v1/sandboxes/" + urlPath(sandboxId), Map.of()))
-                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
-                    .DELETE())
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.statusCode() == 404) {
-                return;
+            try {
+                requestJson("DELETE", "/api/v1/sandboxes/" + urlPath(sandboxId), null);
+            } catch (JiuwenBoxHttpException exception) {
+                if (exception.getStatusCode() == 404) {
+                    return;
+                }
+                throw exception;
             }
-            ensureSuccess(response.statusCode(), response.body(), "DELETE", request.uri());
         }
 
         Map<String, Object> exec(
@@ -1213,18 +1214,13 @@ final class JiuwenBoxProviderSupport {
             if (timeoutSeconds != null && timeoutSeconds > 0) {
                 body.put("timeout_seconds", timeoutSeconds);
             }
-            int requestTimeout = Math.max(timeoutSeconds == null ? 30 : timeoutSeconds, 30);
-            HttpRequest request = applyAuth(HttpRequest.newBuilder(
-                            resolveUri("/api/v1/sandboxes/" + urlPath(sandboxId) + "/exec", Map.of()))
-                    .timeout(Duration.ofSeconds(requestTimeout))
-                    .header("content-type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(
-                            AioProviderSupport.JSON.writeValueAsString(body),
-                            StandardCharsets.UTF_8)))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
-            return parseJsonMap(response.body(), request.uri().toString());
+            long requestTimeout = Math.max(timeoutSeconds == null ? 30 : timeoutSeconds, 30);
+            JsonNode payload = requestJsonWithTimeout(
+                    "POST",
+                    "/api/v1/sandboxes/" + urlPath(sandboxId) + "/exec",
+                    body,
+                    Duration.ofSeconds(requestTimeout));
+            return AioProviderSupport.JSON.convertValue(payload, Map.class);
         }
 
         SandboxBackgroundJob execBackground(String sandboxId, SandboxBackgroundJobRequest request)
@@ -1302,28 +1298,43 @@ final class JiuwenBoxProviderSupport {
 
         private JsonNode requestJson(String method, String path, Object body)
                 throws IOException, InterruptedException {
-            return requestJson(method, path, Map.of(), body);
+            return requestJson(method, path, Map.of(), body, null);
+        }
+
+        private JsonNode requestJsonWithTimeout(
+                String method, String path, Object body, Duration requestTimeout)
+                throws IOException, InterruptedException {
+            return requestJson(method, path, Map.of(), body, requestTimeout);
         }
 
         private JsonNode requestJson(
                 String method, String path, Map<String, String> queryParams, Object body)
                 throws IOException, InterruptedException {
-            HttpRequest.Builder builder = HttpRequest.newBuilder(resolveUri(path, queryParams))
-                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)));
-            if (body == null) {
-                builder.method(method, HttpRequest.BodyPublishers.noBody());
-            } else {
-                builder.header("content-type", "application/json")
-                        .method(method, HttpRequest.BodyPublishers.ofString(
-                                AioProviderSupport.JSON.writeValueAsString(body),
-                                StandardCharsets.UTF_8));
+            return requestJson(method, path, queryParams, body, null);
+        }
+
+        private JsonNode requestJson(
+                String method,
+                String path,
+                Map<String, String> queryParams,
+                Object body,
+                Duration requestTimeout) throws IOException, InterruptedException {
+            Map<String, String> headers = new LinkedHashMap<>(authHeaders);
+            byte[] payload = null;
+            if (body != null) {
+                headers.put("content-type", "application/json");
+                payload = AioProviderSupport.JSON.writeValueAsBytes(body);
             }
-            HttpRequest request = applyAuth(builder).build();
-            HttpResponse<String> response = httpClient.send(
-                    request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            ensureSuccess(response.statusCode(), response.body(), method, request.uri());
-            String text = response.body();
-            return text == null || text.isBlank()
+            String requestPath = buildPath(path, queryParams);
+            Duration timeout = requestTimeout != null
+                    ? requestTimeout
+                    : Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d));
+            TransportResponse response = transport.send(
+                    new TransportRequest(method, requestPath, headers, payload, timeout));
+            URI uri = URI.create(baseUrl + requestPath);
+            ensureSuccess(response.statusCode(), response.bodyText(), method, uri);
+            String text = response.bodyText();
+            return text.isBlank()
                     ? AioProviderSupport.JSON.createObjectNode()
                     : AioProviderSupport.JSON.readTree(text);
         }
@@ -1397,15 +1408,12 @@ final class JiuwenBoxProviderSupport {
             if (maxDepth != null) {
                 queryParams.put("max_depth", Integer.toString(maxDepth));
             }
-            HttpRequest request = applyAuth(HttpRequest.newBuilder(resolveUri(
-                            "/api/v1/sandboxes/" + urlPath(sandboxId) + "/files",
-                            queryParams))
-                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
-                    .GET())
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            ensureSuccess(response.statusCode(), response.body(), "GET", request.uri());
-            return parseJsonItems(response.body(), "items", request.uri().toString());
+            JsonNode payload = requestJson(
+                    "GET",
+                    "/api/v1/sandboxes/" + urlPath(sandboxId) + "/files",
+                    queryParams,
+                    null);
+            return jsonItems(payload, "items");
         }
 
         List<Map<String, Object>> searchFiles(
@@ -1419,15 +1427,12 @@ final class JiuwenBoxProviderSupport {
             if (excludePatterns != null && !excludePatterns.isEmpty()) {
                 queryParams.put("exclude_patterns", String.join("\u0000", excludePatterns));
             }
-            HttpRequest request = applyAuth(HttpRequest.newBuilder(resolveUri(
-                            "/api/v1/sandboxes/" + urlPath(sandboxId) + "/search",
-                            queryParams))
-                    .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
-                    .GET())
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            ensureSuccess(response.statusCode(), response.body(), "GET", request.uri());
-            return parseJsonItems(response.body(), "items", request.uri().toString());
+            JsonNode payload = requestJson(
+                    "GET",
+                    "/api/v1/sandboxes/" + urlPath(sandboxId) + "/search",
+                    queryParams,
+                    null);
+            return jsonItems(payload, "items");
         }
 
         boolean pathExists(String sandboxId, String sandboxPath) throws IOException, InterruptedException {
@@ -1450,9 +1455,13 @@ final class JiuwenBoxProviderSupport {
         }
 
         private URI resolveUri(String path, Map<String, String> queryParams) {
+            return URI.create(baseUrl + buildPath(path, queryParams));
+        }
+
+        private String buildPath(String path, Map<String, String> queryParams) {
             String normalizedPath = path.startsWith("/") ? path : "/" + path;
             if (queryParams == null || queryParams.isEmpty()) {
-                return URI.create(baseUrl + normalizedPath);
+                return normalizedPath;
             }
             StringBuilder query = new StringBuilder();
             boolean first = true;
@@ -1462,42 +1471,29 @@ final class JiuwenBoxProviderSupport {
                 }
                 if (entry.getKey().equals("exclude_patterns") && entry.getValue().contains("\u0000")) {
                     for (String item : entry.getValue().split("\u0000")) {
-                        if (!first) {
-                            query.append('&');
-                        }
-                        first = false;
-                        query.append(urlEncode(entry.getKey())).append('=').append(urlEncode(item));
+                        first = appendQuery(query, first, entry.getKey(), item);
                     }
                     continue;
                 }
-                if (!first) {
-                    query.append('&');
-                }
-                first = false;
-                query.append(urlEncode(entry.getKey())).append('=').append(urlEncode(entry.getValue()));
+                first = appendQuery(query, first, entry.getKey(), entry.getValue());
             }
-            return URI.create(baseUrl + normalizedPath + "?" + query);
+            return normalizedPath + "?" + query;
         }
 
-        private Map<String, Object> parseJsonMap(String body, String path) throws IOException {
-            try {
-                return AioProviderSupport.JSON.readValue(body == null ? "{}" : body, Map.class);
-            } catch (JsonProcessingException exception) {
-                throw new IOException("Invalid JSON response from " + path + ": " + body, exception);
+        private boolean appendQuery(StringBuilder query, boolean first, String key, String value) {
+            if (!first) {
+                query.append('&');
             }
+            query.append(urlEncode(key)).append('=').append(urlEncode(value));
+            return false;
         }
 
-        private List<Map<String, Object>> parseJsonItems(String body, String field, String path) throws IOException {
-            try {
-                JsonNode payload = AioProviderSupport.JSON.readTree(body == null ? "{}" : body);
-                List<Map<String, Object>> items = new ArrayList<>();
-                for (JsonNode itemNode : payload.path(field)) {
-                    items.add(AioProviderSupport.JSON.convertValue(itemNode, Map.class));
-                }
-                return items;
-            } catch (JsonProcessingException exception) {
-                throw new IOException("Invalid JSON response from " + path + ": " + body, exception);
+        private List<Map<String, Object>> jsonItems(JsonNode payload, String field) {
+            List<Map<String, Object>> items = new ArrayList<>();
+            for (JsonNode itemNode : payload.path(field)) {
+                items.add(AioProviderSupport.JSON.convertValue(itemNode, Map.class));
             }
+            return items;
         }
 
         private void ensureSuccess(int statusCode, String body, String method, URI uri) throws JiuwenBoxHttpException {
@@ -1580,6 +1576,319 @@ final class JiuwenBoxProviderSupport {
         private String urlPath(String value) {
             return urlEncode(value).replace("+", "%20");
         }
+    }
+
+    /**
+     * Transport abstraction so the same client works over TCP and conditionally over UDS.
+     *
+     * @since 0.1.19
+     */
+    interface JiuwenBoxTransport extends AutoCloseable {
+
+        TransportResponse send(TransportRequest request) throws IOException, InterruptedException;
+
+        @Override
+        default void close() throws IOException {
+        }
+    }
+
+    /**
+     * A single HTTP request handed to a {@link JiuwenBoxTransport}.
+     *
+     * @param method HTTP method
+     * @param path request path including query string
+     * @param headers request headers, including authorization
+     * @param body request body, or {@code null} when the request has no body
+     * @param timeout per-request timeout
+     * @since 0.1.19
+     */
+    record TransportRequest(
+            String method,
+            String path,
+            Map<String, String> headers,
+            byte[] body,
+            Duration timeout) {
+    }
+
+    /**
+     * A buffered HTTP response produced by a {@link JiuwenBoxTransport}.
+     *
+     * @param statusCode HTTP status code
+     * @param body raw response body
+     * @since 0.1.19
+     */
+    record TransportResponse(int statusCode, byte[] body) {
+
+        String bodyText() {
+            return new String(body, StandardCharsets.UTF_8);
+        }
+    }
+
+    /**
+     * HTTP/1.1 transport over TCP.
+     *
+     * @since 0.1.19
+     */
+    static final class TcpTransport implements JiuwenBoxTransport {
+
+        private final String baseUrl;
+        private final HttpClient httpClient;
+
+        TcpTransport(String baseUrl, HttpClient httpClient) {
+            this.baseUrl = baseUrl;
+            this.httpClient = httpClient;
+        }
+
+        @Override
+        public TransportResponse send(TransportRequest request)
+                throws IOException, InterruptedException {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + request.path()))
+                    .timeout(request.timeout() != null
+                            ? request.timeout() : Duration.ofSeconds(30))
+                    .method(
+                            request.method(),
+                            request.body() == null
+                                    ? HttpRequest.BodyPublishers.noBody()
+                                    : HttpRequest.BodyPublishers.ofByteArray(request.body()));
+            request.headers().forEach(builder::header);
+            HttpResponse<String> response = httpClient.send(
+                    builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            return new TransportResponse(
+                    response.statusCode(), response.body().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * HTTP/1.1 transport over a Unix domain socket, implemented with a single keep-alive
+     * connection guarded by a lock. Bounded because the gateway issues potentially large
+     * uploads and byte-for-byte downloads on the same client.
+     *
+     * @since 0.1.19
+     */
+    static final class UnixTransport implements JiuwenBoxTransport {
+
+        private static final byte[] LOCAL_HOST = "Host: localhost\r\n".getBytes(StandardCharsets.US_ASCII);
+
+        private final Path socketPath;
+        private SocketChannel channel;
+        private InputStream input;
+        private OutputStream output;
+        private final Object lock = new Object();
+
+        UnixTransport(Path socketPath) {
+            this.socketPath = socketPath;
+        }
+
+        @Override
+        public TransportResponse send(TransportRequest request) throws IOException {
+            synchronized (lock) {
+                ensureConnected();
+                try {
+                    writeRequest(request);
+                    return readResponse();
+                } catch (IOException exception) {
+                    // A reused keep-alive connection may have been closed by the peer; retry once.
+                    closeQuietly();
+                    ensureConnected();
+                    writeRequest(request);
+                    return readResponse();
+                }
+            }
+        }
+
+        private void ensureConnected() throws IOException {
+            if (channel != null && channel.isOpen()) {
+                return;
+            }
+            if (!Files.exists(socketPath)) {
+                throw new IOException("Unix domain socket not found: " + socketPath);
+            }
+            channel = SocketChannel.open(StandardProtocolFamily.UNIX);
+            channel.connect(UnixDomainSocketAddress.of(socketPath));
+            input = new java.io.BufferedInputStream(Channels.newInputStream(channel));
+            output = new java.io.BufferedOutputStream(Channels.newOutputStream(channel));
+        }
+
+        private void writeRequest(TransportRequest request) throws IOException {
+            boolean hasBody = request.body() != null;
+            StringBuilder head = new StringBuilder();
+            head.append(request.method()).append(' ').append(request.path()).append(" HTTP/1.1\r\n");
+            head.append(new String(LOCAL_HOST, StandardCharsets.US_ASCII));
+            for (Map.Entry<String, String> header : request.headers().entrySet()) {
+                head.append(header.getKey()).append(": ").append(header.getValue()).append("\r\n");
+            }
+            head.append("Content-Length: ")
+                    .append(hasBody ? request.body().length : 0)
+                    .append("\r\n");
+            head.append("Connection: keep-alive\r\n\r\n");
+            output.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+            if (hasBody) {
+                output.write(request.body());
+            }
+            output.flush();
+        }
+
+        private TransportResponse readResponse() throws IOException {
+            int statusCode = parseStatusLine(readLine());
+            Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            String line;
+            while (!(line = readLine()).isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    headers.put(line.substring(0, colon).trim(), line.substring(colon + 1).trim());
+                }
+            }
+            byte[] body;
+            if ("chunked".equalsIgnoreCase(headers.get("Transfer-Encoding"))) {
+                body = readChunkedBody();
+            } else {
+                body = readFully(input, parseContentLength(headers.get("Content-Length")));
+            }
+            if (shouldClose(headers)) {
+                closeQuietly();
+            }
+            return new TransportResponse(statusCode, body);
+        }
+
+        private static int parseStatusLine(String statusLine) throws IOException {
+            String[] parts = statusLine.split(" ", 3);
+            if (parts.length < 2) {
+                throw new IOException("Malformed HTTP status line: " + statusLine);
+            }
+            try {
+                return Integer.parseInt(parts[1]);
+            } catch (NumberFormatException exception) {
+                throw new IOException("Malformed HTTP status code: " + statusLine, exception);
+            }
+        }
+
+        private static int parseContentLength(String raw) throws IOException {
+            if (raw == null || raw.isBlank()) {
+                return 0;
+            }
+            try {
+                return Integer.parseInt(raw.trim());
+            } catch (NumberFormatException exception) {
+                throw new IOException("Malformed Content-Length: " + raw, exception);
+            }
+        }
+
+        private static boolean shouldClose(Map<String, String> headers) {
+            return "close".equalsIgnoreCase(headers.getOrDefault("Connection", ""));
+        }
+
+        private byte[] readChunkedBody() throws IOException {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            while (true) {
+                String sizeLine = readLine();
+                int semicolon = sizeLine.indexOf(';');
+                String hex = semicolon >= 0 ? sizeLine.substring(0, semicolon) : sizeLine;
+                int size;
+                try {
+                    size = Integer.parseInt(hex.trim(), 16);
+                } catch (NumberFormatException exception) {
+                    throw new IOException("Malformed chunk size: " + sizeLine, exception);
+                }
+                if (size == 0) {
+                    readLine();
+                    break;
+                }
+                out.write(readFully(input, size));
+                readLine();
+            }
+            return out.toByteArray();
+        }
+
+        private String readLine() throws IOException {
+            ByteArrayOutputStream line = new ByteArrayOutputStream();
+            int current;
+            while ((current = input.read()) != -1) {
+                if (current == '\n') {
+                    break;
+                }
+                if (current != '\r') {
+                    line.write(current);
+                }
+            }
+            if (current == -1 && line.size() == 0) {
+                throw new IOException("Unexpected end of stream from Unix domain socket");
+            }
+            return new String(line.toByteArray(), StandardCharsets.UTF_8);
+        }
+
+        private static byte[] readFully(InputStream stream, int length) throws IOException {
+            byte[] buffer = new byte[length];
+            int read = 0;
+            while (read < length) {
+                int count = stream.read(buffer, read, length - read);
+                if (count < 0) {
+                    throw new IOException("Unexpected end of stream from Unix domain socket");
+                }
+                read += count;
+            }
+            return buffer;
+        }
+
+        private void closeQuietly() {
+            close();
+        }
+
+        @Override
+        public void close() {
+            if (channel != null) {
+                try {
+                    channel.close();
+                } catch (IOException ignored) {
+                    // Closing a broken socket is best effort.
+                }
+            }
+            channel = null;
+            input = null;
+            output = null;
+        }
+    }
+
+    static JiuwenBoxTransport createTransport(String baseUrl, HttpClient httpClient) {
+        Path udsPath = resolveUdsPath(baseUrl);
+        if (udsPath == null) {
+            return new TcpTransport(baseUrl, httpClient);
+        }
+        if (isWindows()) {
+            // Never silently fall back to TCP when a UDS endpoint is configured: that would
+            // talk to the wrong server (or nothing) while looking like a successful setup.
+            throw new UnsupportedOperationException(
+                    "Unix domain socket transport is not supported on Windows: " + udsPath);
+        }
+        return new UnixTransport(udsPath);
+    }
+
+    static Path resolveUdsPath(String baseUrl) {
+        if (baseUrl == null) {
+            return null;
+        }
+        String value = baseUrl.trim();
+        if (value.startsWith("/")) {
+            return Paths.get(value);
+        }
+        if (value.startsWith("http://") || value.startsWith("https://")) {
+            return null;
+        }
+        // Accept the three UDS spellings used by JiuwenBox: http+unix://, unix:/// and unix:/.
+        for (String prefix : new String[]{"http+unix://", "unix://", "unix:"}) {
+            if (value.startsWith(prefix)) {
+                value = value.substring(prefix.length());
+                break;
+            }
+        }
+        if (value.startsWith("/")) {
+            return Paths.get(URLDecoder.decode(value, StandardCharsets.UTF_8));
+        }
+        int slash = value.indexOf('/');
+        String path = slash >= 0 ? value.substring(0, slash) : value;
+        if (path.isBlank()) {
+            return null;
+        }
+        return Paths.get(URLDecoder.decode(path, StandardCharsets.UTF_8));
     }
 
     /**

@@ -5,6 +5,8 @@
 package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -38,6 +40,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -317,6 +320,33 @@ class JiuwenBoxProvidersTest {
     }
 
     @Test
+    void apiTokenAddsBearerAuthorizationHeader() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+        config.setApiToken("secret-token");
+        JiuwenBoxShellProvider provider =
+                new JiuwenBoxShellProvider(new SandboxEndpoint(baseUrl, "existing-sandbox"), config);
+
+        ExecuteCmdResult result = provider.executeCmd("echo auth", null, 30, null, null).join();
+
+        assertEquals(StatusCode.SUCCESS.getCode(), result.getCode());
+        assertTrue(state.authorizationHeaders.contains("Bearer secret-token"));
+        assertFalse(config.toString().contains("secret-token"),
+                "config toString must not leak apiToken");
+    }
+
+    @Test
+    void udsBaseUrlDetectionSupportsSocketPathsOnly() {
+        assertEquals(Paths.get("/tmp/jiuwenbox.sock"),
+                JiuwenBoxProviderSupport.resolveUdsPath("http+unix://%2Ftmp%2Fjiuwenbox.sock"));
+        assertEquals(Paths.get("/tmp/jiuwenbox.sock"),
+                JiuwenBoxProviderSupport.resolveUdsPath("/tmp/jiuwenbox.sock"));
+        assertNull(JiuwenBoxProviderSupport.resolveUdsPath("http://127.0.0.1:8321"));
+    }
+
+    @Test
     void createBody_containsEnv() throws Exception {
         MockJiuwenBoxState state = new MockJiuwenBoxState();
         server = startServer(state);
@@ -471,6 +501,7 @@ class JiuwenBoxProvidersTest {
 
         private final Map<String, Map<String, byte[]>> sandboxFiles = new ConcurrentHashMap<>();
         private final List<JsonNode> createBodies = new ArrayList<>();
+        private final List<String> authorizationHeaders = new ArrayList<>();
         private final AtomicInteger createCalls = new AtomicInteger();
         private final AtomicInteger execCalls = new AtomicInteger();
         private final AtomicInteger upgradeHeaderRequests = new AtomicInteger();
@@ -484,6 +515,10 @@ class JiuwenBoxProvidersTest {
 
         void handle(HttpExchange exchange) throws IOException {
             try {
+                String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+                if (authorization != null) {
+                    authorizationHeaders.add(authorization);
+                }
                 if (exchange.getRequestHeaders().containsKey("Upgrade")) {
                     upgradeHeaderRequests.incrementAndGet();
                 }

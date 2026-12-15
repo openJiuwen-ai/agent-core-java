@@ -65,7 +65,7 @@ public final class JiuwenBoxPolicyAdmin {
                 baseUrl,
                 JiuwenBoxProviderSupport.resolveProviderTimeoutSeconds(config),
                 null,
-                Map.of());
+                JiuwenBoxProviderSupport.blankToNull(config == null ? null : config.getApiToken()));
     }
 
     private String resolveBaseUrl() {
