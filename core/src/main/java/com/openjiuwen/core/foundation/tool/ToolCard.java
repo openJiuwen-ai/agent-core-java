@@ -48,7 +48,7 @@ public class ToolCard extends BaseCard {
     private Boolean isTrusted;
 
     /** Whether the trusted attribute was ever declared (setter invoked). */
-    private boolean trustedDeclared;
+    private boolean isTrustedDeclared;
 
     public ToolCard() {
         super();
@@ -142,7 +142,7 @@ public class ToolCard extends BaseCard {
     @JsonProperty("trusted")
     public void setTrusted(Boolean isTrusted) {
         this.isTrusted = isTrusted;
-        this.trustedDeclared = true;
+        this.isTrustedDeclared = true;
     }
 
     /**
@@ -157,7 +157,7 @@ public class ToolCard extends BaseCard {
      */
     @JsonIgnore
     public boolean getTrusted() {
-        return !trustedDeclared || Boolean.TRUE.equals(isTrusted);
+        return !isTrustedDeclared || Boolean.TRUE.equals(isTrusted);
     }
 
     /**
@@ -211,7 +211,7 @@ public class ToolCard extends BaseCard {
                 && isStateless == toolCard.isStateless
                 && isIdempotent == toolCard.isIdempotent
                 && Objects.equals(isTrusted, toolCard.isTrusted)
-                && trustedDeclared == toolCard.trustedDeclared;
+                && isTrustedDeclared == toolCard.isTrustedDeclared;
     }
 
     /**
@@ -222,7 +222,7 @@ public class ToolCard extends BaseCard {
     @Override
     public int hashCode() {
         return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent,
-                isTrusted, trustedDeclared);
+                isTrusted, isTrustedDeclared);
     }
 
     /**
@@ -244,7 +244,7 @@ public class ToolCard extends BaseCard {
         private Boolean isStateless;
         private Boolean isIdempotent;
         private Boolean isTrusted;
-        private boolean trustedDeclared;
+        private boolean isTrustedDeclared;
 
         protected Builder() {
         }
@@ -322,7 +322,7 @@ public class ToolCard extends BaseCard {
          */
         public Builder trusted(Boolean isTrusted) {
             this.isTrusted = isTrusted;
-            this.trustedDeclared = true;
+            this.isTrustedDeclared = true;
             return this;
         }
 
@@ -341,7 +341,7 @@ public class ToolCard extends BaseCard {
             if (isIdempotent != null) {
                 card.setIdempotent(isIdempotent);
             }
-            if (trustedDeclared) {
+            if (isTrustedDeclared) {
                 card.setTrusted(isTrusted);
             }
             return card;
