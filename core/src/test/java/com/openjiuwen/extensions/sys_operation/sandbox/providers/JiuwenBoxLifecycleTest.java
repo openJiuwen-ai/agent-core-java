@@ -42,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * UT-A-01 ~ UT-A-12: sandbox lifecycle interface behavior.
+ * UT-A-01 ~ UT-A-11: sandbox lifecycle interface behavior.
  */
 class JiuwenBoxLifecycleTest {
 
