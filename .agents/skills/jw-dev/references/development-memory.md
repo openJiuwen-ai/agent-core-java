@@ -6,4 +6,4 @@ Use the [history index](../../../agent-docs/DOCUMENT_HISTORY_INDEX.md) when futu
 
 Keep current behavior in [the specification](../../../agent-docs/specs/INDEX.md) so later changes have one place to update. If an old commit renamed a package, preserve its link and show today's package separately. Avoid copying private discussion, machine paths, credentials, complete logs or unrelated work notes.
 
-A useful example is the [Runner initialization record](../../../agent-docs/bugfix/core_runtime/B_20261208_runner-config.md). It explains why test order matters and points back to the current lifecycle contract.
+The [DeepAgent timeout record](../../../agent-docs/features/harness/F_20261130_model-timeouts.md) links the original YAML change to the current timeout rules and their regression tests.

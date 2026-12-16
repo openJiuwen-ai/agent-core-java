@@ -12,4 +12,4 @@ Give the smallest triggering input or event order, expected result, observed fai
 
 Explain the state change or cleanup that prevents recurrence. Link the focused test and the current contract. Include the behavior on retry or a second call if that was part of the fault.
 
-Update [fix records](../../../../agent-docs/bugfix/INDEX.md) and the [history index](../../../../agent-docs/DOCUMENT_HISTORY_INDEX.md). The [full investigation template](../../../../../.claude/skills/devflow-fix/references/fix-template.md) covers a longer diagnosis.
+Use this outline in the related issue or pull request. The [full investigation template](../../../../../.claude/skills/devflow-fix/references/fix-template.md) covers a longer diagnosis.

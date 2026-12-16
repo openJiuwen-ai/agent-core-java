@@ -22,7 +22,7 @@ Use this guide to move from an observed result to the Java classes that own it. 
 
 - For a behavior that exists on the branch, update a [specification](specs/INDEX.md). Its implementation and test links are relative to the checkout. The source link identifies the revision originally inspected.
 - For an option under discussion, use the [design register](designs/INDEX.md) and [design guide](designs/README.md). Empty lifecycle directories contain a Git placeholder only.
-- For the reason behind a change, use [feature records](features/INDEX.md), [fix records](bugfix/INDEX.md) and the [history index](DOCUMENT_HISTORY_INDEX.md). These records cover selected commits with traceable evidence.
+- For the history of a feature, use the [feature records](features/INDEX.md) and the [history index](DOCUMENT_HISTORY_INDEX.md). Each record links to the corresponding Java commit.
 - For a public walkthrough, use the [user documentation](../../documents/zh/SUMMARY.md) and [contribution guide](../../CONTRIBUTING.md). The [workflow directory](../README.md) links the development and review skills.
 
 ## Scope
