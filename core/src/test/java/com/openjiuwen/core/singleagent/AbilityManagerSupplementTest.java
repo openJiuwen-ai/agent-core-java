@@ -13,10 +13,12 @@ import com.openjiuwen.core.foundation.tool.mcp.McpToolCard;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
 import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.runner.base.TagMatchStrategy;
+import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.AgentTerminationReason;
+import com.openjiuwen.core.singleagent.rail.ToolBodyExecutionIdentity;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.workflow.WorkflowCard;
@@ -27,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -77,6 +80,88 @@ class AbilityManagerSupplementTest {
 
     private record LoopSnapshot(int iteration, int maxIterations, int remainingIterations,
                                 AgentTerminationReason terminationReason) {
+    }
+
+    @Test
+    void sessionToolBodyGetsDistinctIdentityAcrossRetriesAndInvocations() {
+        String toolName = "observed-tool-" + UUID.randomUUID();
+        String sessionId = "session-" + UUID.randomUUID();
+        var session = AgentSession.createAgentSession(sessionId, null, null);
+        var bodyIdentities = new CopyOnWriteArrayList<ToolBodyExecutionIdentity>();
+        var agent = new ReActAgent(AgentCard.builder().id(toolName + "-agent").name(toolName).build());
+        agent.registerRail(new AgentRail() {
+            @Override
+            public void beforeToolCall(AgentCallbackContext ctx) {
+                ToolCallInputs inputs = assertInstanceOf(ToolCallInputs.class, ctx.getInputs());
+                if (inputs.getToolCall() instanceof ToolCall call && "rewrite-me".equals(call.getId())) {
+                    inputs.setToolName(toolName);
+                }
+            }
+
+            @Override
+            public void onToolException(AgentCallbackContext ctx) {
+                if (ctx.getRetryAttempt() == 0) {
+                    ctx.requestRetry(0.0);
+                }
+            }
+        }).toCompletableFuture().join();
+        LocalFunction tool = new LocalFunction(
+                ToolCard.builder().id(toolName).name(toolName).description("observe tool body").build(),
+                (inputs, kwargs) -> {
+                    Object value = kwargs.get(ToolBodyExecutionIdentity.KWARG);
+                    if (value == null) {
+                        return "unbound";
+                    }
+                    var identity = (ToolBodyExecutionIdentity) value;
+                    bodyIdentities.add(identity);
+                    if ("retry-me".equals(identity.toolCallId()) && identity.retryIndex() == 0) {
+                        throw new IllegalStateException("retry");
+                    }
+                    return "done";
+                });
+        manager.registerSessionTool(sessionId, tool);
+        try {
+            var first = new AgentCallbackContext(agent);
+            first.setSession(session);
+            var retry = ToolCall.builder().id("retry-me").name(toolName).arguments("{}").build();
+            assertThat(manager.execute(first, retry, false, null).get(0).result()).isEqualTo("done");
+            var next = ToolCall.builder().id("next").name(toolName).arguments("{}").build();
+            assertThat(manager.execute(first, next, false, null).get(0).result()).isEqualTo("done");
+            var second = new AgentCallbackContext(agent);
+            second.setSession(session);
+            assertThat(manager.execute(second, next, false, null).get(0).result()).isEqualTo("done");
+            assertThat(manager.execute(null, next, session, false, null, null).get(0).result())
+                    .isEqualTo("unbound");
+
+            assertThat(bodyIdentities).hasSize(4);
+            assertThat(bodyIdentities).extracting(ToolBodyExecutionIdentity::executionOrdinal)
+                    .containsExactly(0, 1, 2, 0);
+            assertThat(bodyIdentities).extracting(ToolBodyExecutionIdentity::retryIndex)
+                    .containsExactly(0, 1, 0, 0);
+            assertThat(bodyIdentities).extracting(ToolBodyExecutionIdentity::toolCallId)
+                    .containsExactly("retry-me", "retry-me", "next", "next");
+            String invocationId = bodyIdentities.get(0).invocationId();
+            assertThat(bodyIdentities.subList(0, 3)).extracting(ToolBodyExecutionIdentity::invocationId)
+                    .containsOnly(invocationId);
+            assertThat(bodyIdentities.get(3).invocationId()).isNotEqualTo(invocationId);
+
+            var rewrite = ToolCall.builder().id("rewrite-me").name(" ").arguments("{}").build();
+            var parallel = ToolCall.builder().id("parallel").name(toolName).arguments("{}").build();
+            assertThat(manager.execute(first, List.of(rewrite, parallel), true, null))
+                    .extracting(AbilityManager.ExecutionResult::result).containsExactly("done", "done");
+
+            assertThat(bodyIdentities).hasSize(6);
+            var parallelBodies = bodyIdentities.subList(4, 6);
+            assertThat(parallelBodies).extracting(ToolBodyExecutionIdentity::invocationId)
+                    .containsOnly(invocationId);
+            assertThat(parallelBodies).extracting(ToolBodyExecutionIdentity::executionOrdinal)
+                    .containsExactlyInAnyOrder(3, 4);
+            assertThat(parallelBodies).extracting(ToolBodyExecutionIdentity::toolCallId)
+                    .containsExactlyInAnyOrder("rewrite-me", "parallel");
+            assertThat(parallelBodies).extracting(ToolBodyExecutionIdentity::toolName).containsOnly(toolName);
+        } finally {
+            manager.unregisterSessionTool(sessionId);
+        }
     }
 
     // ========== WorkflowCard ==========
