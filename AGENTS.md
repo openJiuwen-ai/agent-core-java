@@ -120,6 +120,9 @@ that need external services.
 
 ## Reference Guides
 
+- Java design and behavior [guide](.agents/agent-docs/INDEX.md),
+  [specifications](.agents/agent-docs/specs/INDEX.md) and
+  [contributor workflows](.agents/README.md)
 - Full coding standards (144 rules):
   `.claude/skills/coding-standard-full/SKILL.md`
 - Coding standards quick reference: `.claude/rules/coding-standard.md`
