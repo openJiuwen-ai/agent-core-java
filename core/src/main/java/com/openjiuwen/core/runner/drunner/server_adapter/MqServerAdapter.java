@@ -14,6 +14,7 @@ import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.runner.drunner.DistributedRunner;
 import com.openjiuwen.core.runner.drunner.backpressure.BackpressureController;
+import com.openjiuwen.core.runner.drunner.backpressure.BackpressureState;
 import com.openjiuwen.core.runner.drunner.backpressure.BackpressureStatus;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DMessageType;
 import com.openjiuwen.core.runner.drunner.dmessage_queue.message.DmqRequestMessage;
@@ -36,7 +37,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -51,6 +54,9 @@ public class MqServerAdapter {
 
     private static final LoggerProtocol LOGGER = Loggers.RUNNER;
 
+    /** Delay before re-sampling a pause that would otherwise stick with no in-flight work. */
+    private static final long PAUSED_RECOVERY_DELAY_MILLIS = 1_000L;
+
     private final String adapterId;
     private final String topic;
     private final Function<Map<String, Object>, Object> invokeHandler;
@@ -58,7 +64,10 @@ public class MqServerAdapter {
     private final ExecutorService executor = OpenJiuwenExecutors.newBoundedModulePool("mq-server-adapter", false);
     private final ScheduledExecutorService scheduler =
             OpenJiuwenExecutors.newScheduledThreadPool("mq-server-adapter-scheduler", 1, false);
+    private final Object recoveryLock = new Object();
     private final Map<String, MessageTask> runningTasks = new ConcurrentHashMap<>();
+    private ScheduledFuture<?> pausedRecovery;
+    private boolean isRecoveryEnabled = true;
 
     private MessageQueueBase mq;
     private SubscriptionBase subscription;
@@ -80,6 +89,7 @@ public class MqServerAdapter {
         if (active) {
             return;
         }
+        enableRecovery();
         if (mq == null) {
             mq = RunnerAccess.messageQueue();
         }
@@ -106,9 +116,11 @@ public class MqServerAdapter {
     public CompletionStage<Void> stop() {
         LOGGER.info("[{}] Stopping adapter...", adapterId);
         if (!active) {
+            disableRecovery();
             return CompletableFuture.completedFuture(null);
         }
         active = false;
+        disableRecovery();
         if (subscription != null) {
             subscription.deactivate();
             if (mq != null) {
@@ -123,6 +135,7 @@ public class MqServerAdapter {
         }
         CompletableFuture<Void> combined = CompletableFuture.allOf(cancellations.toArray(CompletableFuture[]::new));
         return combined.whenComplete((ignored, error) -> {
+            disableRecovery();
             runningTasks.clear();
             executor.shutdownNow();
             scheduler.shutdownNow();
@@ -296,7 +309,70 @@ public class MqServerAdapter {
             return;
         }
         int depth = subscription == null ? 0 : subscription.queuedDepth();
-        controller.evaluateAndApply(subscription, runningTasks.size(), depth);
+        BackpressureStatus status = controller.evaluateAndApply(subscription, runningTasks.size(), depth);
+        // Pause stops delivery, so nothing else samples once the last task has finished.
+        // REJECTING stays on the admit path and must not clear itself from this timer.
+        schedulePausedRecovery(status);
+    }
+
+    private void schedulePausedRecovery(BackpressureStatus status) {
+        synchronized (recoveryLock) {
+            if (!isRecoveryEnabled || !isRecoverablePause(status)) {
+                cancelPausedRecoveryLocked();
+                return;
+            }
+            ScheduledFuture<?> pending = pausedRecovery;
+            if (pending != null && !pending.isDone()) {
+                return;
+            }
+            try {
+                pausedRecovery = scheduler.schedule(
+                        this::runPausedRecovery,
+                        PAUSED_RECOVERY_DELAY_MILLIS,
+                        TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ex) {
+                pausedRecovery = null;
+                LOGGER.warning("[{}] Failed to schedule backpressure recovery: {}",
+                        adapterId, ex.getMessage());
+            }
+        }
+    }
+
+    private void runPausedRecovery() {
+        synchronized (recoveryLock) {
+            pausedRecovery = null;
+            if (!isRecoveryEnabled) {
+                return;
+            }
+        }
+        applyBackpressure();
+    }
+
+    private void enableRecovery() {
+        synchronized (recoveryLock) {
+            isRecoveryEnabled = true;
+        }
+    }
+
+    private void disableRecovery() {
+        synchronized (recoveryLock) {
+            isRecoveryEnabled = false;
+            cancelPausedRecoveryLocked();
+        }
+    }
+
+    private void cancelPausedRecoveryLocked() {
+        ScheduledFuture<?> pending = pausedRecovery;
+        pausedRecovery = null;
+        if (pending != null) {
+            pending.cancel(false);
+        }
+    }
+
+    private static boolean isRecoverablePause(BackpressureStatus status) {
+        return status != null
+                && status.isPaused()
+                && status.state() != BackpressureState.REJECTING;
     }
 
     private void timeoutCancel(String msgId) {

@@ -28,9 +28,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Delayed;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -367,6 +374,192 @@ class MqServerAdapterBackpressureTest {
         assertThat(adapter.status().get("running_agents")).isEqualTo(0);
     }
 
+    @Test
+    void applyBackpressure_whenPausedAndIdle_resumesAfterLoadDrops() throws Exception {
+        AdjustableSampler sampler = new AdjustableSampler(0.95d, 0.1d);
+        BackpressureController controller = memoryPauseController(sampler, 60_000L);
+        MqServerAdapter adapter = newAdapter();
+        try {
+            RecordingQueue mq = new RecordingQueue();
+            setField(adapter, "mq", mq);
+            setField(adapter, "active", true);
+            adapter.setBackpressureController(controller);
+            RecordingSubscription subscription = new RecordingSubscription();
+            setField(adapter, "subscription", subscription);
+            installExecutor(adapter, new InlineExecutorService());
+
+            invokeHandleMessage(adapter, newRequest("msg-paused"));
+
+            assertThat(adapter.runningTaskCount()).isZero();
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.PAUSED);
+            assertThat(controller.lastStatus().isPaused()).isTrue();
+            assertThat(subscription.actions).contains("pause").doesNotContain("resume");
+            ScheduledFuture<?> pending = recoveryFuture(adapter);
+            assertThat((Object) pending).isNotNull();
+            assertThat(pending.getDelay(TimeUnit.MILLISECONDS)).isBetween(500L, 1_000L);
+            int samplesAfterPause = sampler.samples();
+
+            sampler.memory = 0.1d;
+            subscription.resumeLatch = new CountDownLatch(1);
+            assertThat(subscription.resumeLatch.await(200, TimeUnit.MILLISECONDS))
+                    .as("paused recovery is delayed by about one second")
+                    .isFalse();
+            assertThat(subscription.resumeLatch.await(5, TimeUnit.SECONDS))
+                    .as("load drop resumes consumption")
+                    .isTrue();
+
+            assertThat(sampler.samples()).isEqualTo(samplesAfterPause + 1);
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.NORMAL);
+            assertThat(controller.lastStatus().isPaused()).isFalse();
+            assertThat(subscription.prefetch).isEqualTo(32);
+            assertThat(subscription.actions.get(subscription.actions.size() - 1)).isEqualTo("resume");
+            DmqResponseMessage response = (DmqResponseMessage) mq.produced.get(0);
+            assertThat(response.getResultType()).isNotEqualTo(ResultType.ERROR);
+        } finally {
+            stopAdapter(adapter);
+        }
+    }
+
+    @Test
+    void applyBackpressure_whenRecoveryBecomesRejecting_doesNotQueueAnother() throws Exception {
+        AtomicLong clock = new AtomicLong(1_000L);
+        AdjustableSampler sampler = new AdjustableSampler(0.95d, 0.1d);
+        BackpressureController controller = new BackpressureController(
+                BackpressureConfig.builder()
+                        .isEnabled(true)
+                        .memoryUsageThreshold(0.85d)
+                        .cpuLoadThreshold(0.90d)
+                        .sustainedOverloadMillis(3_000L)
+                        .maxParallelAgents(32)
+                        .maxQueueDepth(4_096)
+                        .build(),
+                sampler,
+                clock::get);
+        MqServerAdapter adapter = newAdapter();
+        try {
+            RecordingSubscription subscription = new RecordingSubscription();
+            setField(adapter, "subscription", subscription);
+            setField(adapter, "active", true);
+            adapter.setBackpressureController(controller);
+
+            invokeApplyBackpressure(adapter);
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.PAUSED);
+            ScheduledFuture<?> pending = recoveryFuture(adapter);
+            assertThat((Object) pending).isNotNull();
+            int samplesAtPause = sampler.samples();
+
+            clock.set(1_000L + 3_000L);
+            assertThat((Object) pending.get(3, TimeUnit.SECONDS)).isNull();
+
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.REJECTING);
+            assertThat(sampler.samples()).isEqualTo(samplesAtPause + 1);
+            assertThat((Object) recoveryFuture(adapter)).isNull();
+            sampler.memory = 0.1d;
+            assertThat((Object) recoveryFuture(adapter)).isNull();
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.REJECTING);
+            assertThat(subscription.actions).contains("pause").doesNotContain("resume");
+        } finally {
+            stopAdapter(adapter);
+        }
+    }
+
+    @Test
+    void applyBackpressure_whenRejecting_doesNotScheduleRecovery() throws Exception {
+        AdjustableSampler sampler = new AdjustableSampler(0.1d, 0.1d);
+        BackpressureController controller = new BackpressureController(
+                BackpressureConfig.builder()
+                        .isEnabled(true)
+                        .maxParallelAgents(32)
+                        .maxQueueDepth(1)
+                        .build(),
+                sampler);
+        MqServerAdapter adapter = newAdapter();
+        ManualRecoveryScheduler manual = new ManualRecoveryScheduler();
+        try {
+            RecordingQueue mq = new RecordingQueue();
+            setField(adapter, "mq", mq);
+            setField(adapter, "active", true);
+            adapter.setBackpressureController(controller);
+            RecordingSubscription subscription = new RecordingSubscription();
+            subscription.depth = 8;
+            setField(adapter, "subscription", subscription);
+            installScheduler(adapter, manual);
+
+            invokeHandleMessage(adapter, newRequest("msg-reject-stuck"));
+
+            assertThat(adapter.runningTaskCount()).isZero();
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.REJECTING);
+            assertThat(manual.delays()).isEmpty();
+            assertThat(subscription.actions).contains("pause").doesNotContain("resume");
+            int samples = sampler.samples();
+
+            subscription.depth = 0;
+            sampler.memory = 0.1d;
+            manual.runPending();
+
+            assertThat(manual.delays()).isEmpty();
+            assertThat(sampler.samples()).isEqualTo(samples);
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.REJECTING);
+            assertThat(controller.lastStatus().isPaused()).isTrue();
+            assertThat(subscription.actions).doesNotContain("resume");
+        } finally {
+            stopAdapter(adapter);
+        }
+    }
+
+    @Test
+    void applyBackpressure_whenRecoveryAlreadyQueued_keepsASingleTask() throws Exception {
+        AdjustableSampler sampler = new AdjustableSampler(0.95d, 0.1d);
+        BackpressureController controller = memoryPauseController(sampler, 60_000L);
+        MqServerAdapter adapter = newAdapter();
+        ManualRecoveryScheduler manual = new ManualRecoveryScheduler();
+        try {
+            setField(adapter, "active", true);
+            adapter.setBackpressureController(controller);
+            setField(adapter, "subscription", new RecordingSubscription());
+            installScheduler(adapter, manual);
+
+            invokeApplyBackpressure(adapter);
+            invokeApplyBackpressure(adapter);
+            invokeApplyBackpressure(adapter);
+
+            assertThat(manual.delays()).containsExactly(1_000L);
+            assertThat(manual.commands()).hasSize(1);
+            assertThat(sampler.samples()).isEqualTo(3);
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.PAUSED);
+        } finally {
+            stopAdapter(adapter);
+        }
+    }
+
+    @Test
+    void stop_whenRecoveryPending_cancelsBeforeItRuns() throws Exception {
+        AdjustableSampler sampler = new AdjustableSampler(0.95d, 0.1d);
+        BackpressureController controller = memoryPauseController(sampler, 60_000L);
+        MqServerAdapter adapter = newAdapter();
+        ManualRecoveryScheduler manual = new ManualRecoveryScheduler();
+        try {
+            setField(adapter, "active", true);
+            adapter.setBackpressureController(controller);
+            setField(adapter, "subscription", new RecordingSubscription());
+            installScheduler(adapter, manual);
+
+            invokeApplyBackpressure(adapter);
+            int samples = sampler.samples();
+            ScheduledFuture<?> pending = manual.futures().get(0);
+            assertThat(pending.isDone()).isFalse();
+
+            adapter.stop().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            assertThat(pending.isCancelled()).isTrue();
+            manual.commands().get(0).run();
+            assertThat(sampler.samples()).isEqualTo(samples);
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.PAUSED);
+        } finally {
+            stopAdapter(adapter);
+        }
+    }
+
     private static MqServerAdapter newAdapter() {
         return new MqServerAdapter(
                 "agent-1",
@@ -420,6 +613,26 @@ class MqServerAdapterBackpressureTest {
         method.invoke(adapter, messageId);
     }
 
+    private static void invokeApplyBackpressure(MqServerAdapter adapter) throws Exception {
+        Method method = MqServerAdapter.class.getDeclaredMethod("applyBackpressure");
+        method.setAccessible(true);
+        method.invoke(adapter);
+    }
+
+    private static BackpressureController memoryPauseController(LoadSampler sampler, long sustainedOverloadMillis) {
+        return new BackpressureController(
+                BackpressureConfig.builder()
+                        .isEnabled(true)
+                        .memoryUsageThreshold(0.85d)
+                        .cpuLoadThreshold(0.90d)
+                        .sustainedOverloadMillis(sustainedOverloadMillis)
+                        .maxParallelAgents(32)
+                        .normalPrefetch(32)
+                        .maxQueueDepth(4_096)
+                        .build(),
+                sampler);
+    }
+
     private static void setField(Object target, String fieldName, Object value) throws Exception {
         Field field = target.getClass().getDeclaredField(fieldName);
         field.setAccessible(true);
@@ -432,6 +645,40 @@ class MqServerAdapterBackpressureTest {
         Object current = field.get(adapter);
         field.set(adapter, executor);
         if (current instanceof ExecutorService previous) {
+            previous.shutdownNow();
+        }
+    }
+
+    private static void installScheduler(MqServerAdapter adapter, ScheduledExecutorService scheduler) throws Exception {
+        replaceField(adapter, "scheduler", scheduler);
+    }
+
+    private static ScheduledFuture<?> recoveryFuture(MqServerAdapter adapter) throws Exception {
+        Field field = MqServerAdapter.class.getDeclaredField("pausedRecovery");
+        field.setAccessible(true);
+        return (ScheduledFuture<?>) field.get(adapter);
+    }
+
+    private static void stopAdapter(MqServerAdapter adapter) throws Exception {
+        Field activeField = MqServerAdapter.class.getDeclaredField("active");
+        activeField.setAccessible(true);
+        if (!activeField.getBoolean(adapter)) {
+            activeField.setBoolean(adapter, true);
+        }
+        adapter.stop().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        Field schedulerField = MqServerAdapter.class.getDeclaredField("scheduler");
+        schedulerField.setAccessible(true);
+        ExecutorService scheduler = (ExecutorService) schedulerField.get(adapter);
+        scheduler.shutdownNow();
+        assertThat(scheduler.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+    }
+
+    private static void replaceField(Object target, String fieldName, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(fieldName);
+        field.setAccessible(true);
+        Object current = field.get(target);
+        field.set(target, value);
+        if (current instanceof ExecutorService previous && previous != value) {
             previous.shutdownNow();
         }
     }
@@ -527,6 +774,7 @@ class MqServerAdapterBackpressureTest {
 
     private static final class RecordingSubscription extends SubscriptionBase {
         private final List<String> actions = new CopyOnWriteArrayList<>();
+        private volatile CountDownLatch resumeLatch;
         private int depth;
         private int prefetch;
 
@@ -538,6 +786,10 @@ class MqServerAdapterBackpressureTest {
         @Override
         public void resume() {
             actions.add("resume");
+            CountDownLatch latch = resumeLatch;
+            if (latch != null) {
+                latch.countDown();
+            }
         }
 
         @Override
@@ -637,6 +889,166 @@ class MqServerAdapterBackpressureTest {
 
         private List<Runnable> commands() {
             return commands;
+        }
+    }
+
+    /**
+     * Records delayed recovery tasks and runs them only when the test says so.
+     */
+    private static final class ManualRecoveryScheduler extends AbstractExecutorService
+            implements ScheduledExecutorService {
+        private final List<Runnable> commands = new CopyOnWriteArrayList<>();
+        private final List<Long> delays = new CopyOnWriteArrayList<>();
+        private final List<ManualFuture> futures = new CopyOnWriteArrayList<>();
+        private boolean isShutdown;
+
+        private List<Runnable> commands() {
+            return commands;
+        }
+
+        private List<Long> delays() {
+            return delays;
+        }
+
+        private List<ManualFuture> futures() {
+            return futures;
+        }
+
+        private void runPending() {
+            for (Runnable command : commands) {
+                command.run();
+            }
+        }
+
+        @Override
+        public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
+            if (isShutdown) {
+                throw new RejectedExecutionException("scheduler shut down");
+            }
+            ManualFuture future = new ManualFuture();
+            commands.add(command);
+            delays.add(unit.toMillis(delay));
+            futures.add(future);
+            return future;
+        }
+
+        @Override
+        public <V> ScheduledFuture<V> schedule(Callable<V> callable, long delay, TimeUnit unit) {
+            throw new UnsupportedOperationException("schedule callable");
+        }
+
+        @Override
+        public ScheduledFuture<?> scheduleAtFixedRate(Runnable command, long initialDelay, long period,
+                TimeUnit unit) {
+            throw new UnsupportedOperationException("scheduleAtFixedRate");
+        }
+
+        @Override
+        public ScheduledFuture<?> scheduleWithFixedDelay(Runnable command, long initialDelay, long delay,
+                TimeUnit unit) {
+            throw new UnsupportedOperationException("scheduleWithFixedDelay");
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            throw new UnsupportedOperationException("execute");
+        }
+
+        @Override
+        public void shutdown() {
+            isShutdown = true;
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            isShutdown = true;
+            return List.copyOf(commands);
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return isShutdown;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return isShutdown;
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return isShutdown;
+        }
+    }
+
+    private static final class ManualFuture implements ScheduledFuture<Object> {
+        private volatile boolean isCancelled;
+        private volatile boolean isDone;
+
+        @Override
+        public boolean cancel(boolean mayInterruptIfRunning) {
+            if (isDone) {
+                return false;
+            }
+            isCancelled = true;
+            isDone = true;
+            return true;
+        }
+
+        @Override
+        public boolean isCancelled() {
+            return isCancelled;
+        }
+
+        @Override
+        public boolean isDone() {
+            return isDone;
+        }
+
+        @Override
+        public Object get() throws InterruptedException, ExecutionException {
+            return null;
+        }
+
+        @Override
+        public Object get(long timeout, TimeUnit unit) throws InterruptedException, ExecutionException {
+            return null;
+        }
+
+        @Override
+        public long getDelay(TimeUnit unit) {
+            return 0L;
+        }
+
+        @Override
+        public int compareTo(Delayed other) {
+            return 0;
+        }
+    }
+
+    private static final class AdjustableSampler implements LoadSampler {
+        private final AtomicInteger memorySamples = new AtomicInteger();
+        private volatile double memory;
+        private volatile double cpu;
+
+        private AdjustableSampler(double memory, double cpu) {
+            this.memory = memory;
+            this.cpu = cpu;
+        }
+
+        private int samples() {
+            return memorySamples.get();
+        }
+
+        @Override
+        public double memoryUsageRatio() {
+            memorySamples.incrementAndGet();
+            return memory;
+        }
+
+        @Override
+        public double cpuLoadRatio() {
+            return cpu;
         }
     }
 }
