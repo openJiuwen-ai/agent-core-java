@@ -22,6 +22,7 @@ import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxPhase;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxPolicyUpdateRequest;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,6 +53,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -105,16 +107,16 @@ final class JiuwenBoxProviderSupport {
      * {@code _resolve_api_token}.
      *
      * @param apiToken explicit token handed to the client, may be {@code null}
-     * @return trimmed token, or {@code null} when no token should be sent
+     * @return the trimmed token, or {@link Optional#empty()} when no token should be sent
      * @since 0.1.19
      */
-    static String resolveApiToken(String apiToken) {
+    static Optional<String> resolveApiToken(String apiToken) {
         String raw = apiToken != null ? apiToken : System.getenv("JIUWENBOX_API_TOKEN");
         if (raw == null) {
-            return null;
+            return Optional.empty();
         }
         String token = raw.trim();
-        return token.isEmpty() ? null : token;
+        return token.isEmpty() ? Optional.empty() : Optional.of(token);
     }
 
     /**
@@ -128,12 +130,9 @@ final class JiuwenBoxProviderSupport {
      * @since 0.1.19
      */
     static Map<String, String> resolveAuthHeaders(SandboxGatewayConfig config) {
-        String token = resolveApiToken(config == null ? null : config.getApiToken());
-        return token == null ? Map.of() : Map.of("Authorization", "Bearer " + token);
-    }
-
-    static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value.trim();
+        return resolveApiToken(config == null ? null : config.getApiToken())
+                .map(token -> Map.of("Authorization", "Bearer " + token))
+                .orElse(Map.of());
     }
 
     static <R> R buildFsErrorResult(String execution, String errorMessage, Class<R> resultClass) {
@@ -755,6 +754,8 @@ final class JiuwenBoxProviderSupport {
          * <p>When {@code create_with_sandbox_id} is enabled, {@code extra_params.sandbox_id} is
          * the target of the create call instead of a reuse target, so neither it nor the
          * endpoint fallback may be consumed here.
+         *
+         * @return the reusable sandbox id, or {@code null} when a new sandbox must be created
          */
         private String resolveReusableSandboxId() {
             String envSandboxId = System.getenv("JIUWENBOX_SANDBOX_ID");
@@ -990,8 +991,8 @@ final class JiuwenBoxProviderSupport {
             if (command == null || command.isBlank()) {
                 throw new IllegalArgumentException("command can not be empty");
             }
-            String sandboxId = getSandboxId();
-            ensureReady(sandboxId);
+            String physicalSandboxId = getSandboxId();
+            ensureReady(physicalSandboxId);
             SandboxBackgroundJobRequest request = new SandboxBackgroundJobRequest(
                     shellCommand(command),
                     jobId,
@@ -999,7 +1000,7 @@ final class JiuwenBoxProviderSupport {
                     environment,
                     null);
             try {
-                return getClient().execBackground(sandboxId, request);
+                return getClient().execBackground(physicalSandboxId, request);
             } catch (JiuwenBoxHttpException exception) {
                 if (exception.getStatusCode() != 409) {
                     throw exception;
@@ -1019,8 +1020,8 @@ final class JiuwenBoxProviderSupport {
             return getClient().getBackgroundJob(requireSandboxId(), jobId);
         }
 
-        List<SandboxBackgroundJob> listBackgroundJobs(boolean runningOnly) throws Exception {
-            return getClient().listBackgroundJobs(requireSandboxId(), runningOnly);
+        List<SandboxBackgroundJob> listBackgroundJobs(boolean isRunningOnly) throws Exception {
+            return getClient().listBackgroundJobs(requireSandboxId(), isRunningOnly);
         }
 
         SandboxKillJobResult killBackgroundJob(String jobId, Integer signal) throws Exception {
@@ -1239,12 +1240,12 @@ final class JiuwenBoxProviderSupport {
             return AioProviderSupport.JSON.convertValue(payload, SandboxBackgroundJob.class);
         }
 
-        List<SandboxBackgroundJob> listBackgroundJobs(String sandboxId, boolean runningOnly)
+        List<SandboxBackgroundJob> listBackgroundJobs(String sandboxId, boolean isRunningOnly)
                 throws IOException, InterruptedException {
             JsonNode payload = requestJson(
                     "GET",
                     "/api/v1/sandboxes/" + urlPath(sandboxId) + "/background",
-                    Map.of("running_only", Boolean.toString(runningOnly)),
+                    Map.of("running_only", Boolean.toString(isRunningOnly)),
                     null);
             List<SandboxBackgroundJob> jobs = new ArrayList<>();
             for (JsonNode item : payload.path("items")) {
@@ -1464,24 +1465,24 @@ final class JiuwenBoxProviderSupport {
                 return normalizedPath;
             }
             StringBuilder query = new StringBuilder();
-            boolean first = true;
+            boolean isFirst = true;
             for (Map.Entry<String, String> entry : queryParams.entrySet()) {
                 if (entry.getValue() == null) {
                     continue;
                 }
                 if (entry.getKey().equals("exclude_patterns") && entry.getValue().contains("\u0000")) {
                     for (String item : entry.getValue().split("\u0000")) {
-                        first = appendQuery(query, first, entry.getKey(), item);
+                        isFirst = appendQuery(query, isFirst, entry.getKey(), item);
                     }
                     continue;
                 }
-                first = appendQuery(query, first, entry.getKey(), entry.getValue());
+                isFirst = appendQuery(query, isFirst, entry.getKey(), entry.getValue());
             }
             return normalizedPath + "?" + query;
         }
 
-        private boolean appendQuery(StringBuilder query, boolean first, String key, String value) {
-            if (!first) {
+        private boolean appendQuery(StringBuilder query, boolean isFirst, String key, String value) {
+            if (!isFirst) {
                 query.append('&');
             }
             query.append(urlEncode(key)).append('=').append(urlEncode(value));
@@ -1533,6 +1534,9 @@ final class JiuwenBoxProviderSupport {
          * Flattens FastAPI request-validation payloads ({@code {"detail":[{"loc":..,"msg":..}]}})
          * into readable text so a server-side rejection such as a reserved env key surfaces as
          * {@code env: Value error, SANDBOX_IP is reserved by the sandbox runtime}.
+         *
+         * @param value the {@code detail} node of the error payload
+         * @return readable error text
          */
         private String describeErrorValue(JsonNode value) {
             if (!value.isArray()) {
@@ -1585,6 +1589,15 @@ final class JiuwenBoxProviderSupport {
      */
     interface JiuwenBoxTransport extends AutoCloseable {
 
+        /**
+         * Sends one buffered request and returns the buffered response.
+         *
+         * @param request request to send
+         * @return buffered response
+         * @throws IOException when the request cannot be sent or the response is malformed
+         * @throws InterruptedException when the calling thread is interrupted
+         * @since 0.1.19
+         */
         TransportResponse send(TransportRequest request) throws IOException, InterruptedException;
 
         @Override

@@ -21,17 +21,35 @@ public record SandboxPolicyUpdateRequest(
         @JsonProperty("update_default_policy") Boolean updateDefaultPolicy,
         @JsonProperty("update_existing_sandboxes") Boolean updateExistingSandboxes) {
 
+    /**
+     * Builds a single-sandbox policy update.
+     *
+     * @param policy policy fragment sent to the server
+     * @param policyMode {@code override} or {@code append}
+     * @return the request without batch switches
+     * @since 0.1.19
+     */
     public static SandboxPolicyUpdateRequest sandbox(
             Map<String, Object> policy, String policyMode) {
         return new SandboxPolicyUpdateRequest(policy, policyMode, null, null);
     }
 
+    /**
+     * Builds a batch policy update.
+     *
+     * @param policy policy fragment sent to the server
+     * @param policyMode {@code override} or {@code append}
+     * @param isUpdateDefault whether the default policy is replaced
+     * @param isUpdateExisting whether existing sandboxes are updated
+     * @return the request with batch switches
+     * @since 0.1.19
+     */
     public static SandboxPolicyUpdateRequest batch(
             Map<String, Object> policy,
             String policyMode,
-            boolean updateDefault,
-            boolean updateExisting) {
+            boolean isUpdateDefault,
+            boolean isUpdateExisting) {
         return new SandboxPolicyUpdateRequest(
-                policy, policyMode, updateDefault, updateExisting);
+                policy, policyMode, isUpdateDefault, isUpdateExisting);
     }
 }

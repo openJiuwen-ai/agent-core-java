@@ -10,6 +10,7 @@ import com.openjiuwen.core.sysop.sandbox.model.SandboxPolicyUpdateRequest;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Policy management entry point for JiuwenBox.
@@ -21,19 +22,41 @@ import java.util.Map;
  * @since 0.1.19
  */
 public final class JiuwenBoxPolicyAdmin {
-
     private final SandboxGatewayConfig config;
 
+    /**
+     * Creates the admin for the supplied gateway config.
+     *
+     * @param config gateway config carrying the endpoint and token
+     * @since 0.1.19
+     */
     public JiuwenBoxPolicyAdmin(SandboxGatewayConfig config) {
         this.config = config;
     }
 
+    /**
+     * Reads the default policy.
+     *
+     * @return the default policy document
+     * @throws IOException when the request cannot be sent
+     * @throws InterruptedException when the calling thread is interrupted
+     * @since 0.1.19
+     */
     public Map<String, Object> getDefaultPolicy() throws IOException, InterruptedException {
         try (JiuwenBoxProviderSupport.JiuwenBoxClient client = newClient()) {
             return client.getDefaultPolicy();
         }
     }
 
+    /**
+     * Updates the default policy.
+     *
+     * @param request policy document plus batch switches
+     * @return the server response
+     * @throws IOException when the request cannot be sent
+     * @throws InterruptedException when the calling thread is interrupted
+     * @since 0.1.19
+     */
     public Map<String, Object> updateDefaultPolicy(SandboxPolicyUpdateRequest request)
             throws IOException, InterruptedException {
         try (JiuwenBoxProviderSupport.JiuwenBoxClient client = newClient()) {
@@ -41,6 +64,15 @@ public final class JiuwenBoxPolicyAdmin {
         }
     }
 
+    /**
+     * Reads the policy of one sandbox.
+     *
+     * @param sandboxId physical sandbox ID
+     * @return the sandbox policy document
+     * @throws IOException when the request cannot be sent
+     * @throws InterruptedException when the calling thread is interrupted
+     * @since 0.1.19
+     */
     public Map<String, Object> getSandboxPolicy(String sandboxId)
             throws IOException, InterruptedException {
         try (JiuwenBoxProviderSupport.JiuwenBoxClient client = newClient()) {
@@ -48,6 +80,16 @@ public final class JiuwenBoxPolicyAdmin {
         }
     }
 
+    /**
+     * Updates the policy of one sandbox.
+     *
+     * @param sandboxId physical sandbox ID
+     * @param request policy document plus merge mode
+     * @return the server response
+     * @throws IOException when the request cannot be sent
+     * @throws InterruptedException when the calling thread is interrupted
+     * @since 0.1.19
+     */
     public Map<String, Object> updateSandboxPolicy(
             String sandboxId, SandboxPolicyUpdateRequest request)
             throws IOException, InterruptedException {
@@ -57,10 +99,9 @@ public final class JiuwenBoxPolicyAdmin {
     }
 
     private JiuwenBoxProviderSupport.JiuwenBoxClient newClient() {
-        String baseUrl = resolveBaseUrl();
-        if (baseUrl == null || baseUrl.isBlank()) {
-            throw new IllegalArgumentException("jiuwenbox policy admin requires base_url");
-        }
+        String baseUrl = resolveBaseUrl().filter(url -> !url.isBlank())
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "jiuwenbox policy admin requires base_url"));
         return new JiuwenBoxProviderSupport.JiuwenBoxClient(
                 baseUrl,
                 JiuwenBoxProviderSupport.resolveProviderTimeoutSeconds(config),
@@ -68,13 +109,13 @@ public final class JiuwenBoxPolicyAdmin {
                 JiuwenBoxProviderSupport.resolveAuthHeaders(config));
     }
 
-    private String resolveBaseUrl() {
+    private Optional<String> resolveBaseUrl() {
         if (config == null || config.getLauncherConfig() == null) {
-            return null;
+            return Optional.empty();
         }
         if (config.getLauncherConfig() instanceof PreDeployLauncherConfig preDeployLauncherConfig) {
-            return preDeployLauncherConfig.getBaseUrl();
+            return Optional.ofNullable(preDeployLauncherConfig.getBaseUrl());
         }
-        return null;
+        return Optional.empty();
     }
 }

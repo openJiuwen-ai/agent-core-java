@@ -32,6 +32,14 @@ public enum SandboxPhase {
         return value;
     }
 
+    /**
+     * Parses the server-provided phase name.
+     *
+     * @param raw phase text returned by the service
+     * @return the matching phase
+     * @throws IllegalArgumentException when the text is blank or unknown
+     * @since 0.1.19
+     */
     @JsonCreator
     public static SandboxPhase from(String raw) {
         if (raw == null || raw.isBlank()) {

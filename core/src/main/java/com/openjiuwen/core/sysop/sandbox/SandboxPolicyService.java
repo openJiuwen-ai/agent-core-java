@@ -8,6 +8,7 @@ import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
 import com.openjiuwen.core.sysop.sandbox.model.SandboxPolicyUpdateRequest;
 import com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxPolicyAdmin;
 
+import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -22,34 +23,71 @@ import java.util.concurrent.CompletionException;
  * @since 0.1.19
  */
 public final class SandboxPolicyService {
-
     private final JiuwenBoxPolicyAdmin admin;
 
+    /**
+     * Creates the facade for the supplied gateway config.
+     *
+     * @param config gateway config carrying the endpoint and token
+     * @since 0.1.19
+     */
     public SandboxPolicyService(SandboxGatewayConfig config) {
         this.admin = new JiuwenBoxPolicyAdmin(config);
     }
 
+    /**
+     * Reads the default policy.
+     *
+     * @return a future completed with the default policy document
+     * @since 0.1.19
+     */
     public CompletableFuture<Map<String, Object>> getDefaultPolicy() {
         return run(admin::getDefaultPolicy);
     }
 
+    /**
+     * Updates the default policy.
+     *
+     * @param policy policy fragment sent to the server
+     * @param policyMode {@code override} or {@code append}
+     * @param isUpdateDefault whether the default policy is replaced
+     * @param isUpdateExisting whether existing sandboxes are updated
+     * @return a future completed with the server response
+     * @since 0.1.19
+     */
     public CompletableFuture<Map<String, Object>> updateDefaultPolicy(
             Map<String, Object> policy,
             String policyMode,
-            boolean updateDefault,
-            boolean updateExisting) {
+            boolean isUpdateDefault,
+            boolean isUpdateExisting) {
         return run(() -> admin.updateDefaultPolicy(
                 SandboxPolicyUpdateRequest.batch(
                         policy,
                         policyMode == null ? "override" : policyMode,
-                        updateDefault,
-                        updateExisting)));
+                        isUpdateDefault,
+                        isUpdateExisting)));
     }
 
+    /**
+     * Reads the policy of one sandbox.
+     *
+     * @param sandboxId physical sandbox ID
+     * @return a future completed with the sandbox policy document
+     * @since 0.1.19
+     */
     public CompletableFuture<Map<String, Object>> getSandboxPolicy(String sandboxId) {
         return run(() -> admin.getSandboxPolicy(sandboxId));
     }
 
+    /**
+     * Updates the policy of one sandbox.
+     *
+     * @param sandboxId physical sandbox ID
+     * @param policy policy fragment sent to the server
+     * @param policyMode {@code override} or {@code append}
+     * @return a future completed with the server response
+     * @since 0.1.19
+     */
     public CompletableFuture<Map<String, Object>> updateSandboxPolicy(
             String sandboxId, Map<String, Object> policy, String policyMode) {
         return run(() -> admin.updateSandboxPolicy(
@@ -58,18 +96,30 @@ public final class SandboxPolicyService {
                         policy, policyMode == null ? "override" : policyMode)));
     }
 
-    private static <T> CompletableFuture<T> run(CheckedSupplier<T> supplier) {
+    private static CompletableFuture<Map<String, Object>> run(PolicyCall call) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return supplier.get();
-            } catch (Exception exception) {
+                return call.call();
+            } catch (IOException | InterruptedException exception) {
                 throw new CompletionException(exception);
             }
         });
     }
 
+    /**
+     * One control-plane policy call that may fail with transport-level exceptions.
+     *
+     * @since 0.1.19
+     */
     @FunctionalInterface
-    private interface CheckedSupplier<T> {
-        T get() throws Exception;
+    private interface PolicyCall {
+        /**
+         * Executes the policy call.
+         *
+         * @return the server response
+         * @throws IOException when the request cannot be sent
+         * @throws InterruptedException when the calling thread is interrupted
+         */
+        Map<String, Object> call() throws IOException, InterruptedException;
     }
 }

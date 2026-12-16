@@ -117,13 +117,13 @@ public class SandboxShellOperation extends BaseShellOperation {
     /**
      * Lists background jobs of the active sandbox.
      *
-     * @param runningOnly when {@code true}, only running jobs are returned
+     * @param isRunningOnly when {@code true}, only running jobs are returned
      * @return a future completed with job snapshots
      * @since 0.1.19
      */
-    public CompletableFuture<List<SandboxBackgroundJob>> listBackgroundJobs(boolean runningOnly) {
+    public CompletableFuture<List<SandboxBackgroundJob>> listBackgroundJobs(boolean isRunningOnly) {
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("runningOnly", runningOnly);
+        params.put("runningOnly", isRunningOnly);
         return sandboxClient.invoke("listBackgroundJobs", params)
                 .thenApply(raw -> convertList(raw, SandboxBackgroundJob.class));
     }

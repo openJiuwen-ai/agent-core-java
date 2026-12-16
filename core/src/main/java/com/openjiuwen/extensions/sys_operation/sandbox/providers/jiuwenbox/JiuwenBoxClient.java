@@ -39,9 +39,8 @@ import java.util.concurrent.TimeUnit;
  *
  * @version 1.0
  * @since 0.1.7
- * @deprecated 遗留实现，已由
- *             {@code com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxProviderSupport.JiuwenBoxClient}
- *             替代；本类仅为兼容保留，不再新增能力（含 token / UDS）。
+ * @deprecated 遗留实现，已由 {@code JiuwenBoxProviderSupport.JiuwenBoxClient} 替代；
+ *             本类仅为兼容保留，不再新增能力（含 token / UDS）。
  */
 @Deprecated(since = "0.1.19")
 public class JiuwenBoxClient {

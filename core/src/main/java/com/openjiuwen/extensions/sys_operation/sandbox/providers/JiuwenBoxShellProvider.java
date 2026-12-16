@@ -113,6 +113,13 @@ public class JiuwenBoxShellProvider extends BaseShellProvider implements Sandbox
      * handshake, so {@code grace} is ignored in sandbox mode: it neither delays the response
      * nor bounds the lifetime of the background job. Callers must rely on job status queries
      * ({@link #getBackgroundJob(String)}) to detect failures.</p>
+     *
+     * @param command command line executed inside the sandbox
+     * @param cwd working directory, {@code null} or {@code .} means the sandbox default
+     * @param environment extra environment variables, or {@code null}
+     * @param grace early-failure window, ignored by the sandbox backend
+     * @param shellType requested shell type, ignored by the sandbox backend
+     * @return a future completed with the job id and redirect flags
      */
     public CompletableFuture<ExecuteCmdBackgroundResult> executeCmdBackground(
             String command,
@@ -150,6 +157,13 @@ public class JiuwenBoxShellProvider extends BaseShellProvider implements Sandbox
         }, IO_EXECUTOR);
     }
 
+    /**
+     * Returns the state of one background job.
+     *
+     * @param jobId provider job ID
+     * @return a future completed with the job snapshot
+     * @since 0.1.19
+     */
     public CompletableFuture<SandboxBackgroundJob> getBackgroundJob(String jobId) {
         return CompletableFuture.supplyAsync(() -> {
             try {
@@ -160,16 +174,31 @@ public class JiuwenBoxShellProvider extends BaseShellProvider implements Sandbox
         }, IO_EXECUTOR);
     }
 
-    public CompletableFuture<List<SandboxBackgroundJob>> listBackgroundJobs(Boolean runningOnly) {
+    /**
+     * Lists background jobs of the current sandbox.
+     *
+     * @param isRunningOnly when {@code true}, only running jobs are returned
+     * @return a future completed with the job snapshots
+     * @since 0.1.19
+     */
+    public CompletableFuture<List<SandboxBackgroundJob>> listBackgroundJobs(Boolean isRunningOnly) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return state.listBackgroundJobs(Boolean.TRUE.equals(runningOnly));
+                return state.listBackgroundJobs(Boolean.TRUE.equals(isRunningOnly));
             } catch (Exception exception) {
                 throw new CompletionException(exception);
             }
         }, IO_EXECUTOR);
     }
 
+    /**
+     * Requests termination of one background job.
+     *
+     * @param jobId provider job ID
+     * @param signal POSIX signal number, defaults to 15 when not positive
+     * @return a future completed with the kill result
+     * @since 0.1.19
+     */
     public CompletableFuture<SandboxKillJobResult> killBackgroundJob(String jobId, Integer signal) {
         return CompletableFuture.supplyAsync(() -> {
             try {

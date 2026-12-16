@@ -40,6 +40,12 @@ public record SandboxInfo(
         }
     }
 
+    /**
+     * Whether the sandbox accepts commands.
+     *
+     * @return {@code true} when the phase is {@link SandboxPhase#READY}
+     * @since 0.1.19
+     */
     public boolean ready() {
         return phase == SandboxPhase.READY;
     }
