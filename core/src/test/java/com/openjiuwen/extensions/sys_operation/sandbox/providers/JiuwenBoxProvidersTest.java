@@ -279,18 +279,18 @@ class JiuwenBoxProvidersTest {
         assertEquals(StatusCode.SUCCESS.getCode(), submitted.getCode());
         assertEquals("job-1", submitted.getData().getJobId());
         assertEquals(42, submitted.getData().getPid());
-        assertTrue(submitted.getData().getStarted());
+        assertTrue(submitted.getData().getIsStarted());
 
         SandboxBackgroundJob job = provider.getBackgroundJob("job-1").join();
         assertEquals("job-1", job.jobId());
-        assertTrue(job.running());
+        assertTrue(job.isRunning());
 
         List<SandboxBackgroundJob> jobs = provider.listBackgroundJobs(true).join();
         assertEquals(1, jobs.size());
         assertEquals("job-1", jobs.get(0).jobId());
 
         SandboxKillJobResult killResult = provider.killBackgroundJob("job-1", 15).join();
-        assertTrue(killResult.killed());
+        assertTrue(killResult.isKilled());
     }
 
     @Test

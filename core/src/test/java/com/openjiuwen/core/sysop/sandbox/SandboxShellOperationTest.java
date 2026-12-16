@@ -124,10 +124,10 @@ class SandboxShellOperationTest {
         SandboxKillJobResult killResult = operation.killBackgroundJob("job-1", 9).join();
 
         assertThat(job.jobId()).isEqualTo("job-1");
-        assertThat(job.running()).isTrue();
+        assertThat(job.isRunning()).isTrue();
         assertThat(jobs).hasSize(1);
         assertThat(jobs.get(0).jobId()).isEqualTo("job-1");
-        assertThat(killResult.killed()).isTrue();
+        assertThat(killResult.isKilled()).isTrue();
         assertThat(killResult.exitCode()).isEqualTo(137);
     }
 

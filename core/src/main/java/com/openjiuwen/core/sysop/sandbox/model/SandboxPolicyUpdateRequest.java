@@ -18,8 +18,8 @@ import java.util.Map;
 public record SandboxPolicyUpdateRequest(
         Map<String, Object> policy,
         @JsonProperty("policy_mode") String policyMode,
-        @JsonProperty("update_default_policy") Boolean updateDefaultPolicy,
-        @JsonProperty("update_existing_sandboxes") Boolean updateExistingSandboxes) {
+        @JsonProperty("update_default_policy") Boolean isUpdateDefaultPolicy,
+        @JsonProperty("update_existing_sandboxes") Boolean isUpdateExistingSandboxes) {
 
     /**
      * Builds a single-sandbox policy update.

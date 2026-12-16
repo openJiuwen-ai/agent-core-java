@@ -1777,16 +1777,17 @@ final class JiuwenBoxProviderSupport {
                     headers.put(line.substring(0, colon).trim(), line.substring(colon + 1).trim());
                 }
             }
-            byte[] body;
-            if ("chunked".equalsIgnoreCase(headers.get("Transfer-Encoding"))) {
-                body = readChunkedBody();
-            } else {
-                body = readFully(input, parseContentLength(headers.get("Content-Length")));
-            }
+            return new TransportResponse(statusCode, readBody(headers));
+        }
+
+        private byte[] readBody(Map<String, String> headers) throws IOException {
+            byte[] body = "chunked".equalsIgnoreCase(headers.get("Transfer-Encoding"))
+                    ? readChunkedBody()
+                    : readFully(input, parseContentLength(headers.get("Content-Length")));
             if (shouldClose(headers)) {
                 closeQuietly();
             }
-            return new TransportResponse(statusCode, body);
+            return body;
         }
 
         private static int parseStatusLine(String statusLine) throws IOException {

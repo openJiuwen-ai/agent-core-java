@@ -142,9 +142,9 @@ public class JiuwenBoxShellProvider extends BaseShellProvider implements Sandbox
                         .cwd(cwd == null ? "." : cwd)
                         .jobId(job.jobId())
                         .pid(job.pid() == null ? null : job.pid().intValue())
-                        .started(job.started())
-                        .stdoutRedirected(job.stdoutRedirected())
-                        .stderrRedirected(job.stderrRedirected())
+                        .isStarted(job.isStarted())
+                        .isStdoutRedirected(job.isStdoutRedirected())
+                        .isStderrRedirected(job.isStderrRedirected())
                         .build();
                 return new ExecuteCmdBackgroundResult(
                         StatusCode.SUCCESS.getCode(), StatusCode.SUCCESS.getErrmsg(), data);

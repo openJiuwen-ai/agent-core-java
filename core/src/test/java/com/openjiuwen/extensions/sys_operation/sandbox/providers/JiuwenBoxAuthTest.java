@@ -214,10 +214,10 @@ class JiuwenBoxAuthTest {
                         "sb-uds", new SandboxBackgroundJobRequest(
                                 List.of("sleep", "10"), null, null, null, null));
                 assertThat(submitted.jobId()).isEqualTo("job-1");
-                assertThat(submitted.started()).isTrue();
-                assertThat(client.getBackgroundJob("sb-uds", "job-1").running()).isFalse();
+                assertThat(submitted.isStarted()).isTrue();
+                assertThat(client.getBackgroundJob("sb-uds", "job-1").isRunning()).isFalse();
                 assertThat(client.listBackgroundJobs("sb-uds", true).get(0).jobId()).isEqualTo("job-1");
-                assertThat(client.killBackgroundJob("sb-uds", "job-1", 15).killed()).isTrue();
+                assertThat(client.killBackgroundJob("sb-uds", "job-1", 15).isKilled()).isTrue();
 
                 assertThat(client.getDefaultPolicy()).containsEntry("policy_mode", "override");
                 assertThat(client.updateDefaultPolicy(SandboxPolicyUpdateRequest.batch(

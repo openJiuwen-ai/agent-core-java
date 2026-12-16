@@ -24,15 +24,15 @@ public record SandboxBackgroundJob(
         @JsonProperty("sandbox_id") String sandboxId,
         List<String> command,
         Long pid,
-        Boolean running,
+        @JsonProperty("running") Boolean isRunning,
         @JsonProperty("exit_code") Integer exitCode,
         @JsonProperty("started_at") String startedAt,
         @JsonProperty("finished_at") String finishedAt,
         String stdout,
         String stderr,
         String workdir,
-        Boolean started,
+        @JsonProperty("started") Boolean isStarted,
         @JsonProperty("error_message") String errorMessage,
-        @JsonProperty("stdout_redirected") Boolean stdoutRedirected,
-        @JsonProperty("stderr_redirected") Boolean stderrRedirected) {
+        @JsonProperty("stdout_redirected") Boolean isStdoutRedirected,
+        @JsonProperty("stderr_redirected") Boolean isStderrRedirected) {
 }

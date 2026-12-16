@@ -15,7 +15,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record SandboxKillJobResult(
         @JsonProperty("job_id") String jobId,
-        boolean killed,
+        @JsonProperty("killed") boolean isKilled,
         String reason,
         @JsonProperty("exit_code") Integer exitCode) {
 }

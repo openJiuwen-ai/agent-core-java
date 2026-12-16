@@ -108,7 +108,7 @@ class JiuwenBoxBackgroundJobTest {
     void getBackgroundJob_returnsStatus() throws Exception {
         SandboxBackgroundJob job = state.getBackgroundJob("job-1");
         assertThat(job.jobId()).isEqualTo("job-1");
-        assertThat(job.running()).isTrue();
+        assertThat(job.isRunning()).isTrue();
         assertThat(job.pid()).isEqualTo(4321L);
     }
 
@@ -129,7 +129,7 @@ class JiuwenBoxBackgroundJobTest {
     @Test
     void killBackgroundJob_signal9() throws Exception {
         SandboxKillJobResult result = state.killBackgroundJob("job-1", 9);
-        assertThat(result.killed()).isTrue();
+        assertThat(result.isKilled()).isTrue();
         assertThat(mock.killBodies).hasSize(1);
         assertThat(mock.killBodies.get(0).path("signal").asInt()).isEqualTo(9);
     }
