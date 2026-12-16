@@ -120,28 +120,16 @@ final class JiuwenBoxProviderSupport {
     /**
      * Resolves the outbound auth headers for a jiuwenbox client.
      *
-     * <p>An explicitly injected {@code _ojw_auth_headers} map wins (same convention as the A2A
-     * clients); otherwise the configured {@code api_token} becomes a {@code Bearer} header.</p>
+     * <p>Only the configured {@code api_token} is used (falling back to
+     * {@code JIUWENBOX_API_TOKEN}), mirroring Python's jiuwenbox provider.</p>
      *
-     * @param config gateway config carrying the token and optional injected headers
+     * @param config gateway config carrying the token
      * @return immutable auth headers, possibly empty
      * @since 0.1.19
      */
     static Map<String, String> resolveAuthHeaders(SandboxGatewayConfig config) {
-        Map<String, String> headers = new LinkedHashMap<>();
-        if (config != null && config.getParams() != null) {
-            Object configured = config.getParams().get("_ojw_auth_headers");
-            if (configured instanceof Map<?, ?> map) {
-                map.forEach((key, value) -> headers.put(String.valueOf(key), String.valueOf(value)));
-            }
-        }
-        if (headers.isEmpty()) {
-            String token = resolveApiToken(config == null ? null : config.getApiToken());
-            if (token != null) {
-                headers.put("Authorization", "Bearer " + token);
-            }
-        }
-        return headers;
+        String token = resolveApiToken(config == null ? null : config.getApiToken());
+        return token == null ? Map.of() : Map.of("Authorization", "Bearer " + token);
     }
 
     static String blankToNull(String value) {
