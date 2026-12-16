@@ -1761,6 +1761,9 @@ public class OpenAIModelClient extends BaseModelClient
         private String finishReason;
         private UsageMetadata lastUsage;
 
+        /** Accumulates chunks so the full response can be logged when the stream ends. */
+        private AssistantMessageChunk accumulated;
+
         private LoggingFirstChunkIterator(Iterator<AssistantMessageChunk> delegate) {
             this.delegate = delegate;
         }
@@ -1784,6 +1787,7 @@ public class OpenAIModelClient extends BaseModelClient
             if (chunk.getUsageMetadata() != null) {
                 lastUsage = chunk.getUsageMetadata();
             }
+            accumulated = accumulated == null ? chunk : accumulated.merge(chunk);
             if (!isFirstLogged) {
                 isFirstLogged = true;
                 Loggers.LLM.info("OpenAI API stream first chunk. {}", chunk);
@@ -1815,8 +1819,10 @@ public class OpenAIModelClient extends BaseModelClient
                         chunkCount, finishReason, lastUsage, durationMs);
             } else {
                 Loggers.LLM.info(
-                        "OpenAI API stream end. chunkCount={}, finishReason={}, usage={}, durationMs={}",
-                        chunkCount, finishReason, lastUsage, durationMs);
+                        "OpenAI API stream end. chunkCount={}, finishReason={}, usage={}, durationMs={},"
+                                + " response={}",
+                        chunkCount, finishReason, lastUsage, durationMs,
+                        logValue(accumulated == null ? "" : accumulated.modelDump()));
             }
         }
     }

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The demo prints its narrative with System.out. Framework logs stay at WARN so they do not
+  drown it; switch the root level to INFO (or the com.openjiuwen.harness.superagent logger
+  alone) when you want to follow the runtime in detail.
+-->
+<configuration>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+    <!--
+      The runtime drives the turns itself and uses no task plan, so the task-loop controller
+      finds no task for every session and warns about it on each turn. That is expected here.
+    -->
+    <logger name="controller" level="ERROR"/>
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

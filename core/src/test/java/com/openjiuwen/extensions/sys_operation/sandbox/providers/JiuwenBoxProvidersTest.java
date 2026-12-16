@@ -11,6 +11,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,6 +48,8 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -82,6 +89,24 @@ class JiuwenBoxProvidersTest {
             server.stop(0);
         }
         JiuwenBoxProviderSupport.clearSharedSandbox("http://127.0.0.1");
+    }
+
+    @Test
+    void injectedClientFailureDoesNotReplaceEitherClient() throws Exception {
+        HttpClient shared = AioProviderSupport.DefaultTransport.SHARED.client();
+        assertEquals(HttpClient.Version.HTTP_1_1, shared.version());
+        HttpClient injected = mock(HttpClient.class);
+        var closed = new IOException("selector manager closed");
+        when(injected.send(any(HttpRequest.class), any())).thenThrow(closed);
+        var config = SandboxGatewayConfig.builder().build();
+        config.getParams().put("_ojw_http_client", injected);
+        var endpoint = new SandboxEndpoint("http://sandbox.mock", null);
+        var client = new JiuwenBoxProviderSupport.ProviderState(endpoint, config).getClient();
+
+        assertSame(closed, assertThrows(IOException.class, () -> client.createSandbox(Map.of())));
+        assertSame(closed, assertThrows(IOException.class, () -> client.createSandbox(Map.of())));
+        verify(injected, times(2)).send(any(HttpRequest.class), any());
+        assertSame(shared, AioProviderSupport.DefaultTransport.SHARED.client());
     }
 
     @Test

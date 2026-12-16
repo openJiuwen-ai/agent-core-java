@@ -5,6 +5,7 @@
 package com.openjiuwen.core.context.processor.guard;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,11 +18,13 @@ import java.util.function.Function;
  * {@code context_processors} JSON path. {@code trustedLookup} is a code
  * object injected by the assembling host (harness rail wiring or direct
  * construction); it is excluded from JSON serialization. When the lookup is
- * absent, the matching resolution returns undeclared, which keeps the
- * fail-closed direction: no declaration means the result is guarded.</p>
+ * absent, the matching resolution returns undeclared: the host allowlist
+ * then decides the exemption alone, so an empty allowlist keeps the
+ * fail-closed direction (everything guarded).</p>
  *
  * @since 2026-12-04
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class ToolResultGuardProcessorConfig {
     /** Master switch: {@code false} short-circuits the whole pipeline. */
     private boolean isEnabled = true;
@@ -33,7 +36,14 @@ public class ToolResultGuardProcessorConfig {
     @JsonIgnore
     private Function<String, Boolean> trustedLookup;
 
-    /** Host exemption allowlist (tool names); veto-only, no pardon power. */
+    /** Guard hook carried by the assembling host; survives in-memory config passing. */
+    @JsonIgnore
+    private ToolResultGuardHook guardHook;
+
+    /**
+     * Host exemption allowlist (tool names): decides undeclared tools alone,
+     * dual-validates {@code TRUE} declarations, never overrides {@code FALSE}.
+     */
     private List<String> trustedTools = new ArrayList<>();
 
     /**
@@ -91,6 +101,25 @@ public class ToolResultGuardProcessorConfig {
     }
 
     /**
+     * Returns the guard hook carried by the assembling host.
+     *
+     * @return guard hook or {@code null} when not set
+     */
+    public ToolResultGuardHook getGuardHook() {
+        return guardHook;
+    }
+
+    /**
+     * Sets the guard hook; injected by the assembling host (e.g. DeepAgent),
+     * survives in-memory config passing to every processor instance.
+     *
+     * @param guardHook guard hook; {@code null} means no hook in config
+     */
+    public void setGuardHook(ToolResultGuardHook guardHook) {
+        this.guardHook = guardHook;
+    }
+
+    /**
      * Returns the host exemption allowlist.
      *
      * @return allowlist of tool names; empty means everything is guarded
@@ -100,9 +129,10 @@ public class ToolResultGuardProcessorConfig {
     }
 
     /**
-     * Sets the host exemption allowlist (double consent): exemption
-     * requires a {@code TRUE} card declaration <b>and</b> a name in this list;
-     * the list has no pardon power over {@code FALSE} or undeclared tools.
+     * Sets the host exemption allowlist: a name in this list exempts an
+     * undeclared tool on its own and completes the dual validation for a
+     * {@code TRUE} card declaration; a {@code FALSE} declaration is never
+     * exempted.
      *
      * @param trustedTools allowlist names; {@code null} clears to empty
      */

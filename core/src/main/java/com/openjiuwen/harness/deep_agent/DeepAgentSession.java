@@ -14,6 +14,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * DeepAgent product session. Delegates to the official {@link AgentSession} facade
@@ -91,6 +92,17 @@ public class DeepAgentSession implements AgentSessionApi {
     @Override
     public String getSessionId() {
         return facade.getSessionId();
+    }
+
+    @Override
+    public DeepAgentSession withExecutionScope(String executionId) {
+        facade.withExecutionScope(executionId);
+        return this;
+    }
+
+    @Override
+    public Optional<String> executionScope() {
+        return facade.executionScope();
     }
 
     @Override

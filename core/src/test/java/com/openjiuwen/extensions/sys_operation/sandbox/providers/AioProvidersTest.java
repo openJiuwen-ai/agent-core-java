@@ -8,7 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,11 +30,17 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -49,6 +59,61 @@ class AioProvidersTest {
         if (server != null) {
             server.stop(0);
         }
+    }
+
+    @Test
+    void concurrentCallersShareOneClientAfterInitializationFailure() {
+        var attempts = new AtomicInteger();
+        var client = mock(HttpClient.class);
+        var transport = new AioProviderSupport.DefaultTransport(() -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new IllegalStateException("initialization failed");
+            }
+            return client;
+        });
+
+        assertThrows(IllegalStateException.class, transport::client);
+        IntStream.range(0, 32).parallel().forEach(i -> assertSame(client, transport.client()));
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void onlyClosedSelectorInvalidatesClientWithoutReplayingTheRequest() throws Exception {
+        var original = mock(HttpClient.class);
+        var replacement = mock(HttpClient.class);
+        var creations = new AtomicInteger();
+        var transport = new AioProviderSupport.DefaultTransport(
+                () -> creations.incrementAndGet() == 1 ? original : replacement);
+        var request = HttpRequest.newBuilder(URI.create("http://sandbox.mock")).build();
+        var handler = HttpResponse.BodyHandlers.ofString();
+        var timeout = new IOException("connection timed out");
+        var closed = new IOException("send failed", new IOException("selector manager closed"));
+        when(original.send(request, handler)).thenThrow(timeout, closed);
+
+        assertSame(timeout, assertThrows(IOException.class, () -> transport.send(request, handler)));
+        assertSame(original, transport.client());
+        assertSame(closed, assertThrows(IOException.class, () -> transport.send(request, handler)));
+        assertEquals(1, creations.get());
+        transport.send(request, handler);
+        verify(replacement).send(request, handler);
+        assertEquals(2, creations.get());
+    }
+
+    @Test
+    void sharedTransportKeepsAuthenticationPerRequest() throws Exception {
+        server = startServer(exchange -> {
+            String auth = String.join(",", exchange.getRequestHeaders().getOrDefault("Authorization", List.of()));
+            writeJson(exchange, 200, Map.of("auth", auth));
+        });
+        var firstConfig = gatewayConfig();
+        firstConfig.getAuthHeaders().put("Authorization", "Bearer first");
+        var secondConfig = gatewayConfig();
+        secondConfig.getAuthHeaders().put("Authorization", "Bearer second");
+        var first = new AioProviderSupport.AioHttpClient(endpoint(), firstConfig, 5);
+        var second = new AioProviderSupport.AioHttpClient(endpoint(), secondConfig, 10);
+
+        assertEquals("Bearer first", first.postJson("v1/shell/exec", Map.of()).path("auth").asText());
+        assertEquals("Bearer second", second.postJson("v1/shell/exec", Map.of()).path("auth").asText());
     }
 
     @Test

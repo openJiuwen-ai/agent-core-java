@@ -88,7 +88,8 @@ class JiuwenBoxAuthTest {
     void clientApiToken_sent() throws Exception {
         Assumptions.assumeTrue(envToken() == null, "JIUWENBOX_API_TOKEN would mask the explicit token");
 
-        try (JiuwenBoxClient client = new JiuwenBoxClient(baseUrl, 10, null, "client-token")) {
+        try (JiuwenBoxClient client = new JiuwenBoxClient(baseUrl, 10, null,
+                Map.of("Authorization", "Bearer client-token"))) {
             client.exec("sb-1", List.of("echo", "ok"), null, 10, null, null);
         }
 
@@ -195,7 +196,7 @@ class JiuwenBoxAuthTest {
                 assertThat(health.bodyText()).contains("ok");
             }
 
-            try (JiuwenBoxClient client = new JiuwenBoxClient(udsBaseUrl, 5, null, null)) {
+            try (JiuwenBoxClient client = new JiuwenBoxClient(udsBaseUrl, 5, null, Map.of())) {
                 SandboxInfo created = client.createSandboxRef(Map.of());
                 assertThat(created.id()).isEqualTo("sb-uds");
                 assertThat(created.ready()).isTrue();
@@ -275,7 +276,7 @@ class JiuwenBoxAuthTest {
         try (UdsHttpServer uds = new UdsHttpServer(socket)) {
             String udsBaseUrl = "unix://" + socket.toAbsolutePath();
             try (JiuwenBoxClient client = new JiuwenBoxClient(
-                    udsBaseUrl, 5, null, "uds-token")) {
+                    udsBaseUrl, 5, null, Map.of("Authorization", "Bearer uds-token"))) {
                 client.getSandbox("sb-uds");
             }
 
@@ -295,7 +296,7 @@ class JiuwenBoxAuthTest {
             uds.keepAlive = true;
             String udsBaseUrl = "unix://" + socket.toAbsolutePath();
 
-            try (JiuwenBoxClient client = new JiuwenBoxClient(udsBaseUrl, 5, null, null)) {
+            try (JiuwenBoxClient client = new JiuwenBoxClient(udsBaseUrl, 5, null, Map.of())) {
                 client.getSandbox("sb-uds");
                 client.getSandbox("sb-uds");
                 client.getSandbox("sb-uds");
@@ -317,7 +318,7 @@ class JiuwenBoxAuthTest {
             uds.chunked = true;
             String udsBaseUrl = "unix://" + socket.toAbsolutePath();
 
-            try (JiuwenBoxClient client = new JiuwenBoxClient(udsBaseUrl, 5, null, null)) {
+            try (JiuwenBoxClient client = new JiuwenBoxClient(udsBaseUrl, 5, null, Map.of())) {
                 assertThat(client.getSandbox("sb-uds").id()).isEqualTo("sb-uds");
                 assertThat(client.listBackgroundJobs("sb-uds", false).get(0).jobId()).isEqualTo("job-1");
             }
@@ -336,7 +337,7 @@ class JiuwenBoxAuthTest {
             uds.errorStatus = 400;
             String udsBaseUrl = "unix://" + socket.toAbsolutePath();
 
-            try (JiuwenBoxClient client = new JiuwenBoxClient(udsBaseUrl, 5, null, null)) {
+            try (JiuwenBoxClient client = new JiuwenBoxClient(udsBaseUrl, 5, null, Map.of())) {
                 assertThatThrownBy(() -> client.getSandbox("sb-uds"))
                         .isInstanceOfSatisfying(JiuwenBoxHttpException.class, exception -> {
                             assertThat(exception.getStatusCode()).isEqualTo(400);

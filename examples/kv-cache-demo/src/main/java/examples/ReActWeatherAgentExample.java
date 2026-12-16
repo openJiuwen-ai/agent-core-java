@@ -5,6 +5,7 @@
 package examples;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.common.security.UserConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.service_api.RestfulApi;
@@ -37,6 +38,9 @@ public final class ReActWeatherAgentExample {
     }
 
     public static void main(String[] args) throws Exception {
+        if (!Boolean.parseBoolean(System.getProperty("openjiuwen.example.quietLog", "false"))) {
+            UserConfig.setIsSensitive(false);
+        }
         Tool weatherTool = null;
 
         try {

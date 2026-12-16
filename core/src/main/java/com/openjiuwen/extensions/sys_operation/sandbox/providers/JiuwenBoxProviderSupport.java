@@ -117,6 +117,33 @@ final class JiuwenBoxProviderSupport {
         return token.isEmpty() ? null : token;
     }
 
+    /**
+     * Resolves the outbound auth headers for a jiuwenbox client.
+     *
+     * <p>An explicitly injected {@code _ojw_auth_headers} map wins (same convention as the A2A
+     * clients); otherwise the configured {@code api_token} becomes a {@code Bearer} header.</p>
+     *
+     * @param config gateway config carrying the token and optional injected headers
+     * @return immutable auth headers, possibly empty
+     * @since 0.1.19
+     */
+    static Map<String, String> resolveAuthHeaders(SandboxGatewayConfig config) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        if (config != null && config.getParams() != null) {
+            Object configured = config.getParams().get("_ojw_auth_headers");
+            if (configured instanceof Map<?, ?> map) {
+                map.forEach((key, value) -> headers.put(String.valueOf(key), String.valueOf(value)));
+            }
+        }
+        if (headers.isEmpty()) {
+            String token = resolveApiToken(config == null ? null : config.getApiToken());
+            if (token != null) {
+                headers.put("Authorization", "Bearer " + token);
+            }
+        }
+        return headers;
+    }
+
     static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
     }
@@ -563,7 +590,7 @@ final class JiuwenBoxProviderSupport {
                     throw new IllegalArgumentException("jiuwenbox provider requires endpoint.base_url");
                 }
                 client = new JiuwenBoxClient(baseUrl, timeoutSeconds, resolveInjectedHttpClient(),
-                        blankToNull(config == null ? null : config.getApiToken()));
+                        resolveAuthHeaders(config));
             }
             return client;
         }
@@ -1084,29 +1111,21 @@ final class JiuwenBoxProviderSupport {
 
         private final String baseUrl;
         private final double timeoutSeconds;
-        private final HttpClient httpClient;
+        private final HttpClient injectedClient;
         private final Map<String, String> authHeaders;
         private final JiuwenBoxTransport transport;
 
         JiuwenBoxClient(String baseUrl, double timeoutSeconds) {
-            this(baseUrl, timeoutSeconds, null, null);
+            this(baseUrl, timeoutSeconds, null, Map.of());
         }
 
         JiuwenBoxClient(String baseUrl, double timeoutSeconds, HttpClient injectedClient,
-            String apiToken) {
+            Map<String, String> authHeaders) {
             this.baseUrl = Objects.requireNonNull(baseUrl, "baseUrl").replaceAll("/+$", "");
             this.timeoutSeconds = timeoutSeconds <= 0 ? 30.0d : timeoutSeconds;
-            // Sandbox services are plain HTTP/1.1; the JDK default (HTTP/2) would attempt an
-            // h2c upgrade on every fresh cleartext connection, which HTTP/1.1-only servers reject.
-            this.httpClient = injectedClient != null ? injectedClient : HttpClient.newBuilder()
-                    .version(HttpClient.Version.HTTP_1_1)
-                    .connectTimeout(Duration.ofSeconds(30))
-                    .build();
-            String token = resolveApiToken(apiToken);
-            this.authHeaders = token == null
-                    ? Map.of()
-                    : Map.of("Authorization", "Bearer " + token);
-            this.transport = createTransport(this.baseUrl, this.httpClient);
+            this.injectedClient = injectedClient;
+            this.authHeaders = authHeaders != null ? Map.copyOf(authHeaders) : Map.of();
+            this.transport = createTransport(this.baseUrl, injectedClient);
         }
 
         private HttpRequest.Builder applyAuth(HttpRequest.Builder builder) {
@@ -1348,7 +1367,8 @@ final class JiuwenBoxProviderSupport {
                     .header("content-type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.ofByteArrays(parts)))
                     .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = sendHttp(
+                    injectedClient, request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             ensureSuccess(response.statusCode(), response.body(), "POST", request.uri());
         }
 
@@ -1379,7 +1399,8 @@ final class JiuwenBoxProviderSupport {
                     .timeout(Duration.ofSeconds((long) Math.max(timeoutSeconds, 30.0d)))
                     .GET())
                     .build();
-            HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            HttpResponse<byte[]> response = sendHttp(
+                    injectedClient, request, HttpResponse.BodyHandlers.ofByteArray());
             ensureSuccess(response.statusCode(), new String(response.body(), StandardCharsets.UTF_8), "GET", request.uri());
             return response.body();
         }
@@ -1616,6 +1637,30 @@ final class JiuwenBoxProviderSupport {
     }
 
     /**
+     * Sends an HTTP request through the shared sandbox transport.
+     *
+     * <p>An injected client wins and stays caller-owned. Otherwise the shared
+     * {@link AioProviderSupport.DefaultTransport#SHARED} client is used: it drops only the
+     * instance whose selector manager was closed, lets the next request rebuild it, and never
+     * replays the current request (the server may already have executed it).</p>
+     *
+     * @param injectedClient caller-injected client, or {@code null} to use the shared one
+     * @param request request to send
+     * @param handler response body handler
+     * @param <T> response body type
+     * @return the HTTP response
+     * @throws IOException when the request cannot be sent
+     * @throws InterruptedException when the calling thread is interrupted
+     * @since 0.1.19
+     */
+    static <T> HttpResponse<T> sendHttp(HttpClient injectedClient, HttpRequest request,
+            HttpResponse.BodyHandler<T> handler) throws IOException, InterruptedException {
+        return injectedClient != null
+                ? injectedClient.send(request, handler)
+                : AioProviderSupport.DefaultTransport.SHARED.send(request, handler);
+    }
+
+    /**
      * HTTP/1.1 transport over TCP.
      *
      * @since 0.1.19
@@ -1623,11 +1668,11 @@ final class JiuwenBoxProviderSupport {
     static final class TcpTransport implements JiuwenBoxTransport {
 
         private final String baseUrl;
-        private final HttpClient httpClient;
+        private final HttpClient injectedClient;
 
-        TcpTransport(String baseUrl, HttpClient httpClient) {
+        TcpTransport(String baseUrl, HttpClient injectedClient) {
             this.baseUrl = baseUrl;
-            this.httpClient = httpClient;
+            this.injectedClient = injectedClient;
         }
 
         @Override
@@ -1642,8 +1687,10 @@ final class JiuwenBoxProviderSupport {
                                     ? HttpRequest.BodyPublishers.noBody()
                                     : HttpRequest.BodyPublishers.ofByteArray(request.body()));
             request.headers().forEach(builder::header);
-            HttpResponse<String> response = httpClient.send(
-                    builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = sendHttp(
+                    injectedClient,
+                    builder.build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             return new TransportResponse(
                     response.statusCode(), response.body().getBytes(StandardCharsets.UTF_8));
         }
@@ -1839,10 +1886,10 @@ final class JiuwenBoxProviderSupport {
         }
     }
 
-    static JiuwenBoxTransport createTransport(String baseUrl, HttpClient httpClient) {
+    static JiuwenBoxTransport createTransport(String baseUrl, HttpClient injectedClient) {
         Path udsPath = resolveUdsPath(baseUrl);
         if (udsPath == null) {
-            return new TcpTransport(baseUrl, httpClient);
+            return new TcpTransport(baseUrl, injectedClient);
         }
         if (isWindows()) {
             // Never silently fall back to TCP when a UDS endpoint is configured: that would

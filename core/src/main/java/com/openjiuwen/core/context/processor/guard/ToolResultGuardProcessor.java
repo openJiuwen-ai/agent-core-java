@@ -5,6 +5,9 @@
 package com.openjiuwen.core.context.processor.guard;
 
 import com.openjiuwen.core.common.logging.Loggers;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.common.exception.ErrorHelper;
+import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ContextWindow;
 import com.openjiuwen.core.context.context.ContextUtils;
@@ -29,8 +32,9 @@ import java.util.concurrent.TimeUnit;
  * LLM context (the single interception point — the context-window side passes
  * through unguarded). Per tool message: idempotence check
  * on metadata, tool-name resolution (message field or toolCallId
- * backtracking), card-declaration lookup and host-allowlist
- * veto (double consent), guard-hook invocation with timeout, and
+ * backtracking), card-declaration lookup and host-allowlist check (materials
+ * carried to the hook — the hook owns the judgment and the size gate),
+ * guard-hook invocation with timeout, and
  * decision application on a <b>new</b> message object (never mutating the
  * incoming instance — the northbound renderers share that reference).
  * Idempotence key: the message's own {@code guard_events} metadata; when the
@@ -51,6 +55,9 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
 
     /** Metadata key: pre-guard original content copy (written when guarded). */
     public static final String UNWRAPPED_TOOL_RESULT_KEY = "unwrapped_tool_result";
+
+    /** Shared mapper for generic-config conversion (map to typed config). */
+    private static final ObjectMapper CONFIG_MAPPER = new ObjectMapper();
 
     static {
         ContextEngine.registerProcessor("ToolResultGuardProcessor", ToolResultGuardProcessor.class);
@@ -73,11 +80,30 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     /**
      * Creates the processor from a typed config.
      *
+     * <p>After the fail-fast check, writes one INFO state line on the audit
+     * channel ({@code Loggers.TOOL}) recording the switch state and config
+     * snapshot — the assembled switch position (on or off) stays auditable
+     * even when the pipeline itself stays silent.</p>
+     *
      * @param config typed configuration; {@code null} falls back to defaults
+     * @throws com.openjiuwen.core.common.exception.BaseError when the guard is
+     *         enabled without any hook — an assembly error that must surface at
+     *         instantiation time (session creation), not per message
      */
     public ToolResultGuardProcessor(ToolResultGuardProcessorConfig config) {
         super(config == null ? new ToolResultGuardProcessorConfig() : config);
         this.guardConfig = config == null ? new ToolResultGuardProcessorConfig() : config;
+        if (this.guardConfig.isEnabled() && this.guardConfig.getGuardHook() == null) {
+            throw ErrorHelper.buildError(StatusCode.CONTEXT_EXECUTION_ERROR,
+                    "error_msg",
+                    "ToolResultGuardProcessor is enabled but no guard hook is available — "
+                            + "set the hook in its config before assembly");
+        }
+        Loggers.TOOL.info("[tool_result_guard] assembled enabled={} timeoutMs={} trustedTools={} hasHook={}",
+                this.guardConfig.isEnabled(),
+                this.guardConfig.getTimeoutMs(),
+                this.guardConfig.getTrustedTools() == null ? 0 : this.guardConfig.getTrustedTools().size(),
+                effectiveHook() != null);
     }
 
     /**
@@ -88,6 +114,16 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
      */
     public void setGuardHook(ToolResultGuardHook hook) {
         this.guardHook = hook;
+    }
+
+    /**
+     * Injects the card trust lookup; wiring-time convenience for the
+     * assembling rail.
+     *
+     * @param trustedLookup name-to-declaration function; {@code null} keeps everything undeclared
+     */
+    public void setTrustedLookup(java.util.function.Function<String, Boolean> trustedLookup) {
+        this.guardConfig.setTrustedLookup(trustedLookup);
     }
 
     /**
@@ -112,7 +148,7 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         if (!isArmed() || incoming.isEmpty()) {
             return CompletableFuture.completedFuture(new SessionModelContext.ProcessResult(null, incoming, null));
         }
-        ToolResultGuardHook hook = guardHook;
+        ToolResultGuardHook hook = effectiveHook();
         List<BaseMessage> guarded = new ArrayList<>(incoming.size());
         for (BaseMessage message : incoming) {
             guarded.add(guardOne(context, message, hook));
@@ -145,7 +181,21 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     }
 
     private boolean isArmed() {
-        return guardConfig.isEnabled() && guardHook != null;
+        return guardConfig.isEnabled() && effectiveHook() != null;
+    }
+
+    /**
+     * Returns the effective guard hook: the explicitly set one wins, then the
+     * one carried by the config (set by the assembling host, survives
+     * in-memory config passing to every processor instance).
+     *
+     * @return guard hook or {@code null} when neither source provides one
+     */
+    private ToolResultGuardHook effectiveHook() {
+        if (guardHook != null) {
+            return guardHook;
+        }
+        return guardConfig.getGuardHook();
     }
 
     private static boolean containsToolMessage(List<BaseMessage> messages) {
@@ -172,13 +222,31 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         if (!(message instanceof ToolMessage toolMessage) || hasGuardMarker(message)) {
             return message;
         }
+        if (!isToolOutput(message)) {
+            return message;
+        }
         try {
             return guardToolMessage(context, toolMessage, hook);
+            // code-gate-ignore: G.ERR.02 — fail-closed 自异常契约：任意运行时失败必须降级到占位符，收窄 catch 类型会漏防护
         } catch (RuntimeException ex) {
-            Loggers.TOOL.error("[tool_result_guard] guard failure degraded to placeholder: {}",
-                    ex.getMessage());
+            Loggers.TOOL.error("[tool_result_guard] toolCallId={} tool={} guard failure degraded to placeholder: {}",
+                    toolMessage.getToolCallId(), toolMessage.getName(), ex.getMessage());
             return replaceToolMessage(toolMessage, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER, null);
         }
+    }
+
+    /**
+     * Positive tool-output identification: only messages marked at the real
+     * tool-execution collection points (local tool invoke, external-tool
+     * resume) are guarded; every other tool message — framework replies,
+     * error texts, timeouts — passes through.
+     *
+     * @param message message to check
+     * @return {@code true} when the message carries the tool-output marker
+     */
+    private static boolean isToolOutput(BaseMessage message) {
+        Map<String, Object> metadata = message.getMetadata();
+        return metadata != null && Boolean.TRUE.equals(metadata.get(BaseMessage.TOOL_OUTPUT_KEY));
     }
 
     private BaseMessage guardToolMessage(SessionModelContext context, ToolMessage toolMessage,
@@ -200,7 +268,10 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
         String newContent = isFailClosed ? ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER : guardedContent;
         String eventRecord = toolName + "|declared=" + isCardTrusted
                 + "|allowlisted=" + isAllowlisted(toolName)
-                + "|guarded" + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
+                + "|guarded|sanitized=" + decision.sanitizeHits()
+                + (isFailClosed ? "|failClosed" : "") + "|hook=" + hook.getClass().getName();
+        Loggers.TOOL.info("[tool_result_guard] toolCallId={} tool={} failClosed={} {}",
+                toolMessage.getToolCallId(), toolName, isFailClosed, eventRecord);
         return replaceToolMessage(toolMessage, newContent, content, eventRecord);
     }
 
@@ -218,8 +289,10 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
                     hook.guard(request).toCompletableFuture()
                             .orTimeout(guardConfig.getTimeoutMs(), TimeUnit.MILLISECONDS);
             return stage.toCompletableFuture().join();
+            // code-gate-ignore: G.ERR.02 — fail-closed 自异常契约：任意运行时失败必须降级到占位符，收窄 catch 类型会漏防护
         } catch (RuntimeException ex) {
-            Loggers.TOOL.warn("[tool_result_guard] hook failure degraded to placeholder: {}", ex.getMessage());
+            Loggers.TOOL.warn("[tool_result_guard] toolCallId={} tool={} hook failure degraded to placeholder: {}",
+                    request.toolCallId(), request.toolName(), ex.getMessage());
             return new ToolResultGuardHook.Decision(false, ToolResultGuardHook.FAIL_CLOSED_PLACEHOLDER);
         }
     }
@@ -234,11 +307,11 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     }
 
     /**
-     * Host-allowlist veto on the tool name; blank or unknown names are
+     * Host-allowlist lookup on the tool name; blank or unknown names are
      * never allowlisted.
      *
      * @param toolName tool name to look up in the host allowlist
-     * @return whether the name is allowlisted (the veto side of double consent)
+     * @return whether the name is allowlisted
      */
     private boolean isAllowlisted(String toolName) {
         if (toolName == null || toolName.isBlank()) {
@@ -290,6 +363,9 @@ public final class ToolResultGuardProcessor extends ContextProcessor {
     private static ToolResultGuardProcessorConfig asConfig(Object config) {
         if (config instanceof ToolResultGuardProcessorConfig typed) {
             return typed;
+        }
+        if (config instanceof Map<?, ?> map) {
+            return CONFIG_MAPPER.convertValue(map, ToolResultGuardProcessorConfig.class);
         }
         return new ToolResultGuardProcessorConfig();
     }
