@@ -4,6 +4,8 @@
 
 package com.openjiuwen.core.sysop.sandbox.gateway;
 
+import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
+
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -50,4 +52,40 @@ public interface SandboxLifecycleProvider {
      * @since 0.1.17
      */
     CompletableFuture<Void> deleteSandbox(String sandboxId);
+
+    /**
+     * Describes the provider-managed sandbox with the supplied physical ID.
+     *
+     * @param sandboxId physical provider ID
+     * @return a future completed with the current sandbox snapshot
+     * @since 0.1.19
+     */
+    CompletableFuture<SandboxInfo> describeSandbox(String sandboxId);
+
+    /**
+     * Starts a stopped sandbox and waits until it is ready.
+     *
+     * @param sandboxId physical provider ID
+     * @return a future completed with the ready sandbox snapshot
+     * @since 0.1.19
+     */
+    CompletableFuture<SandboxInfo> startSandbox(String sandboxId);
+
+    /**
+     * Stops a running sandbox.
+     *
+     * @param sandboxId physical provider ID
+     * @return a future completed with the stopped sandbox snapshot
+     * @since 0.1.19
+     */
+    CompletableFuture<SandboxInfo> stopSandbox(String sandboxId);
+
+    /**
+     * Restarts an errored sandbox and waits until it is ready.
+     *
+     * @param sandboxId physical provider ID
+     * @return a future completed with the ready sandbox snapshot
+     * @since 0.1.19
+     */
+    CompletableFuture<SandboxInfo> restartSandbox(String sandboxId);
 }

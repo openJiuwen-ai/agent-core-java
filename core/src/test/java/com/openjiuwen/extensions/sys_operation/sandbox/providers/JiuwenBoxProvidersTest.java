@@ -5,6 +5,9 @@
 package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -19,13 +22,24 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.sysop.config.PreDeployLauncherConfig;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
+import com.openjiuwen.core.sysop.result.ExecuteCmdBackgroundResult;
 import com.openjiuwen.core.sysop.result.ExecuteCodeResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdResult;
+import com.openjiuwen.core.sysop.result.FileSystemItem;
+import com.openjiuwen.core.sysop.result.ListDirsResult;
+import com.openjiuwen.core.sysop.result.ListFilesResult;
 import com.openjiuwen.core.sysop.result.ReadFileResult;
 import com.openjiuwen.core.sysop.result.SearchFilesResult;
+import com.openjiuwen.core.sysop.result.WriteFileResult;
+import com.openjiuwen.core.sysop.result.SearchFilesResult;
+import com.openjiuwen.core.sysop.sandbox.SandboxPolicyService;
 import com.openjiuwen.core.sysop.sandbox.SandboxRegistry;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxGateway;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJob;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxPolicyUpdateRequest;
+import com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxProviderSupport.ProviderState;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
@@ -39,11 +53,13 @@ import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -239,7 +255,7 @@ class JiuwenBoxProvidersTest {
         return httpServer;
     }
 
-    private SandboxGatewayConfig gatewayConfig(String baseUrl, Map<String, Object> extraParams) {
+    private static SandboxGatewayConfig gatewayConfig(String baseUrl, Map<String, Object> extraParams) {
         PreDeployLauncherConfig launcherConfig = new PreDeployLauncherConfig(baseUrl);
         launcherConfig.setSandboxType("jiuwenbox");
         launcherConfig.setExtraParams(new LinkedHashMap<>(extraParams));
@@ -249,9 +265,387 @@ class JiuwenBoxProvidersTest {
                 .build();
     }
 
+    @Test
+    void backgroundJobsCanBeSubmittedQueriedListedAndKilled() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+        JiuwenBoxShellProvider provider =
+                new JiuwenBoxShellProvider(new SandboxEndpoint(baseUrl, "background-id"), config);
+
+        ExecuteCmdBackgroundResult submitted = provider
+                .executeCmdBackground("sleep 5", null, null, 30, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), submitted.getCode());
+        assertEquals("job-1", submitted.getData().getJobId());
+        assertEquals(42, submitted.getData().getPid());
+        assertTrue(submitted.getData().getIsStarted());
+
+        SandboxBackgroundJob job = provider.getBackgroundJob("job-1").join();
+        assertEquals("job-1", job.jobId());
+        assertTrue(job.isRunning());
+
+        List<SandboxBackgroundJob> jobs = provider.listBackgroundJobs(true).join();
+        assertEquals(1, jobs.size());
+        assertEquals("job-1", jobs.get(0).jobId());
+
+        SandboxKillJobResult killResult = provider.killBackgroundJob("job-1", 15).join();
+        assertTrue(killResult.isKilled());
+    }
+
+    @Test
+    void policyAdminAndFacadeUseControlPlaneEndpoints() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+
+        JiuwenBoxPolicyAdmin admin = new JiuwenBoxPolicyAdmin(config);
+        assertTrue(admin.getDefaultPolicy().containsKey("ok"));
+        Map<String, Object> updated = admin.updateSandboxPolicy(
+                "existing-sandbox",
+                SandboxPolicyUpdateRequest.sandbox(
+                        Map.of("network", Map.of("egress", Map.of())), "append"));
+        assertEquals("append", updated.get("policy_mode"));
+
+        SandboxPolicyService service = new SandboxPolicyService(config);
+        Map<String, Object> viaFacade = service.getSandboxPolicy("existing-sandbox").join();
+        assertTrue(viaFacade.containsKey("ok"));
+    }
+
+    @Test
+    void createOptionsForwardEnvRuntimeRedirectsAndExplicitSandboxId() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of(
+                "env", Map.of("FOO", "bar"),
+                "stdout", "/tmp/stdout.log",
+                "stderr", "/tmp/stderr.log",
+                "command", List.of("bash", "-lc", "sleep 1"),
+                "api_sandbox_runtime", "bwrap",
+                "create_with_sandbox_id", true,
+                "sandbox_id", "explicit-id"));
+        JiuwenBoxShellProvider provider =
+                new JiuwenBoxShellProvider(new SandboxEndpoint(baseUrl, null), config);
+
+        ExecuteCmdResult result = provider.executeCmd("echo options", null, 30, null, null).join();
+
+        assertEquals(StatusCode.SUCCESS.getCode(), result.getCode());
+        assertEquals(1, state.createBodies.size());
+        JsonNode body = state.createBodies.get(0);
+        assertEquals("bar", body.path("env").path("FOO").asText());
+        assertEquals("process", body.path("sandbox_runtime").asText());
+        assertEquals("explicit-id", body.path("sandbox_id").asText());
+        assertEquals("/tmp/stdout.log", body.path("stdout").asText());
+        assertEquals("/tmp/stderr.log", body.path("stderr").asText());
+        assertEquals("bash", body.path("command").get(0).asText());
+    }
+
+    @Test
+    void apiTokenAddsBearerAuthorizationHeader() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+        config.setApiToken("secret-token");
+        JiuwenBoxShellProvider provider =
+                new JiuwenBoxShellProvider(new SandboxEndpoint(baseUrl, "existing-sandbox"), config);
+
+        ExecuteCmdResult result = provider.executeCmd("echo auth", null, 30, null, null).join();
+
+        assertEquals(StatusCode.SUCCESS.getCode(), result.getCode());
+        assertTrue(state.authorizationHeaders.contains("Bearer secret-token"));
+        assertFalse(config.toString().contains("secret-token"),
+                "config toString must not leak apiToken");
+    }
+
+    @Test
+    void udsBaseUrlDetectionSupportsSocketPathsOnly() {
+        assertEquals(Paths.get("/tmp/jiuwenbox.sock"),
+                JiuwenBoxProviderSupport.resolveUdsPath("http+unix://%2Ftmp%2Fjiuwenbox.sock"));
+        assertEquals(Paths.get("/tmp/jiuwenbox.sock"),
+                JiuwenBoxProviderSupport.resolveUdsPath("/tmp/jiuwenbox.sock"));
+        assertNull(JiuwenBoxProviderSupport.resolveUdsPath("http://127.0.0.1:8321"));
+    }
+
+    @Test
+    void createBody_containsEnv() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, null, Map.of("env", Map.of("K", "V")));
+
+        assertEquals("sandbox-1", providerState.getSandboxId());
+        assertEquals("V", state.createBodies.get(0).path("env").path("K").asText());
+    }
+
+    @Test
+    void sandboxRuntime_passedThrough() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        providerState(baseUrl, null, Map.of("sandbox_runtime", "lite")).getSandboxId();
+
+        assertEquals("lite", state.createBodies.get(0).path("sandbox_runtime").asText());
+    }
+
+    @Test
+    void runtimeAlias_bwrapToProcess() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        providerState(baseUrl, null, Map.of("sandbox_runtime", "bwrap")).getSandboxId();
+
+        assertEquals("process", state.createBodies.get(0).path("sandbox_runtime").asText());
+    }
+
+    @Test
+    void runtimePriority_apiSandboxRuntime() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        providerState(baseUrl, null, Map.of(
+                "api_sandbox_runtime", "lite",
+                "sandbox_runtime", "bwrap")).getSandboxId();
+
+        assertEquals("lite", state.createBodies.get(0).path("sandbox_runtime").asText());
+    }
+
+    @Test
+    void envReservedKey_rejectedByServer() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        state.createStatus = 422;
+        state.createErrorBody = Map.of("detail", List.of(Map.of(
+                "type", "value_error",
+                "loc", List.of("body", "env"),
+                "msg", "Value error, SANDBOX_IP is reserved by the sandbox runtime")));
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(
+                baseUrl, null, Map.of("env", Map.of("SANDBOX_IP", "10.0.0.1")));
+
+        JiuwenBoxProviderSupport.JiuwenBoxHttpException error = assertThrows(
+                JiuwenBoxProviderSupport.JiuwenBoxHttpException.class, providerState::getSandboxId);
+
+        assertEquals("10.0.0.1", state.createBodies.get(0).path("env").path("SANDBOX_IP").asText(),
+                "保留键不应被客户端提前拦截，必须原样提交给服务端");
+        assertEquals(422, error.getStatusCode());
+        assertTrue(error.getMessage().contains(
+                        "env: Value error, SANDBOX_IP is reserved by the sandbox runtime"),
+                "服务端 422 的错误体应可读上抛: " + error.getMessage());
+    }
+
+    @Test
+    void sandboxId_default_reuse() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, null, Map.of("sandbox_id", "reuse-id"));
+
+        assertEquals("reuse-id", providerState.getSandboxId());
+        assertEquals(0, state.createCalls.get(), "reuse must not create a new sandbox");
+    }
+
+    @Test
+    void createWithSandboxId_sendsId() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, null, Map.of(
+                "create_with_sandbox_id", true,
+                "sandbox_id", "explicit-id"));
+
+        assertEquals("sandbox-1", providerState.getSandboxId());
+        assertEquals("explicit-id", state.createBodies.get(0).path("sandbox_id").asText());
+    }
+
+    @Test
+    void endpointSandboxId_reusedWithoutCreate() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, "endpoint-id", Map.of());
+
+        assertEquals("endpoint-id", providerState.getSandboxId());
+        assertEquals(0, state.createCalls.get(), "endpoint 指定的物理沙箱必须复用，不再创建");
+    }
+
+    @Test
+    void endpointSandboxId_winsOverCreateSwitch() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, "endpoint-id", Map.of(
+                "create_with_sandbox_id", true,
+                "sandbox_id", "explicit-id"));
+
+        assertEquals("endpoint-id", providerState.getSandboxId(),
+                "网关已显式指定物理沙箱时，开关不触发创建，避免遗留孤儿沙箱");
+        assertEquals(0, state.createCalls.get());
+    }
+
+    @Test
+    void stdoutRelativePath_rejected() {
+        ProviderState providerState = providerState(
+                "http://127.0.0.1:1", null, Map.of("stdout", "logs/a.log"));
+
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                providerState::sandboxCreateOptionsFromLauncherExtraParams);
+        assertTrue(error.getMessage().contains("stdout"));
+    }
+
+    @Test
+    void sandboxIdConflict_readable() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        state.createStatus = 409;
+        state.createError = "sandbox id already exists";
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        ProviderState providerState = providerState(baseUrl, null, Map.of(
+                "create_with_sandbox_id", true,
+                "sandbox_id", "taken"));
+
+        JiuwenBoxProviderSupport.JiuwenBoxHttpException error = assertThrows(
+                JiuwenBoxProviderSupport.JiuwenBoxHttpException.class, providerState::getSandboxId);
+        assertEquals(409, error.getStatusCode());
+        assertTrue(error.getMessage().contains("sandbox id already exists"));
+        assertEquals(1, state.createBodies.size(), "conflict must not be retried with a new id");
+    }
+
+    // --- R6.2: legacy implementation convergence -------------------------------
+
+    @Test
+    void legacyClasses_deprecated() throws Exception {
+        String prefix = "com.openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox.";
+        List<String> classes = List.of(
+                "JiuwenBoxClient",
+                "JiuwenBoxCodeProvider",
+                "JiuwenBoxFSProvider",
+                "JiuwenBoxProviderMixin",
+                "JiuwenBoxShellProvider",
+                "LifecycleHook",
+                "PreserveFilesUpload",
+                "SandboxLifecycleHelper",
+                "SandboxNotFoundException",
+                "SandboxOperationException",
+                "SandboxRecreateExhaustedException");
+
+        for (String name : classes) {
+            assertTrue(Class.forName(prefix + name).isAnnotationPresent(Deprecated.class),
+                    name + " must be @Deprecated");
+        }
+    }
+
+    @Test
+    void registryOnlyMainImpl() {
+        new SandboxGateway();
+
+        assertSame(JiuwenBoxFsProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "fs"));
+        assertSame(JiuwenBoxShellProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "shell"));
+        assertSame(JiuwenBoxCodeProvider.class, SandboxRegistry.getProviderCls("jiuwenbox", "code"));
+        for (String opType : List.of("fs", "shell", "code")) {
+            Class<?> registered = SandboxRegistry.getProviderCls("jiuwenbox", opType);
+            assertNotNull(registered, opType);
+            assertFalse(registered.getPackageName().endsWith(".jiuwenbox"),
+                    opType + " must not route to the legacy package");
+        }
+    }
+
+    @Test
+    void basicOps_regression() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+        SandboxEndpoint endpoint = new SandboxEndpoint(baseUrl, null);
+        JiuwenBoxShellProvider shellProvider = new JiuwenBoxShellProvider(endpoint, config);
+        JiuwenBoxFsProvider fsProvider = new JiuwenBoxFsProvider(endpoint, config);
+
+        ExecuteCmdResult execResult = shellProvider.executeCmd(
+                "echo shared-sandbox", null, 30, null, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), execResult.getCode());
+        assertTrue(execResult.getData().getStdout().contains("shared-sandbox"));
+
+        WriteFileResult writeResult = fsProvider.writeFile(
+                "/root/a.txt", "hello", "text", false, false, false, true, "644", "utf-8", null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), writeResult.getCode());
+
+        ReadFileResult readResult = fsProvider.readFile(
+                "/root/a.txt", "text", null, null, null, "utf-8", 0, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), readResult.getCode());
+        assertEquals("hello", readResult.getData().getContent());
+
+        ListFilesResult listResult = fsProvider.listFiles(
+                "/root", false, null, null, false, null, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), listResult.getCode());
+        assertTrue(listResult.getData().getListItems().stream()
+                .anyMatch(item -> "a.txt".equals(item.getName())));
+
+        SearchFilesResult searchResult = fsProvider.searchFiles("/root", "*.txt", null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), searchResult.getCode());
+        assertTrue(searchResult.getData().getMatchingFiles().stream()
+                .anyMatch(item -> "a.txt".equals(item.getName())));
+    }
+
+    private static ProviderState providerState(
+            String baseUrl, String sandboxId, Map<String, Object> extraParams) {
+        return new JiuwenBoxProviderSupport.ProviderState(
+                new SandboxEndpoint(baseUrl, sandboxId), gatewayConfig(baseUrl, extraParams));
+    }
+
+    // --- R6.1: is_directory field parsing ---------------------------------------
+
+    @Test
+    void directoryItem_isDirectoryTrue() {
+        FileSystemItem item = JiuwenBoxProviderSupport.itemFromPayload(Map.of(
+                "name", "dir", "path", "/root/dir", "is_directory", true, "size", 0));
+
+        assertTrue(item.isDirectory());
+    }
+
+    @Test
+    void fileItem_isDirectoryFalse() {
+        FileSystemItem item = JiuwenBoxProviderSupport.itemFromPayload(Map.of(
+                "name", "a.txt", "path", "/root/a.txt", "is_directory", false, "size", 3));
+
+        assertFalse(item.isDirectory());
+    }
+
+    @Test
+    void legacyProvider_usesIsDirectory() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        state.sandboxFiles.put("legacy-id", Map.of(
+                "/root/a.txt", "hello".getBytes(StandardCharsets.UTF_8),
+                "/root/sub/b.txt", "world".getBytes(StandardCharsets.UTF_8)));
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+
+        com.openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox.JiuwenBoxFSProvider legacy =
+                new com.openjiuwen.extensions.sys_operation.sandbox.providers.jiuwenbox.JiuwenBoxFSProvider(
+                        new SandboxEndpoint(baseUrl, "legacy-id"), gatewayConfig(baseUrl, Map.of()));
+
+        ListDirsResult dirs = legacy.listDirectories("/root", false, null, null, false, null);
+        assertEquals(0, dirs.getCode());
+        assertTrue(dirs.getData().getListItems().stream()
+                        .filter(item -> "sub".equals(item.getName()))
+                        .allMatch(FileSystemItem::isDirectory),
+                "directory must be parsed from is_directory");
+
+        ListFilesResult files = legacy.listFiles("/root", false, null, null, false, null, null);
+        assertEquals(0, files.getCode());
+        assertTrue(files.getData().getListItems().stream()
+                        .filter(item -> "a.txt".equals(item.getName()))
+                        .noneMatch(FileSystemItem::isDirectory),
+                "file must not be treated as directory");
+    }
+
     private static final class MockJiuwenBoxState {
 
         private final Map<String, Map<String, byte[]>> sandboxFiles = new ConcurrentHashMap<>();
+        private final List<JsonNode> createBodies = new ArrayList<>();
+        private final List<String> authorizationHeaders = new ArrayList<>();
         private final AtomicInteger createCalls = new AtomicInteger();
         private final AtomicInteger execCalls = new AtomicInteger();
         private final AtomicInteger upgradeHeaderRequests = new AtomicInteger();
@@ -259,15 +653,56 @@ class JiuwenBoxProvidersTest {
 
         private volatile boolean forceNonZeroExit;
         private volatile String staleSandboxId;
+        private volatile int createStatus = 201;
+        private volatile String createError = "";
+        private volatile Object createErrorBody;
 
         void handle(HttpExchange exchange) throws IOException {
             try {
+                String authorization = exchange.getRequestHeaders().getFirst("Authorization");
+                if (authorization != null) {
+                    authorizationHeaders.add(authorization);
+                }
                 if (exchange.getRequestHeaders().containsKey("Upgrade")) {
                     upgradeHeaderRequests.incrementAndGet();
                 }
                 String path = exchange.getRequestURI().getPath();
                 if ("/api/v1/sandboxes".equals(path) && "POST".equals(exchange.getRequestMethod())) {
                     handleCreateSandbox(exchange);
+                    return;
+                }
+                if (path.endsWith("/exec_background") && "POST".equals(exchange.getRequestMethod())) {
+                    writeJson(exchange, 200, Map.of(
+                            "job_id", "job-1",
+                            "sandbox_id", sandboxId(exchange.getRequestURI()),
+                            "pid", 42,
+                            "started", true,
+                            "stdout_redirected", false,
+                            "stderr_redirected", false));
+                    return;
+                }
+                if (path.endsWith("/background") && "GET".equals(exchange.getRequestMethod())) {
+                    writeJson(exchange, 200, Map.of("items", List.of(Map.of(
+                            "job_id", "job-1", "running", true, "pid", 42))));
+                    return;
+                }
+                if (path.matches("/api/v1/sandboxes/[^/]+/background/[^/]+/kill")
+                        && "POST".equals(exchange.getRequestMethod())) {
+                    writeJson(exchange, 200, Map.of("job_id", "job-1", "killed", true));
+                    return;
+                }
+                if (path.matches("/api/v1/sandboxes/[^/]+/background/[^/]+")
+                        && "GET".equals(exchange.getRequestMethod())) {
+                    writeJson(exchange, 200, Map.of(
+                            "job_id", "job-1", "running", true, "pid", 42, "stdout", "partial\n"));
+                    return;
+                }
+                if ("/api/v1/policies".equals(path)) {
+                    handlePolicy(exchange);
+                    return;
+                }
+                if (path.matches("/api/v1/policies/[^/]+")) {
+                    handlePolicy(exchange);
                     return;
                 }
                 if (path.startsWith("/api/v1/sandboxes/") && path.endsWith("/exec")) {
@@ -290,6 +725,10 @@ class JiuwenBoxProvidersTest {
                     handleSearch(exchange);
                     return;
                 }
+                if (path.startsWith("/api/v1/sandboxes/") && "GET".equals(exchange.getRequestMethod())) {
+                    handleDescribeSandbox(exchange);
+                    return;
+                }
                 if (path.startsWith("/api/v1/sandboxes/") && "DELETE".equals(exchange.getRequestMethod())) {
                     handleDeleteSandbox(exchange);
                     return;
@@ -305,9 +744,36 @@ class JiuwenBoxProvidersTest {
         }
 
         private void handleCreateSandbox(HttpExchange exchange) throws IOException {
+            createBodies.add(readJson(exchange));
+            int status = createStatus;
+            if (status != 201) {
+                writeJson(exchange, status,
+                        createErrorBody != null ? createErrorBody : Map.of("error", createError));
+                return;
+            }
             String sandboxId = "sandbox-" + createCalls.incrementAndGet();
             sandboxFiles.putIfAbsent(sandboxId, new ConcurrentHashMap<>());
-            writeJson(exchange, 201, Map.of("id", sandboxId));
+            writeJson(exchange, 201, Map.of("id", sandboxId, "phase", "ready", "runtime", "process"));
+        }
+
+        private void handlePolicy(HttpExchange exchange) throws IOException {
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("ok", true);
+            if ("PUT".equals(exchange.getRequestMethod())) {
+                Map<String, Object> body = JSON.convertValue(readJson(exchange), Map.class);
+                response.put("policy", body.get("policy"));
+                response.put("policy_mode", body.get("policy_mode"));
+            }
+            writeJson(exchange, 200, response);
+        }
+
+        private void handleDescribeSandbox(HttpExchange exchange) throws IOException {
+            String sandboxId = sandboxId(exchange.getRequestURI());
+            if (sandboxId.equals(staleSandboxId)) {
+                writeJson(exchange, 404, Map.of("error", "Sandbox '" + sandboxId + "' not found"));
+                return;
+            }
+            writeJson(exchange, 200, Map.of("id", sandboxId, "phase", "ready", "runtime", "process"));
         }
 
         private void handleExec(HttpExchange exchange) throws IOException {

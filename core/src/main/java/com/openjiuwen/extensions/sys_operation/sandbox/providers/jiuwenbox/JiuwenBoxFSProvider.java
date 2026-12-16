@@ -45,7 +45,11 @@ import java.util.Optional;
  * and uses JiuwenBoxProviderMixin for sandbox management.
  *
  * @since 2026-01-01
+ * @deprecated 遗留实现，已由
+ *             {@code com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxFsProvider} 替代
+ *             （注意类名仅大小写不同）；本类仅为兼容保留，不再新增能力。
  */
+@Deprecated(since = "0.1.19")
 public class JiuwenBoxFSProvider extends SyncBaseFSProvider {
     private final JiuwenBoxProviderMixin mixin;
 
@@ -377,7 +381,7 @@ public class JiuwenBoxFSProvider extends SyncBaseFSProvider {
                     .path(stringValue(item, "path").orElse(null))
                     .size((int) longValue(item, "size"))
                     .modifiedTime(stringValue(item, "modified_time").orElse(null))
-                    .isDirectory(booleanValue(item, "is_dir"))
+                    .isDirectory(booleanValue(item, "is_directory"))
                     .type(stringValue(item, "type").orElse(null))
                     .build();
             result.add(fsItem);

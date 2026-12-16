@@ -30,19 +30,21 @@ import com.openjiuwen.core.sysop.result.WriteFileData;
 import com.openjiuwen.core.sysop.result.WriteFileResult;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxLifecycleProvider;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
 import com.openjiuwen.core.sysop.sandbox.providers.BaseFsProvider;
 
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 
 /**
@@ -51,7 +53,7 @@ import java.util.concurrent.Flow;
  */
 public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecycleProvider {
 
-    private static final java.util.concurrent.Executor IO_EXECUTOR =
+    private static final Executor IO_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("jiuwenbox-fs-provider-io", true);
 
     private final JiuwenBoxProviderSupport.ProviderState state;
@@ -74,6 +76,50 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
     @Override
     public CompletableFuture<Void> deleteSandbox(String sandboxId) {
         return state.deleteSandbox(sandboxId, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> describeSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.describe(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> startSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.startAndAwait(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> stopSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.stopSandbox(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> restartSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.restartAndAwait(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
     }
 
     @Override
