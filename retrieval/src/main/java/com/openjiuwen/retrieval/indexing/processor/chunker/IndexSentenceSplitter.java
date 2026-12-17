@@ -88,38 +88,31 @@ public class IndexSentenceSplitter extends TextSplitter {
         String lang = "auto".equalsIgnoreCase(language) ? detectLanguage(normalizedText) : language;
         String separator = "zh".equalsIgnoreCase(lang) ? "" : " ";
 
-        List<String> segments = new ArrayList<>();
-        for (String sentence : splitSentences(normalizedText, lang)) {
-            if (tokenCount(sentence) > chunkSize) {
-                segments.addAll(splitOversizedSentence(sentence, lang));
-            } else {
-                segments.add(sentence);
-            }
-        }
-
         List<String> result = new ArrayList<>();
         List<String> window = new ArrayList<>();
-        int tokenCount = 0;
-        for (String segment : segments) {
-            int segmentTokens = tokenCount(segment);
-            if (!window.isEmpty() && tokenCount + segmentTokens > chunkSize) {
-                result.add(String.join(separator, window).trim());
-                List<String> overlapWindow = new ArrayList<>();
-                int overlapTokens = 0;
-                for (int index = window.size() - 1; index >= 0; index--) {
-                    String item = window.get(index);
-                    int itemTokens = tokenCount(item);
-                    if (overlapTokens + itemTokens > chunkOverlap) {
-                        break;
-                    }
-                    overlapWindow.add(0, item);
-                    overlapTokens += itemTokens;
+        int windowTokens = 0;
+        for (String sentence : splitSentences(normalizedText, lang)) {
+            if (tokenCount(sentence) > chunkSize) {
+                // 超长句独立成块：先 flush 当前累积的短句窗口，再把拆出的子段逐个落盘，
+                // 避免超长句的残缺尾段与后续短句被错误合并进同一 chunk。
+                // flush 后清空窗口，而不是保留 overlap 尾部——超长句独立落盘，不与前后句重叠，
+                // 否则残留尾会在收尾 flush 时被重复产出为“幽灵 chunk”。
+                if (!window.isEmpty()) {
+                    result.add(String.join(separator, window).trim());
+                    window = new ArrayList<>();
+                    windowTokens = 0;
                 }
-                window = overlapWindow;
-                tokenCount = overlapTokens;
+                result.addAll(splitOversizedSentence(sentence, lang));
+                continue;
             }
-            window.add(segment.trim());
-            tokenCount += segmentTokens;
+            int sentenceTokens = tokenCount(sentence);
+            if (!window.isEmpty() && windowTokens + sentenceTokens > chunkSize) {
+                result.add(String.join(separator, window).trim());
+                window = overlapWindow(window);
+                windowTokens = sumTokens(window);
+            }
+            window.add(sentence.trim());
+            windowTokens += sentenceTokens;
         }
         if (!window.isEmpty()) {
             result.add(String.join(separator, window).trim());
@@ -133,6 +126,45 @@ public class IndexSentenceSplitter extends TextSplitter {
 
     public int getChunkOverlap() {
         return chunkOverlap;
+    }
+
+    /**
+     * Returns the trailing sentences of {@code window} whose total token count
+     * fits within {@code chunkOverlap}, in original order.
+     *
+     * @param window the sentences accumulated so far
+     * @return the overlapping tail of {@code window}, or an empty list if overlap is disabled
+     */
+    private List<String> overlapWindow(List<String> window) {
+        if (window.isEmpty() || chunkOverlap <= 0) {
+            return new ArrayList<>();
+        }
+        List<String> overlap = new ArrayList<>();
+        int overlapTokens = 0;
+        for (int index = window.size() - 1; index >= 0; index--) {
+            String item = window.get(index);
+            int itemTokens = tokenCount(item);
+            if (overlapTokens + itemTokens > chunkOverlap) {
+                break;
+            }
+            overlap.add(0, item);
+            overlapTokens += itemTokens;
+        }
+        return overlap;
+    }
+
+    /**
+     * Returns the total token count of the given sentences.
+     *
+     * @param window the sentences to sum
+     * @return the summed token count
+     */
+    private int sumTokens(List<String> window) {
+        int total = 0;
+        for (String item : window) {
+            total += tokenCount(item);
+        }
+        return total;
     }
 
     private List<String> splitOversizedSentence(String sentence, String lang) {
@@ -212,13 +244,36 @@ public class IndexSentenceSplitter extends TextSplitter {
         if (text == null || text.isBlank()) {
             return "en";
         }
+        int totalChars = text.codePointCount(0, text.length());
         int chinese = 0;
         for (int index = 0; index < text.length(); index++) {
             if (Character.UnicodeScript.of(text.charAt(index)) == Character.UnicodeScript.HAN) {
                 chinese++;
             }
         }
-        return chinese >= Math.max(1, (int) Math.ceil(text.length() * 0.1d)) ? "zh" : "en";
+        boolean isChinese = chinese >= Math.max(1, totalChars / 10);
+        if (!isChinese) {
+            isChinese = count(text, '\uFF1F') > count(text, '?')
+                    && count(text, '\uFF01') > count(text, '!');
+        }
+        return isChinese ? "zh" : "en";
+    }
+
+    /**
+     * Returns the number of occurrences of {@code target} in {@code text}.
+     *
+     * @param text   the text to scan
+     * @param target the character to count
+     * @return the occurrence count
+     */
+    private static int count(String text, char target) {
+        int value = 0;
+        for (int index = 0; index < text.length(); index++) {
+            if (text.charAt(index) == target) {
+                value++;
+            }
+        }
+        return value;
     }
 
     private static List<String> splitSentences(String text, String lang) {
