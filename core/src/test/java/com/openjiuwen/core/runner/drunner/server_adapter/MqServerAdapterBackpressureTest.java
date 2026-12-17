@@ -533,6 +533,56 @@ class MqServerAdapterBackpressureTest {
     }
 
     @Test
+    void applyBackpressure_whenPausedRecoveryStillOverLimit_staysPausedThenResumes() throws Exception {
+        AdjustableSampler sampler = new AdjustableSampler(0.95d, 0.1d);
+        BackpressureController controller = memoryPauseController(sampler, 60_000L);
+        MqServerAdapter adapter = newAdapter();
+        ManualRecoveryScheduler manual = new ManualRecoveryScheduler();
+        try {
+            setField(adapter, "active", true);
+            adapter.setBackpressureController(controller);
+            RecordingSubscription subscription = new RecordingSubscription();
+            setField(adapter, "subscription", subscription);
+            installScheduler(adapter, manual);
+
+            invokeApplyBackpressure(adapter);
+
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.PAUSED);
+            assertThat(controller.lastStatus().isPaused()).isTrue();
+            assertThat(subscription.actions).contains("pause").doesNotContain("resume");
+            assertThat(manual.delays()).containsExactly(1_000L);
+            assertThat(manual.commands()).hasSize(1);
+
+            manual.commands().get(0).run();
+
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.PAUSED);
+            assertThat(controller.lastStatus().isPaused()).isTrue();
+            assertThat(subscription.actions).containsOnly("pause");
+            assertThat(manual.delays()).containsExactly(1_000L, 1_000L);
+            assertThat(manual.commands()).hasSize(2);
+            assertThat((Object) recoveryFuture(adapter)).isNotNull();
+
+            invokeApplyBackpressure(adapter);
+            invokeApplyBackpressure(adapter);
+            assertThat(manual.delays()).containsExactly(1_000L, 1_000L);
+            assertThat(manual.commands()).hasSize(2);
+
+            sampler.memory = 0.1d;
+            manual.commands().get(1).run();
+
+            assertThat(controller.lastStatus().state()).isEqualTo(BackpressureState.NORMAL);
+            assertThat(controller.lastStatus().isPaused()).isFalse();
+            assertThat(subscription.actions.get(subscription.actions.size() - 1)).isEqualTo("resume");
+            assertThat(subscription.prefetch).isEqualTo(32);
+            assertThat((Object) recoveryFuture(adapter)).isNull();
+            assertThat(manual.delays()).containsExactly(1_000L, 1_000L);
+            assertThat(manual.commands()).hasSize(2);
+        } finally {
+            stopAdapter(adapter);
+        }
+    }
+
+    @Test
     void stop_whenRecoveryPending_cancelsBeforeItRuns() throws Exception {
         AdjustableSampler sampler = new AdjustableSampler(0.95d, 0.1d);
         BackpressureController controller = memoryPauseController(sampler, 60_000L);
