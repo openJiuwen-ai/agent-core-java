@@ -1,0 +1,26 @@
+schemaVersion: 1
+plugin:
+  id: "com.example.searchplugin"
+  version: "1.0.0"
+  domain: "demo"
+  requires:
+    packages: []
+    java: "17"
+  enable: true
+  isBundle: false
+  members: []
+  extensions:
+    - id: "main"
+      runtime: "TOOL"
+      module: "com.example.searchplugin.SearchPlugin"
+      requires: []
+classloader:
+  mode: "PARENT_FIRST_WHITELIST"
+  whitelist:
+    - "com.openjiuwen.core.events."
+    - "com.openjiuwen.core.extension."
+    - "java."
+    - "org.slf4j."
+security:
+  trustLevel: "PARTNER"
+  permissions: []

@@ -41,6 +41,31 @@ public class ToolCard extends BaseCard {
      */
     private Boolean isTrusted;
 
+    /**
+     * Whether the tool can be unloaded while the process keeps running.
+     *
+     * <p>Defaults to {@code true} because the overwhelming majority of tools are stateless wrappers.
+     * A tool that pins process-wide resources declares {@code false}, and the plugin platform then
+     * defers its removal to the next restart rather than producing a half-unloaded tool whose closures
+     * still reference a closed class loader.</p>
+     */
+    private boolean unloadable = true;
+
+    /**
+     * Whether the tool can be reloaded after being unloaded.
+     *
+     * <p>Defaults to {@code true}. Meaningful only when {@link #unloadable} is {@code true}.</p>
+     */
+    private boolean reloadable = true;
+
+    /**
+     * Owning plugin id, {@code null} for a platform built-in tool.
+     *
+     * <p>Lets unload bookkeeping attribute a tool to the plugin that contributed it, which is what makes
+     * "unload everything plugin X added" possible without a separate index.</p>
+     */
+    private String pluginId;
+
     public ToolCard() {
         super();
     }
@@ -143,6 +168,70 @@ public class ToolCard extends BaseCard {
     }
 
     /**
+     * Whether the tool can be unloaded at runtime.
+     *
+     * @return {@code true} when the tool supports runtime removal
+     */
+    public boolean isUnloadable() {
+        return unloadable;
+    }
+
+    /**
+     * Declares whether the tool can be unloaded at runtime.
+     *
+     * @param unloadable {@code false} to require a restart for removal
+     */
+    public void setUnloadable(boolean unloadable) {
+        this.unloadable = unloadable;
+    }
+
+    /**
+     * Whether the tool can be reloaded after removal.
+     *
+     * @return {@code true} when the tool supports reloading
+     */
+    public boolean isReloadable() {
+        return reloadable;
+    }
+
+    /**
+     * Declares whether the tool can be reloaded after removal.
+     *
+     * @param reloadable {@code false} to require a restart for reload
+     */
+    public void setReloadable(boolean reloadable) {
+        this.reloadable = reloadable;
+    }
+
+    /**
+     * The plugin that contributes this tool.
+     *
+     * @return the plugin id, or {@code null} for a platform built-in
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getPluginId() {
+        return pluginId;
+    }
+
+    /**
+     * Attributes this tool to a plugin.
+     *
+     * @param pluginId the plugin id, {@code null} for a platform built-in
+     */
+    public void setPluginId(String pluginId) {
+        this.pluginId = pluginId;
+    }
+
+    /**
+     * Whether removing this tool requires a process restart.
+     *
+     * @return {@code true} when the tool is not unloadable
+     */
+    public boolean requiresRestart() {
+        return !unloadable;
+    }
+
+    /**
      * Build the tool function-calling descriptor.
      *
      * @return tool information with this card's name, description, and input parameters
@@ -192,7 +281,10 @@ public class ToolCard extends BaseCard {
                 && isParallelSafe == toolCard.isParallelSafe
                 && isStateless == toolCard.isStateless
                 && isIdempotent == toolCard.isIdempotent
-                && Objects.equals(isTrusted, toolCard.isTrusted);
+                && Objects.equals(isTrusted, toolCard.isTrusted)
+                && unloadable == toolCard.unloadable
+                && reloadable == toolCard.reloadable
+                && Objects.equals(pluginId, toolCard.pluginId);
     }
 
     /**
@@ -203,7 +295,7 @@ public class ToolCard extends BaseCard {
     @Override
     public int hashCode() {
         return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent,
-                isTrusted);
+                isTrusted, unloadable, reloadable, pluginId);
     }
 
     /**
@@ -225,6 +317,9 @@ public class ToolCard extends BaseCard {
         private Boolean isStateless;
         private Boolean isIdempotent;
         private Boolean isTrusted;
+        private Boolean unloadable;
+        private Boolean reloadable;
+        private String pluginId;
 
         protected Builder() {
         }
@@ -303,6 +398,39 @@ public class ToolCard extends BaseCard {
             return this;
         }
 
+        /**
+         * Declares whether the tool can be unloaded at runtime.
+         *
+         * @param unloadable {@code false} to require a restart for removal
+         * @return this builder
+         */
+        public Builder unloadable(boolean unloadable) {
+            this.unloadable = unloadable;
+            return this;
+        }
+
+        /**
+         * Declares whether the tool can be reloaded after removal.
+         *
+         * @param reloadable {@code false} to require a restart for reload
+         * @return this builder
+         */
+        public Builder reloadable(boolean reloadable) {
+            this.reloadable = reloadable;
+            return this;
+        }
+
+        /**
+         * Attributes the tool to a plugin.
+         *
+         * @param pluginId the plugin id, {@code null} for a platform built-in
+         * @return this builder
+         */
+        public Builder pluginId(String pluginId) {
+            this.pluginId = pluginId;
+            return this;
+        }
+
         public ToolCard build() {
             ToolCard card = id == null ? new ToolCard() : new ToolCard(id, name, description);
             card.setName(name);
@@ -320,6 +448,15 @@ public class ToolCard extends BaseCard {
             }
             if (isTrusted != null) {
                 card.setTrusted(isTrusted);
+            }
+            if (unloadable != null) {
+                card.setUnloadable(unloadable);
+            }
+            if (reloadable != null) {
+                card.setReloadable(reloadable);
+            }
+            if (pluginId != null) {
+                card.setPluginId(pluginId);
             }
             return card;
         }
