@@ -31,6 +31,7 @@ public final class Rails {
         EVENT_METHOD_MAP.put(AgentCallbackEvent.ON_TOOL_EXCEPTION, "on_tool_exception");
         EVENT_METHOD_MAP.put(AgentCallbackEvent.BEFORE_TASK_ITERATION, "before_task_iteration");
         EVENT_METHOD_MAP.put(AgentCallbackEvent.AFTER_TASK_ITERATION, "after_task_iteration");
+        EVENT_METHOD_MAP.put(AgentCallbackEvent.ON_USER_MESSAGE, "on_user_message");
     }
 
     private Rails() {
