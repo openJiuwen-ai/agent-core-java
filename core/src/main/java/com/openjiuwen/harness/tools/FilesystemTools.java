@@ -6,6 +6,9 @@ package com.openjiuwen.harness.tools;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.sysop.BaseFsOperation;
+import com.openjiuwen.core.sysop.OperationMode;
+import com.openjiuwen.core.sysop.SysOperation;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +35,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -269,14 +273,29 @@ public final class FilesystemTools {
         private final String workspaceRoot;
         private final boolean enableImageMultimodal;
 
+        private final java.util.function.Supplier<SysOperation> sandbox;
+
         public ReadFileTool(String workspaceRoot) {
             this(workspaceRoot, true);
         }
 
         public ReadFileTool(String workspaceRoot, boolean enableImageMultimodal) {
+            this(workspaceRoot, enableImageMultimodal, () -> null);
+        }
+
+        /**
+         * Reads from the active skill sandbox when available.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param isImageMultimodalEnabled whether to attach image inputs
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public ReadFileTool(String workspaceRoot, boolean isImageMultimodalEnabled,
+                            java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("read_file", "ReadFileTool", "Read a UTF-8 file from the workspace."));
             this.workspaceRoot = workspaceRoot;
-            this.enableImageMultimodal = enableImageMultimodal;
+            this.enableImageMultimodal = isImageMultimodalEnabled;
+            this.sandbox = sandbox;
         }
 
         public boolean isEnableImageMultimodal() {
@@ -285,13 +304,49 @@ public final class FilesystemTools {
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
-            Path path = resolveWorkspacePath(workspaceRoot, requiredString(inputs, "file_path"));
+            String requested = requiredString(inputs, "file_path");
+            try {
+                var target = sandbox.get();
+                if (target != null) {
+                    return readSandboxFile(target, requested);
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException | IOException failure) {
+                return ToolOutput.failure("Sandbox read failed: " + requested + " (" + failure + ")");
+            }
+            Path path = resolveWorkspacePath(workspaceRoot, requested);
             String extension = fileExtension(path);
             if (IMAGE_EXTENSIONS.contains(extension)) {
                 return readImage(path, extension);
             }
             String content = Files.readString(path, StandardCharsets.UTF_8);
             return ToolOutput.success(Map.of("file_path", path.toString(), "content", content));
+        }
+
+        private Object readSandboxFile(SysOperation target, String requested) throws IOException {
+            var fs = target.fs();
+            if (fs == null || fs.getMode() != OperationMode.SANDBOX) {
+                return ToolOutput.failure("Sandbox filesystem is unavailable");
+            }
+            String extension = fileExtension(Path.of(requested));
+            boolean isImage = IMAGE_EXTENSIONS.contains(extension);
+            var mode = isImage ? BaseFsOperation.FileMode.BYTES
+                    : BaseFsOperation.FileMode.TEXT;
+            var result = fs.readFile(requested, mode, null, null, null, null, 0, null).join();
+            if (result == null || result.getCode() != 0 || result.getData() == null
+                    || result.getData().getContent() == null) {
+                return ToolOutput.failure("Sandbox read failed: " + requested);
+            }
+            Object content = result.getData().getContent();
+            if (isImage) {
+                if (content instanceof byte[] bytes) {
+                    return renderImage(Path.of(requested), extension, bytes);
+                }
+                if (content instanceof String encoded) {
+                    return renderImage(Path.of(requested), extension, Base64.getDecoder().decode(encoded));
+                }
+                return ToolOutput.failure("Unexpected sandbox image content: " + requested);
+            }
+            return ToolOutput.success(Map.of("file_path", requested, "content", content));
         }
 
         /**
@@ -312,7 +367,10 @@ public final class FilesystemTools {
          * @throws IOException when the file cannot be read
          */
         private Object readImage(Path path, String extension) throws IOException {
-            byte[] raw = Files.readAllBytes(path);
+            return renderImage(path, extension, Files.readAllBytes(path));
+        }
+
+        private Object renderImage(Path path, String extension, byte[] raw) throws IOException {
             if (raw.length == 0) {
                 // 对齐 Python：空文件才是真正的错误，解码失败一律退回原始字节。
                 return ToolOutput.failure("Image file is empty: " + path);

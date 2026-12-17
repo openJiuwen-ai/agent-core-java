@@ -5,12 +5,14 @@
 package com.openjiuwen.harness.schema.config;
 
 import com.openjiuwen.core.context.schema.ContextEngineConfig;
-import com.openjiuwen.core.sysop.SysOperation;
+import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
 import com.openjiuwen.core.session.checkpointer.step.StepCheckpointPolicy;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillRepository;
+import com.openjiuwen.core.singleagent.skills.repository.SkillSandboxConfig;
+import com.openjiuwen.core.sysop.SysOperation;
 import com.openjiuwen.harness.kvcache.KVCacheSubagentLifecycle;
 import com.openjiuwen.harness.schema.AgentMode;
 import com.openjiuwen.harness.security.ToolPermissionHost;
-import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
 
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
@@ -83,6 +85,9 @@ public class DeepAgentConfig {
     private List<Map<String, Object>> extraPromptSections = new ArrayList<>();
     @Builder.Default
     private List<String> skillDirectories = new ArrayList<>();
+    @Builder.Default
+    private List<RemoteSkillRepository> remoteSkillRepositories = new ArrayList<>();
+    private SkillSandboxConfig skillSandbox;
     @Builder.Default
     private String skillMode = "auto_list";
     private Object model;

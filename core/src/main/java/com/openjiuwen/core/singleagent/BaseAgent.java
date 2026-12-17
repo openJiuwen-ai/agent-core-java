@@ -21,6 +21,7 @@ import com.openjiuwen.core.operator.toolgroup.ToolGroupManager;
 import com.openjiuwen.core.runner.base.Result;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.session.SessionContextHolder;
 import com.openjiuwen.core.session.stream.StreamMode;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptException;
 import com.openjiuwen.core.singleagent.rail.AgentCallback;
@@ -37,6 +38,11 @@ import com.openjiuwen.core.singleagent.skills.SkillManager;
 import com.openjiuwen.core.singleagent.skills.SkillToolBinding;
 import com.openjiuwen.core.singleagent.skills.SkillToolRegistry;
 import com.openjiuwen.core.singleagent.skills.SkillUtil;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillInstallation.Source;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillInstallation;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillRepository;
+import com.openjiuwen.core.singleagent.skills.repository.SkillSandboxConfig;
+import com.openjiuwen.core.singleagent.skills.repository.SkillSandboxTarget;
 
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -80,6 +86,7 @@ public abstract class BaseAgent implements AgentCallbackFirer {
     private final AgentCallbackManager agentCallbackManager;
     private final SkillToolRegistry skillToolRegistry;
     private final ToolGroupManager toolGroupManager;
+    private final RemoteSkillInstallation remoteSkills = new RemoteSkillInstallation(this::installRemoteSkills);
     private volatile SkillUtil skillUtil;
     private final Object skillUtilLock = new Object();
     private Object config;
@@ -101,6 +108,8 @@ public abstract class BaseAgent implements AgentCallbackFirer {
         this.agentCallbackManager = new AgentCallbackManager(card.getId());
         this.skillToolRegistry = new SkillToolRegistry();
         this.toolGroupManager = new ToolGroupManager();
+        this.abilityManager.setSandboxOperation(
+                session -> remoteSkills.currentTarget(session).map(SkillSandboxTarget::operation).orElse(null));
         this.abilityManager.setToolAvailabilityChecker(createDefaultToolAvailabilityChecker());
         lazyInitSkill();
     }
@@ -210,7 +219,10 @@ public abstract class BaseAgent implements AgentCallbackFirer {
                 "SKILL.md".equalsIgnoreCase(relativePath)
                         ? SkillDocumentLoader.readMainDocument(skill, skillConfig)
                         : SkillDocumentLoader.readRelativeDocument(skill, relativePath, skillConfig);
-        return content.<Map<String, Object>>map(value -> Map.of("content", value))
+        Optional<String> directory = executionDirectory(skill, SessionContextHolder.getCurrentSession());
+        return content.<Map<String, Object>>map(value -> directory
+                .<Map<String, Object>>map(path -> Map.of("content", value, "skill_directory", path))
+                .orElseGet(() -> Map.of("content", value)))
                 .orElseGet(() -> Map.of("error", "Document not found: " + relativePath));
     }
 
@@ -266,10 +278,23 @@ public abstract class BaseAgent implements AgentCallbackFirer {
         if (skillUtil == null) {
             return Optional.empty();
         }
+        if (skillPath.isPresent()) {
+            for (Skill item : skillUtil.getSkillManager().getAll()) {
+                boolean isMatch = executionDirectory(item, SessionContextHolder.getCurrentSession())
+                        .filter(dir -> dir.equals(skillPath.get()) || (dir + "/SKILL.md").equals(skillPath.get()))
+                        .isPresent();
+                if (isMatch) {
+                    return Optional.of(item).filter(s -> skillName.map(s.getName()::equals).orElse(true))
+                            .filter(s -> skillId.map(id -> id.equals(s.getId())).orElse(true));
+                }
+            }
+        }
         if (skillId.isPresent() || skillPath.isPresent()) {
             return skillUtil
                     .getSkillManager()
                     .getExplicitSkill(skillId.orElse(null), skillPath.orElse(null))
+                    .filter(item -> skillPath.isEmpty() || executionDirectory(item,
+                            SessionContextHolder.getCurrentSession()).isEmpty())
                     .filter(
                             skill ->
                                     skillName
@@ -323,6 +348,105 @@ public abstract class BaseAgent implements AgentCallbackFirer {
                 local.setSysOperationId(sysOperationId);
             }
         }
+    }
+
+    /**
+     * Configures the complete remote selection for the next prepare or refresh.
+     *
+     * @param repositories the remote sources in selection order
+     */
+    public void setSkillRepositories(List<RemoteSkillRepository> repositories) {
+        remoteSkills.configure(repositories);
+    }
+
+    /**
+     * Configures a fixed or session-specific sandbox for remote skills.
+     *
+     * @param sandbox target configuration, or null for host-only operation
+     */
+    public void setSkillSandbox(SkillSandboxConfig sandbox) {
+        remoteSkills.configureSandbox(sandbox);
+    }
+
+    /**
+     * Installs the current host selection into an authorized sandbox.
+     *
+     * @param target concrete sandbox authorized by the application
+     * @return completion after target files are verified
+     */
+    public CompletionStage<Void> ensureSkillsInstalledAsync(SkillSandboxTarget target) {
+        return remoteSkills.ensure(target);
+    }
+
+    /**
+     * Checks whether remote Skill execution resolves the sandbox per session.
+     *
+     * @return true when the active configuration uses per-session targets
+     */
+    protected boolean usesSessionSkillTargets() {
+        return remoteSkills.usesSessionTargets();
+    }
+
+    /**
+     * Looks up the sandbox path for this skill.
+     *
+     * @param skill skill registered with the agent
+     * @param session current session context
+     * @return the execution path when the skill has a sandbox installation
+     */
+    protected Optional<String> executionDirectory(Skill skill, Object session) {
+        return remoteSkills.executionDirectory(skill.getDirectory(), session);
+    }
+
+    /**
+     * Configures a single remote skill repository.
+     *
+     * @param repository remote source to prepare
+     */
+    public void setSkillRepository(RemoteSkillRepository repository) {
+        setSkillRepositories(List.of(repository));
+    }
+
+    /**
+     * Prepares and installs the currently selected remote skills.
+     *
+     * @return completion when the agent can use the selected skills
+     */
+    public CompletionStage<Void> prepareSkillsAsync() {
+        return remoteSkills.prepare(false);
+    }
+
+    /**
+     * Checks the remote and installs changes at an application-controlled idle point.
+     *
+     * @return completion after the updated selection is installed
+     */
+    public CompletionStage<Void> refreshSkillsAsync() {
+        return remoteSkills.prepare(true);
+    }
+
+    private void installRemoteSkills(List<Source> previous, List<Source> candidate,
+            boolean isSandbox) throws IOException {
+        lazyInitSkill();
+        if (skillUtil == null) {
+            throw new IllegalStateException("sys_operation_id is required before installing remote skills");
+        }
+        if (isSandbox) {
+            synchronized (skillUtilLock) {
+                var current = abilityManager.getTools().get("skill_tool");
+                if (current == null || "skill_tool".equals(current.getId())) {
+                    // The legacy global tool may close over another agent's registry.
+                    ToolCard scoped = skillMetaToolCard();
+                    scoped.setStateless(false);
+                    abilityManager.remove("skill_tool");
+                    abilityManager.addAbility(scoped, new LocalFunction(scoped, this::invokeSkillMetaTool));
+                    isSkillMetaToolRegistered = true;
+                }
+            }
+        }
+        ensureSkillMetaToolRegistered();
+        skillUtil.getSkillManager().installRemoteSkills(previous, candidate, isSandbox,
+                skill -> registerSkill(skill.name(), skill.directory().getParent()).toCompletableFuture().join());
     }
 
     protected SkillUtil createSkillUtil(String sysOperationId) {
@@ -935,6 +1059,13 @@ public abstract class BaseAgent implements AgentCallbackFirer {
             return Optional.empty();
         }
         for (Skill skill : skillUtil.getSkillManager().getAll()) {
+            Optional<String> target = executionDirectory(skill, SessionContextHolder.getCurrentSession());
+            if (target.isPresent()) {
+                if ((target.get() + "/SKILL.md").equals(documentPath)) {
+                    return Optional.of(skill.getName());
+                }
+                continue;
+            }
             Path skillDirectory = normalizePath(skill.getDirectory()).orElse(null);
             if (skillDirectory == null) {
                 continue;
@@ -973,6 +1104,8 @@ public abstract class BaseAgent implements AgentCallbackFirer {
     public void setAbilityManager(AbilityManager abilityManager) {
         this.abilityManager =
                 abilityManager == null ? new AbilityManager(card.getId()) : abilityManager;
+        this.abilityManager.setSandboxOperation(
+                session -> remoteSkills.currentTarget(session).map(SkillSandboxTarget::operation).orElse(null));
         this.abilityManager.setToolAvailabilityChecker(createDefaultToolAvailabilityChecker());
         this.isSkillMetaToolRegistered = false;
         ensureSkillMetaToolRegistered();
