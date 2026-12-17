@@ -104,6 +104,34 @@ class DeepSeekModelClientTest {
                 null, null, 5, true, false, null, null, Map.of())).isNull();
     }
 
+    @Test
+    void excludeSwitchDropsStoredReasoningButKeepsDeepSeekEmptyPlaceholder() {
+        ModelClientConfig config = clientConfig();
+        config.setExcludeHistoryReasoningContent(true);
+        DeepSeekModelClient client = new DeepSeekModelClient(requestConfig(), config);
+
+        AssistantMessage history = AssistantMessage.builder()
+                .content("")
+                .reasoningContent("private thinking")
+                .toolCalls(List.of(ToolCall.builder()
+                        .id("call-1")
+                        .type("function")
+                        .name("search")
+                        .arguments("{\"query\":\"deepseek\"}")
+                        .build()))
+                .build();
+
+        Map<String, Object> params = client.buildRequestParams(
+                List.of(history, new UserMessage("question")),
+                null, null, null, null, null, null, false, Map.of());
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> messages = (List<Map<String, Object>>) params.get("messages");
+        assertThat(messages.get(0)).containsEntry("reasoning_content", "");
+        assertThat(messages.get(0)).containsKey("tool_calls");
+        assertThat(messages.get(1)).doesNotContainKey("reasoning_content");
+    }
+
     private static ModelRequestConfig requestConfig() {
         return ModelRequestConfig.builder().modelName("deepseek-chat").build();
     }

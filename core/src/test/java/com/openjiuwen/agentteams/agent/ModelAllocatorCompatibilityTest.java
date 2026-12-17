@@ -102,6 +102,41 @@ class ModelAllocatorCompatibilityTest {
     }
 
     @Test
+    void modelPoolEntryShouldBindHistoryReasoningSwitchFromClientMetadata() {
+        ModelPoolEntry excludeEntry = ModelPoolEntry.builder().modelName("gpt-4").provider("OpenAI")
+                .apiKey("real-key").apiBaseUrl("http://real")
+                .metadata(Map.of("client",
+                        Map.of("exclude_history_reasoning_content", true)))
+                .build();
+        assertThat(excludeEntry.toTeamModelConfig().modelClientConfig().shouldExcludeHistoryReasoningContent())
+                .isTrue();
+
+        ModelPoolEntry camelCaseEntry = ModelPoolEntry.builder().modelName("gpt-4").provider("OpenAI")
+                .apiKey("real-key").apiBaseUrl("http://real")
+                .metadata(Map.of("client",
+                        Map.of("excludeHistoryReasoningContent", true)))
+                .build();
+        assertThat(camelCaseEntry.toTeamModelConfig().modelClientConfig().shouldExcludeHistoryReasoningContent())
+                .isTrue();
+
+        ModelPoolEntry includeAliasEntry = ModelPoolEntry.builder().modelName("gpt-4").provider("OpenAI")
+                .apiKey("real-key").apiBaseUrl("http://real")
+                .metadata(Map.of("client",
+                        Map.of("include_history_reasoning_content", false)))
+                .build();
+        assertThat(includeAliasEntry.toTeamModelConfig().modelClientConfig().shouldExcludeHistoryReasoningContent())
+                .isTrue();
+
+        ModelPoolEntry defaultEntry = ModelPoolEntry.builder().modelName("gpt-4").provider("OpenAI")
+                .apiKey("real-key").apiBaseUrl("http://real")
+                .metadata(Map.of("client",
+                        Map.of("verify_ssl", false)))
+                .build();
+        assertThat(defaultEntry.toTeamModelConfig().modelClientConfig().shouldExcludeHistoryReasoningContent())
+                .isFalse();
+    }
+
+    @Test
     void resolveMemberModelShouldUseLivePoolAndClampOutOfRangeIndex() {
         TeamAgentSpec spec = TeamAgentSpec.builder().name("team").modelPool(List.of(poolEntry("gpt-4", "http://a1"),
                 poolEntry("gpt-4", "http://a2"), poolEntry("claude", "http://c1"))).build();

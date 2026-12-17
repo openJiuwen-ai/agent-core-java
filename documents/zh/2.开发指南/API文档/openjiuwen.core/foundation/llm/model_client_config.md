@@ -17,6 +17,7 @@ Java 对应包：`com.openjiuwen.core.foundation.llm`
 - `ssl_cert`：可选的自定义证书路径。
 - `custom_headers`：附加 HTTP 头。
 - `http_version`：可选的 HTTP 协议版本。
+- `exclude_history_reasoning_content`：是否在请求中排除历史 assistant 消息的 `reasoning_content`（思考内容）。默认值为 `false`，即保持既有行为，把上下文中历史工具调用轮次的思考内容随请求回传给模型；配置为 `true` 后，带 `tool_calls` 的历史 assistant 消息不再携带 `reasoning_content` 字段，可降低多轮工具调用场景下的上下文占用与 token 消耗。该开关只影响对外请求，不影响当前轮模型返回的思考内容解析，也不影响上下文中思考内容的保存。
 
 ## http_version
 
@@ -41,6 +42,7 @@ ModelClientConfig config = ModelClientConfig.builder()
         .apiBase("https://api.openai.com/v1")
         .verifySsl(true)
         .httpVersion(ModelHttpVersion.HTTP_1_1)
+        .excludeHistoryReasoningContent(true)
         .build();
 ```
 
@@ -52,9 +54,30 @@ JSON 配置示例：
   "api_key": "sk-xxx",
   "api_base": "https://api.openai.com/v1",
   "verify_ssl": true,
-  "http_version": "HTTP_1_1"
+  "http_version": "HTTP_1_1",
+  "exclude_history_reasoning_content": true
 }
 ```
+
+## 历史思考内容回传开关
+
+带思考能力的模型（如 DeepSeek-R1）会在 assistant 消息中返回 `reasoning_content`（思考内容）。多轮工具调用（ReAct 模式）时，每一轮的思考内容都会随消息保存进上下文，后续每轮请求默认原样回传给模型。
+
+该行为由 `exclude_history_reasoning_content` 控制：
+
+- 默认 `false`：保持与历史版本一致，历史思考内容随请求回传。部分模型服务依赖该字段做缓存命中或上下文连贯性，关闭前请确认所使用的模型服务行为。
+- 配置 `true`：历史 assistant 消息不再携带 `reasoning_content`，随工具调用轮数增加的上下文与 token 消耗可显著降低。
+
+反义别名 `include_history_reasoning_content`（默认 `true`）也可用于同一开关：配置为 `false` 等价于 `exclude_history_reasoning_content=true`。两个键同时出现时，以 `exclude_history_reasoning_content` 为准。
+
+DeepSeek 客户端有协议要求：assistant 消息必须携带 `reasoning_content` 字段（可为空字符串）。排除开关只去除实际存储的思考内容，保留该空占位，因此对 DeepSeek 服务的请求格式不受影响。
+
+该开关可通过 `ModelClientConfig` 的 builder、setter、JSON 反序列化以及 YAML/KV 配置源使用：
+
+- `ModelConfigMapper.toClientConfig`：支持 `exclude_history_reasoning_content` / `excludeHistoryReasoningContent` 键。
+- `LlmClientFactory`：支持上述两个键及 `include_history_reasoning_content` / `includeHistoryReasoningContent`。
+- AgentTeams `ModelPoolEntry.metadata.client`：支持上述四个键。
+- `BaseModelInfo.extraFields`（legacy Reasoner 路径）：在 extraFields 中写入 `exclude_history_reasoning_content` 键会被移入客户端配置并生效，不会泄漏进请求参数。
 
 ## SSL 配置语义
 

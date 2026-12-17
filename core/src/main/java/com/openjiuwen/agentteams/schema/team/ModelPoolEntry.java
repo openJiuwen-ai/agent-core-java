@@ -135,6 +135,18 @@ public class ModelPoolEntry {
                     }
                 }
                 case "ssl_cert", "sslCert" -> builder.sslCert(asString(value));
+                case "exclude_history_reasoning_content", "excludeHistoryReasoningContent" -> {
+                    Boolean isExcludeHistoryReasoning = asBoolean(value);
+                    if (isExcludeHistoryReasoning != null) {
+                        builder.excludeHistoryReasoningContent(isExcludeHistoryReasoning);
+                    }
+                }
+                case "include_history_reasoning_content", "includeHistoryReasoningContent" -> {
+                    Boolean isIncludeHistoryReasoning = asBoolean(value);
+                    if (Boolean.FALSE.equals(isIncludeHistoryReasoning)) {
+                        builder.excludeHistoryReasoningContent(true);
+                    }
+                }
                 case "headers" -> {
                     if (value instanceof Map<?, ?> headers) {
                         Map<String, Object> normalizedHeaders = new LinkedHashMap<>();

@@ -176,6 +176,24 @@ public abstract class BaseModelClient implements Model.ModelClient {
      */
     @SuppressWarnings("unchecked")
     protected static List<Map<String, Object>> convertMessagesToDict(Object messages) {
+        return convertMessagesToDict(messages, null);
+    }
+
+    /**
+     * Convert messages to OpenAI-compatible maps with an optional history-reasoning switch.
+     *
+     * <p>Reasoning models return their chain-of-thought as {@code reasoning_content}. When
+     * such assistant messages (with {@code tool_calls}) accumulate in the agent context,
+     * echoing that content back on every subsequent request grows tokens per turn. When
+     * {@code modelClientConfig} excludes history reasoning content, the outgoing
+     * {@code reasoning_content} field is omitted for assistant messages.</p>
+     *
+     * @param messages string, list of messages, or list of maps
+     * @param config client configuration controlling the history reasoning echo, nullable
+     * @return converted message maps
+     */
+    @SuppressWarnings("unchecked")
+    protected static List<Map<String, Object>> convertMessagesToDict(Object messages, ModelClientConfig config) {
         if (!isPythonTruthy(messages)) {
             throw ErrorHelper.buildError(
                     StatusCode.MODEL_INVOKE_PARAM_ERROR,
@@ -218,7 +236,8 @@ public abstract class BaseModelClient implements Model.ModelClient {
                     toolCallsList.add(toolCallMap);
                 }
                 msgDict.put("tool_calls", toolCallsList);
-                if (isPythonTruthy(assistantMessage.getReasoningContent())) {
+                boolean excludeHistoryReasoning = config != null && config.shouldExcludeHistoryReasoningContent();
+                if (!excludeHistoryReasoning && isPythonTruthy(assistantMessage.getReasoningContent())) {
                     msgDict.put("reasoning_content", assistantMessage.getReasoningContent());
                 }
             }
@@ -297,7 +316,7 @@ public abstract class BaseModelClient implements Model.ModelClient {
         }
 
         List<Map<String, Object>> messagesDict =
-                fallbackInvalidToolCallArguments(convertMessagesToDict(messages));
+                fallbackInvalidToolCallArguments(convertMessagesToDict(messages, modelClientConfig));
         String resolvedModel = isPythonTruthy(model)
                 ? model
                 : modelConfig == null ? null : modelConfig.getModelName();
