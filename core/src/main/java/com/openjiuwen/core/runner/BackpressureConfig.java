@@ -209,13 +209,13 @@ public class BackpressureConfig {
         result = result * prime + (isEnabled ? 79 : 97);
         result = result * prime + maxParallelAgents;
         long memoryBits = Double.doubleToLongBits(memoryUsageThreshold);
-        result = result * prime + (int) (memoryBits >>> 32 ^ memoryBits);
+        result = result * prime + (int) ((memoryBits >>> 32) ^ memoryBits);
         long cpuBits = Double.doubleToLongBits(cpuLoadThreshold);
-        result = result * prime + (int) (cpuBits >>> 32 ^ cpuBits);
+        result = result * prime + (int) ((cpuBits >>> 32) ^ cpuBits);
         result = result * prime + maxQueueDepth;
         result = result * prime + normalPrefetch;
         result = result * prime + throttledPrefetch;
-        result = result * prime + (int) (sustainedOverloadMillis >>> 32 ^ sustainedOverloadMillis);
+        result = result * prime + (int) ((sustainedOverloadMillis >>> 32) ^ sustainedOverloadMillis);
         return result;
     }
 
@@ -240,19 +240,19 @@ public class BackpressureConfig {
     public static class BackpressureConfigBuilder {
         private boolean isEnabledSet;
         private boolean isEnabledValue;
-        private boolean maxParallelAgentsSet;
+        private boolean isMaxParallelAgentsSet;
         private int maxParallelAgentsValue;
-        private boolean memoryUsageThresholdSet;
+        private boolean isMemoryUsageThresholdSet;
         private double memoryUsageThresholdValue;
-        private boolean cpuLoadThresholdSet;
+        private boolean isCpuLoadThresholdSet;
         private double cpuLoadThresholdValue;
-        private boolean maxQueueDepthSet;
+        private boolean isMaxQueueDepthSet;
         private int maxQueueDepthValue;
-        private boolean normalPrefetchSet;
+        private boolean isNormalPrefetchSet;
         private int normalPrefetchValue;
-        private boolean throttledPrefetchSet;
+        private boolean isThrottledPrefetchSet;
         private int throttledPrefetchValue;
-        private boolean sustainedOverloadMillisSet;
+        private boolean isSustainedOverloadMillisSet;
         private long sustainedOverloadMillisValue;
 
         BackpressureConfigBuilder() {
@@ -280,7 +280,7 @@ public class BackpressureConfig {
         @JsonProperty("max_parallel_agents")
         public BackpressureConfigBuilder maxParallelAgents(int maxParallelAgents) {
             this.maxParallelAgentsValue = maxParallelAgents;
-            this.maxParallelAgentsSet = true;
+            this.isMaxParallelAgentsSet = true;
             return this;
         }
 
@@ -293,7 +293,7 @@ public class BackpressureConfig {
         @JsonProperty("memory_usage_threshold")
         public BackpressureConfigBuilder memoryUsageThreshold(double memoryUsageThreshold) {
             this.memoryUsageThresholdValue = memoryUsageThreshold;
-            this.memoryUsageThresholdSet = true;
+            this.isMemoryUsageThresholdSet = true;
             return this;
         }
 
@@ -306,7 +306,7 @@ public class BackpressureConfig {
         @JsonProperty("cpu_load_threshold")
         public BackpressureConfigBuilder cpuLoadThreshold(double cpuLoadThreshold) {
             this.cpuLoadThresholdValue = cpuLoadThreshold;
-            this.cpuLoadThresholdSet = true;
+            this.isCpuLoadThresholdSet = true;
             return this;
         }
 
@@ -319,7 +319,7 @@ public class BackpressureConfig {
         @JsonProperty("max_queue_depth")
         public BackpressureConfigBuilder maxQueueDepth(int maxQueueDepth) {
             this.maxQueueDepthValue = maxQueueDepth;
-            this.maxQueueDepthSet = true;
+            this.isMaxQueueDepthSet = true;
             return this;
         }
 
@@ -332,7 +332,7 @@ public class BackpressureConfig {
         @JsonProperty("normal_prefetch")
         public BackpressureConfigBuilder normalPrefetch(int normalPrefetch) {
             this.normalPrefetchValue = normalPrefetch;
-            this.normalPrefetchSet = true;
+            this.isNormalPrefetchSet = true;
             return this;
         }
 
@@ -345,7 +345,7 @@ public class BackpressureConfig {
         @JsonProperty("throttled_prefetch")
         public BackpressureConfigBuilder throttledPrefetch(int throttledPrefetch) {
             this.throttledPrefetchValue = throttledPrefetch;
-            this.throttledPrefetchSet = true;
+            this.isThrottledPrefetchSet = true;
             return this;
         }
 
@@ -358,7 +358,7 @@ public class BackpressureConfig {
         @JsonProperty("sustained_overload_millis")
         public BackpressureConfigBuilder sustainedOverloadMillis(long sustainedOverloadMillis) {
             this.sustainedOverloadMillisValue = sustainedOverloadMillis;
-            this.sustainedOverloadMillisSet = true;
+            this.isSustainedOverloadMillisSet = true;
             return this;
         }
 
@@ -368,41 +368,15 @@ public class BackpressureConfig {
          * @return a configuration with the values set on this builder
          */
         public BackpressureConfig build() {
-            boolean isEnabledValue = this.isEnabledValue;
-            if (!this.isEnabledSet) {
-                isEnabledValue = true;
-            }
-            int maxParallelAgentsValue = this.maxParallelAgentsValue;
-            if (!this.maxParallelAgentsSet) {
-                maxParallelAgentsValue = 128;
-            }
-            double memoryUsageThresholdValue = this.memoryUsageThresholdValue;
-            if (!this.memoryUsageThresholdSet) {
-                memoryUsageThresholdValue = 0.85d;
-            }
-            double cpuLoadThresholdValue = this.cpuLoadThresholdValue;
-            if (!this.cpuLoadThresholdSet) {
-                cpuLoadThresholdValue = 0.90d;
-            }
-            int maxQueueDepthValue = this.maxQueueDepthValue;
-            if (!this.maxQueueDepthSet) {
-                maxQueueDepthValue = 4096;
-            }
-            int normalPrefetchValue = this.normalPrefetchValue;
-            if (!this.normalPrefetchSet) {
-                normalPrefetchValue = 32;
-            }
-            int throttledPrefetchValue = this.throttledPrefetchValue;
-            if (!this.throttledPrefetchSet) {
-                throttledPrefetchValue = 2;
-            }
-            long sustainedOverloadMillisValue = this.sustainedOverloadMillisValue;
-            if (!this.sustainedOverloadMillisSet) {
-                sustainedOverloadMillisValue = 3000L;
-            }
-            return new BackpressureConfig(isEnabledValue, maxParallelAgentsValue, memoryUsageThresholdValue,
-                    cpuLoadThresholdValue,
-                    maxQueueDepthValue, normalPrefetchValue, throttledPrefetchValue, sustainedOverloadMillisValue);
+            return new BackpressureConfig(
+                    isEnabledSet ? isEnabledValue : true,
+                    isMaxParallelAgentsSet ? maxParallelAgentsValue : 128,
+                    isMemoryUsageThresholdSet ? memoryUsageThresholdValue : 0.85d,
+                    isCpuLoadThresholdSet ? cpuLoadThresholdValue : 0.90d,
+                    isMaxQueueDepthSet ? maxQueueDepthValue : 4096,
+                    isNormalPrefetchSet ? normalPrefetchValue : 32,
+                    isThrottledPrefetchSet ? throttledPrefetchValue : 2,
+                    isSustainedOverloadMillisSet ? sustainedOverloadMillisValue : 3000L);
         }
 
         @Override
