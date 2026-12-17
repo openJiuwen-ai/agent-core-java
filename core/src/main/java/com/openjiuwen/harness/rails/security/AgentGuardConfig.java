@@ -44,7 +44,6 @@ import java.util.Set;
  * @since 0.1.19
  */
 public final class AgentGuardConfig {
-
     /** Reject strategy that replaces the user message and still calls the model. */
     public static final String STRATEGY_PROMPT = "prompt";
 

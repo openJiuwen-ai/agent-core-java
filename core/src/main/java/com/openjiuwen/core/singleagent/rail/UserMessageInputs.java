@@ -26,7 +26,6 @@ import java.util.List;
  * @since 0.1.19
  */
 public class UserMessageInputs implements EventInputs {
-
     /** Source of a new round's query or a follow-up. */
     public static final String SOURCE_QUERY = "query";
 

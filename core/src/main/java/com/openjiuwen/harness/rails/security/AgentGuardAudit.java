@@ -29,7 +29,6 @@ import java.util.Map;
  * @since 0.1.19
  */
 final class AgentGuardAudit {
-
     /** Audit result when the defense blocked or rewrote something. */
     static final String RESULT_BLOCKED = "blocked";
 
