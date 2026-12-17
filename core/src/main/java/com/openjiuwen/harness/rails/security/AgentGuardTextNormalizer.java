@@ -19,7 +19,6 @@ import java.util.Set;
  * @since 0.1.19
  */
 final class AgentGuardTextNormalizer {
-
     /** Invisible or control code points removed before matching. */
     private static final Set<Integer> INVISIBLE_CODE_POINTS = Set.of(
             0x00AD, 0x034F, 0x061C, 0x180B, 0x180C, 0x180D, 0x180E, 0x180F,
@@ -101,16 +100,16 @@ final class AgentGuardTextNormalizer {
             return "";
         }
         StringBuilder builder = new StringBuilder(text.length());
-        boolean pendingSpace = false;
+        boolean isPendingSpace = false;
         for (int index = 0; index < text.length(); index++) {
             char current = text.charAt(index);
             if (Character.isWhitespace(current)) {
-                pendingSpace = builder.length() > 0;
+                isPendingSpace = builder.length() > 0;
                 continue;
             }
-            if (pendingSpace) {
+            if (isPendingSpace) {
                 builder.append(REGEX_WHITESPACE);
-                pendingSpace = false;
+                isPendingSpace = false;
             }
             builder.append(current);
         }

@@ -26,7 +26,6 @@ import java.util.regex.PatternSyntaxException;
  * @since 0.1.19
  */
 final class AgentGuardPatterns {
-
     private static final LoggerProtocol LOGGER = Loggers.COMMON;
 
     private static final int FLAGS = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE | Pattern.DOTALL;

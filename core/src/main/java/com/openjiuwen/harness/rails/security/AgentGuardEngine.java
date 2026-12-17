@@ -25,7 +25,6 @@ import java.util.regex.Pattern;
  * @since 0.1.19
  */
 final class AgentGuardEngine {
-
     private static final String REASON_DIRECT_SECRET = "direct-secret-exfiltration";
     private static final String REASON_CHAIN = "high-confidence-chain";
 
@@ -98,7 +97,7 @@ final class AgentGuardEngine {
             patternsByFlag.put(rule.flag(), new ArrayList<>(rule.patterns()));
         }
         for (AgentGuardConfig.UserRiskOverride override : config.getUserRiskOverrides()) {
-            if (override.disabled()) {
+            if (override.isDisabled()) {
                 patternsByFlag.remove(override.flag());
                 continue;
             }
@@ -173,9 +172,9 @@ final class AgentGuardEngine {
             return flags;
         }
         String normalized = AgentGuardTextNormalizer.stripInvisible(body);
-        boolean tooLong = normalized.length() > AgentGuardRules.MAX_OBFUSCATION_TEXT_CHARS;
+        boolean isTooLong = normalized.length() > AgentGuardRules.MAX_OBFUSCATION_TEXT_CHARS;
         for (CompiledFlag flag : scriptFlags) {
-            if (tooLong && AgentGuardRules.FLAG_COMMAND_OBFUSCATION.equals(flag.flag())) {
+            if (isTooLong && AgentGuardRules.FLAG_COMMAND_OBFUSCATION.equals(flag.flag())) {
                 flags.add(flag.flag());
                 continue;
             }
@@ -350,11 +349,11 @@ final class AgentGuardEngine {
     /**
      * Outcome of the rule 3 chain review.
      *
-     * @param blocked   whether the chain is complete enough to block
+     * @param isBlocked   whether the chain is complete enough to block
      * @param reason    decision reason, empty when not blocked
-     * @param riskHit   whether the {@code outbound-sink} marker must be recorded
+     * @param isRiskHit   whether the {@code outbound-sink} marker must be recorded
      */
-    record ExfiltrationReview(boolean blocked, String reason, boolean riskHit) {
+    record ExfiltrationReview(boolean isBlocked, String reason, boolean isRiskHit) {
         static ExfiltrationReview empty() {
             return new ExfiltrationReview(false, "", false);
         }
@@ -365,10 +364,10 @@ final class AgentGuardEngine {
      */
     private record CompiledFlag(String flag, List<Pattern> patterns, List<Pattern> compactPatterns) {
 
-        static CompiledFlag of(String flag, List<String> patterns, boolean withCompact) {
+        static CompiledFlag of(String flag, List<String> patterns, boolean isCompact) {
             List<Pattern> compiled = AgentGuardPatterns.compileAll(patterns);
             List<Pattern> compact = new ArrayList<>();
-            if (withCompact) {
+            if (isCompact) {
                 for (String pattern : patterns) {
                     Pattern compactPattern = AgentGuardPatterns.compileCompact(pattern);
                     if (compactPattern != null) {

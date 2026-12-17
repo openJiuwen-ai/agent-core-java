@@ -17,7 +17,6 @@ import java.security.NoSuchAlgorithmException;
  * @since 0.1.19
  */
 final class AgentGuardHashing {
-
     private static final String ALGORITHM = "SHA-256";
     private static final int HASH_PREFIX_LENGTH = 16;
 

@@ -26,7 +26,6 @@ import java.util.regex.Pattern;
  * @since 0.1.19
  */
 final class AgentGuardPaths {
-
     private static final LoggerProtocol LOGGER = Loggers.COMMON;
 
     private static final String URI_SCHEME_SEPARATOR = "://";
@@ -78,7 +77,7 @@ final class AgentGuardPaths {
             }
             return path.normalize().toAbsolutePath().toString();
         } catch (InvalidPathException exception) {
-            LOGGER.debug("[agent-guard] unusable path candidate dropped: " + exception.getMessage());
+            LOGGER.debug("[agent-guard] unusable path candidate dropped: {}", exception.getMessage());
             return null;
         }
     }
@@ -173,7 +172,7 @@ final class AgentGuardPaths {
         try {
             return Path.of(workspaceRoot).toAbsolutePath().normalize();
         } catch (InvalidPathException exception) {
-            LOGGER.debug("[agent-guard] unusable workspace root: " + exception.getMessage());
+            LOGGER.debug("[agent-guard] unusable workspace root: {}", exception.getMessage());
             return null;
         }
     }

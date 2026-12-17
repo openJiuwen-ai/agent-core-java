@@ -17,7 +17,6 @@ import java.util.Set;
  * @since 0.1.19
  */
 final class AgentGuardRules {
-
     /** Audit line prefix. */
     static final String AUDIT_PREFIX = "[agent-guard]";
 

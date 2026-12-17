@@ -66,7 +66,6 @@ import java.util.Set;
  * @since 0.1.19
  */
 public class AgentGuardRail extends DeepAgentRail {
-
     private static final LoggerProtocol LOGGER = Loggers.COMMON;
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
@@ -85,10 +84,8 @@ public class AgentGuardRail extends DeepAgentRail {
     private static final String KEY_FORCE_FINISH_RESULT = "force_finish_result";
     private static final String KEY_SKIP_TOOL = "_skip_tool";
 
-    private static final String EXTRA_USER_SCAN_DONE = "_agent_guard_user_scan_done";
     private static final String EXTRA_ALERTS = "agent_guard_alerts";
 
-    private static final String ROLE_USER = "user";
     private static final String ROLE_ASSISTANT = "assistant";
 
     private static final String LANGUAGE_EN = "en";
@@ -177,18 +174,32 @@ public class AgentGuardRail extends DeepAgentRail {
     }
 
     /**
-     * Rule 1 and rule 5: user message risk handling and system prompt hardening.
+     * Rule 5: system prompt hardening.
      *
-     * <p>The user message is judged once per invocation, before the model sees it; the
-     * prompt section is rebuilt on every model call so the next call carries it.</p>
+     * <p>The prompt section is rebuilt on every model call so the next call carries it;
+     * the user message itself is handled by {@link #onUserMessage(CallbackContext)}.</p>
      *
      * @param ctx callback context
      * @since 0.1.19
      */
     @Override
     public void beforeModelCall(CallbackContext ctx) {
-        runHook(ctx, AgentGuardRules.PROMPT_INJECTION_DIRECT, () -> handleUserMessage(ctx));
         runHook(ctx, AgentGuardRules.PROMPT_GUARD_INJECTION, () -> injectPromptSection(ctx));
+    }
+
+    /**
+     * Rule 1: judges the consumed user input before it enters the conversation.
+     *
+     * <p>Mirrors Python's {@code on_user_message}: the part list carried by
+     * {@code UserMessageInputs} is edited in place, so a refusal replaces the whole
+     * message body before any history write happens.</p>
+     *
+     * @param ctx callback context
+     * @since 0.1.19
+     */
+    @Override
+    public void onUserMessage(CallbackContext ctx) {
+        runHook(ctx, AgentGuardRules.PROMPT_INJECTION_DIRECT, () -> handleUserMessage(ctx));
     }
 
     /**
@@ -271,15 +282,22 @@ public class AgentGuardRail extends DeepAgentRail {
     }
 
     private void handleUserMessage(CallbackContext ctx) {
-        if (ctx == null || Boolean.TRUE.equals(ctx.get(EXTRA_USER_SCAN_DONE))) {
+        if (ctx == null || !(ctx.get("user_message_parts") instanceof List<?> rawParts)
+                || rawParts.isEmpty()) {
             return;
         }
-        UserMessageHandle handle = findEntryUserMessage(ctx);
-        if (handle == null) {
+        StringBuilder body = new StringBuilder();
+        for (Object part : rawParts) {
+            if (body.length() > 0) {
+                body.append('\n');
+            }
+            body.append(part == null ? "" : part);
+        }
+        String text = body.toString();
+        if (text.isBlank()) {
             return;
         }
-        ctx.put(EXTRA_USER_SCAN_DONE, Boolean.TRUE);
-        List<String> flags = engine.detectUserRisk(handle.text());
+        List<String> flags = engine.detectUserRisk(text);
         if (flags.isEmpty()) {
             return;
         }
@@ -300,7 +318,7 @@ public class AgentGuardRail extends DeepAgentRail {
             requestFinish(ctx, config.getUserRefusal());
             return;
         }
-        handle.message().setContent(buildPromptRefusal(flags));
+        ctx.put("user_message_parts", new ArrayList<>(List.of(buildPromptRefusal(flags))));
     }
 
     private String buildPromptRefusal(List<String> flags) {
@@ -467,10 +485,10 @@ public class AgentGuardRail extends DeepAgentRail {
         AgentSessionApi session = sessionOf(ctx);
         List<String> variants = secrets.findVariants(commandText, state.getObservedSecrets(session));
         AgentGuardEngine.ExfiltrationReview review = engine.reviewExfiltration(commandText, variants);
-        if (review.riskHit()) {
+        if (review.isRiskHit()) {
             state.noteRuntimeRisk(session, List.of(AgentGuardRules.RISK_OUTBOUND));
         }
-        if (!review.blocked()) {
+        if (!review.isBlocked()) {
             return;
         }
         DefenseMode mode = config.mode(AgentGuardRules.EXFILTRATION_GUARD);
@@ -562,7 +580,7 @@ public class AgentGuardRail extends DeepAgentRail {
         payload.put("metadata", metadata);
         Optional<Throwable> failure = IsolatedActions.runIsolated(
                 () -> session.writeStream(new OutputSchema("message", 0, payload)));
-        failure.ifPresent(cause -> LOGGER.debug("[agent-guard] alert stream failed: " + cause.getMessage()));
+        failure.ifPresent(cause -> LOGGER.debug("[agent-guard] alert stream failed: {}", cause.getMessage()));
     }
 
     private List<String> scriptCandidates(CallbackContext ctx, String toolName) {
@@ -582,19 +600,6 @@ public class AgentGuardRail extends DeepAgentRail {
                     AgentGuardEngine.commandText(toolArgs), engine.scriptExtensions()));
         }
         return new ArrayList<>(candidates);
-    }
-
-    private UserMessageHandle findEntryUserMessage(CallbackContext ctx) {
-        Object rawMessages = ctx.get(KEY_MESSAGES);
-        if (!(rawMessages instanceof List<?> messages) || messages.isEmpty()) {
-            return null;
-        }
-        for (int index = messages.size() - 1; index >= 0; index--) {
-            if (messages.get(index) instanceof BaseMessage message && ROLE_USER.equals(message.getRole())) {
-                return new UserMessageHandle(message, contentText(message.getContent()));
-            }
-        }
-        return null;
     }
 
     private AssistantMessage responseMessage(CallbackContext ctx) {
@@ -649,7 +654,7 @@ public class AgentGuardRail extends DeepAgentRail {
         try {
             return OBJECT_MAPPER.writeValueAsString(result);
         } catch (JsonProcessingException exception) {
-            LOGGER.debug("[agent-guard] tool result is not serializable: " + exception.getOriginalMessage());
+            LOGGER.debug("[agent-guard] tool result is not serializable: {}", exception.getOriginalMessage());
             return String.valueOf(result);
         }
     }
@@ -684,7 +689,7 @@ public class AgentGuardRail extends DeepAgentRail {
                 return builder;
             }
         } catch (ReflectiveOperationException exception) {
-            LOGGER.debug("[agent-guard] system prompt builder not reachable: " + exception.getMessage());
+            LOGGER.debug("[agent-guard] system prompt builder not reachable: {}", exception.getMessage());
         }
         return null;
     }
@@ -717,19 +722,24 @@ public class AgentGuardRail extends DeepAgentRail {
             return text;
         }
         if (content instanceof List<?> parts) {
-            StringBuilder builder = new StringBuilder();
-            for (Object part : parts) {
-                String text = partText(part);
-                if (!text.isEmpty()) {
-                    if (builder.length() > 0) {
-                        builder.append('\n');
-                    }
-                    builder.append(text);
-                }
-            }
-            return builder.toString();
+            return joinTextParts(parts);
         }
         return content == null ? "" : String.valueOf(content);
+    }
+
+    private static String joinTextParts(List<?> parts) {
+        StringBuilder builder = new StringBuilder();
+        for (Object part : parts) {
+            String text = partText(part);
+            if (text.isEmpty()) {
+                continue;
+            }
+            if (builder.length() > 0) {
+                builder.append('\n');
+            }
+            builder.append(text);
+        }
+        return builder.toString();
     }
 
     private static String partText(Object part) {
@@ -752,17 +762,8 @@ public class AgentGuardRail extends DeepAgentRail {
             return target.getClass().getMethod("get" + Character.toUpperCase(name.charAt(0))
                     + name.substring(1)).invoke(target);
         } catch (ReflectiveOperationException exception) {
-            LOGGER.debug("[agent-guard] attribute not reachable: " + exception.getMessage());
+            LOGGER.debug("[agent-guard] attribute not reachable: {}", exception.getMessage());
             return null;
         }
-    }
-
-    /**
-     * The user message judged by rule 1, kept together with its extracted text.
-     *
-     * @param message entry user message, rewritten in place when the request is refused
-     * @param text    extracted text of that message
-     */
-    private record UserMessageHandle(BaseMessage message, String text) {
     }
 }

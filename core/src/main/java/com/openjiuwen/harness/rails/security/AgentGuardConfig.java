@@ -45,6 +45,12 @@ import java.util.Set;
  */
 public final class AgentGuardConfig {
 
+    /** Reject strategy that replaces the user message and still calls the model. */
+    public static final String STRATEGY_PROMPT = "prompt";
+
+    /** Reject strategy that ends the round before the model is called. */
+    public static final String STRATEGY_FINISH = "finish";
+
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private static final String KEY_ENABLED = "enabled";
@@ -72,12 +78,6 @@ public final class AgentGuardConfig {
     private static final String KEY_ENABLED_FLAG = "enabled";
     private static final String KEY_CN = "cn";
     private static final String KEY_EN = "en";
-
-    /** Reject strategy that replaces the user message and still calls the model. */
-    public static final String STRATEGY_PROMPT = "prompt";
-
-    /** Reject strategy that ends the round before the model is called. */
-    public static final String STRATEGY_FINISH = "finish";
 
     private static final Map<String, DefenseMode> BUILTIN_MODES = Map.of(
             AgentGuardRules.PROMPT_INJECTION_DIRECT, DefenseMode.ENFORCE,
@@ -253,8 +253,8 @@ public final class AgentGuardConfig {
             if (!(flag instanceof String flagName) || flagName.isBlank()) {
                 continue;
             }
-            boolean disabled = Boolean.FALSE.equals(entry.get(KEY_ENABLED_FLAG));
-            result.add(new UserRiskOverride(flagName.trim(), normalizeStrings(entry.get(KEY_PATTERNS)), disabled));
+            boolean isDisabled = Boolean.FALSE.equals(entry.get(KEY_ENABLED_FLAG));
+            result.add(new UserRiskOverride(flagName.trim(), normalizeStrings(entry.get(KEY_PATTERNS)), isDisabled));
         }
         return result;
     }
@@ -600,9 +600,9 @@ public final class AgentGuardConfig {
      *
      * @param flag     flag name
      * @param patterns replacement patterns, empty when the entry only toggles the flag
-     * @param disabled {@code true} when the entry carries {@code enabled: false}
+     * @param isDisabled {@code true} when the entry carries {@code enabled: false}
      */
-    record UserRiskOverride(String flag, List<String> patterns, boolean disabled) {
+    record UserRiskOverride(String flag, List<String> patterns, boolean isDisabled) {
     }
 
     /**

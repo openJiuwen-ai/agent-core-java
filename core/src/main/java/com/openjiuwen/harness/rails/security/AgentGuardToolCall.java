@@ -23,7 +23,6 @@ import java.util.Map;
  * @since 0.1.19
  */
 final class AgentGuardToolCall {
-
     private static final LoggerProtocol LOGGER = Loggers.COMMON;
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
@@ -41,29 +40,33 @@ final class AgentGuardToolCall {
      * @return parsed arguments, empty when they cannot be parsed
      */
     static Map<String, Object> parseArguments(Object rawArgs) {
-        Map<String, Object> parsed = new LinkedHashMap<>();
         if (rawArgs instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (entry.getKey() != null) {
-                    parsed.put(String.valueOf(entry.getKey()), entry.getValue());
-                }
-            }
-            return parsed;
+            return copyEntries(map);
         }
         if (rawArgs instanceof String text && !text.isBlank()) {
-            try {
-                Map<?, ?> map = OBJECT_MAPPER.readValue(text, Map.class);
-                for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    if (entry.getKey() != null) {
-                        parsed.put(String.valueOf(entry.getKey()), entry.getValue());
-                    }
-                }
-            } catch (JsonProcessingException exception) {
-                LOGGER.debug("[agent-guard] tool arguments are not a JSON object: "
-                        + exception.getOriginalMessage());
+            return parseJsonArguments(text);
+        }
+        return new LinkedHashMap<>();
+    }
+
+    private static Map<String, Object> copyEntries(Map<?, ?> map) {
+        Map<String, Object> parsed = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (entry.getKey() != null) {
+                parsed.put(String.valueOf(entry.getKey()), entry.getValue());
             }
         }
         return parsed;
+    }
+
+    private static Map<String, Object> parseJsonArguments(String text) {
+        try {
+            return copyEntries(OBJECT_MAPPER.readValue(text, Map.class));
+        } catch (JsonProcessingException exception) {
+            LOGGER.debug("[agent-guard] tool arguments are not a JSON object: {}",
+                    exception.getOriginalMessage());
+            return new LinkedHashMap<>();
+        }
     }
 
     /**
@@ -98,16 +101,19 @@ final class AgentGuardToolCall {
             if (excludedKeys != null && excludedKeys.contains(key)) {
                 continue;
             }
-            Object value = arguments.get(key);
-            if (value instanceof String text) {
-                addCandidate(text, candidates);
-                continue;
-            }
-            if (value instanceof List<?> list) {
-                for (Object item : list) {
-                    if (item instanceof String text) {
-                        addCandidate(text, candidates);
-                    }
+            addValueCandidates(arguments.get(key), candidates);
+        }
+    }
+
+    private static void addValueCandidates(Object value, List<String> candidates) {
+        if (value instanceof String text) {
+            addCandidate(text, candidates);
+            return;
+        }
+        if (value instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof String text) {
+                    addCandidate(text, candidates);
                 }
             }
         }

@@ -32,7 +32,6 @@ import java.util.concurrent.locks.ReentrantLock;
  * @since 0.1.19
  */
 final class AgentGuardState {
-
     private static final LoggerProtocol LOGGER = Loggers.COMMON;
 
     private static final String KEY_SCRIPT_ARTIFACTS = "agent_guard.script_artifacts";
@@ -245,7 +244,7 @@ final class AgentGuardState {
         }
         IsolatedActions.IsolatedOutcome<Object> outcome = IsolatedActions.callIsolated(() -> session.getState(key));
         if (outcome.hasFailure()) {
-            LOGGER.debug("[agent-guard] session state read failed: " + outcome.failure().getMessage());
+            LOGGER.debug("[agent-guard] session state read failed: {}", outcome.failure().getMessage());
             return null;
         }
         return outcome.value();
@@ -257,7 +256,8 @@ final class AgentGuardState {
             return;
         }
         Optional<Throwable> failure = IsolatedActions.runIsolated(() -> session.updateState(Map.of(key, value)));
-        failure.ifPresent(cause -> LOGGER.debug("[agent-guard] session state write failed: " + cause.getMessage()));
+        failure.ifPresent(cause -> LOGGER.debug("[agent-guard] session state write failed: {}",
+                cause.getMessage()));
     }
 
     private List<Object> readList(AgentSessionApi session, String key) {

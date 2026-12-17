@@ -30,18 +30,6 @@ import java.util.Map;
  */
 final class AgentGuardAudit {
 
-    private static final LoggerProtocol LOGGER = Loggers.COMMON;
-
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
-
-    private static final String FIELD_TS = "ts";
-    private static final String FIELD_DEFENSE = "defense";
-    private static final String FIELD_MODE = "mode";
-    private static final String FIELD_RESULT = "result";
-    private static final String FIELD_TOOL = "tool";
-    private static final String FIELD_REASON = "reason";
-    private static final String FIELD_EXTRA = "extra";
-
     /** Audit result when the defense blocked or rewrote something. */
     static final String RESULT_BLOCKED = "blocked";
 
@@ -53,6 +41,18 @@ final class AgentGuardAudit {
 
     /** Audit result when the defense threw. */
     static final String RESULT_ERROR = "error";
+
+    private static final LoggerProtocol LOGGER = Loggers.COMMON;
+
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+    private static final String FIELD_TS = "ts";
+    private static final String FIELD_DEFENSE = "defense";
+    private static final String FIELD_MODE = "mode";
+    private static final String FIELD_RESULT = "result";
+    private static final String FIELD_TOOL = "tool";
+    private static final String FIELD_REASON = "reason";
+    private static final String FIELD_EXTRA = "extra";
 
     private AgentGuardAudit() {
         throw new UnsupportedOperationException("utility class");
@@ -82,7 +82,7 @@ final class AgentGuardAudit {
         if (flags != null && !flags.isEmpty()) {
             event.put(FIELD_EXTRA, Map.of("flags", List.copyOf(flags)));
         }
-        LOGGER.info(AgentGuardRules.AUDIT_PREFIX + " " + toJson(event));
+        LOGGER.info("{} {}", AgentGuardRules.AUDIT_PREFIX, toJson(event));
     }
 
     private static String toJson(Map<String, Object> event) {

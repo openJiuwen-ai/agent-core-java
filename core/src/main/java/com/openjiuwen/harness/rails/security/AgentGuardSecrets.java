@@ -24,7 +24,6 @@ import java.util.regex.Pattern;
  * @since 0.1.19
  */
 final class AgentGuardSecrets {
-
     /** Base32 alphabet, used to build the base32 variant of an observed secret. */
     private static final String BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -103,16 +102,16 @@ final class AgentGuardSecrets {
      * Replaces pattern-layer secrets: known prefixes, assignment statements, then Bearer tokens.
      *
      * @param text      text to redact
-     * @param withBearer whether the fixed Bearer pattern participates
+     * @param isBearer whether the fixed Bearer pattern participates
      * @return redacted text, or the input when nothing matched
      */
-    String redactPatterns(String text, boolean withBearer) {
+    String redactPatterns(String text, boolean isBearer) {
         if (text == null || text.isEmpty()) {
             return text;
         }
         String result = replaceAll(text, prefixPatterns);
         result = replaceAll(result, assignmentPatterns);
-        if (withBearer && bearerPattern != null) {
+        if (isBearer && bearerPattern != null) {
             result = bearerPattern.matcher(result).replaceAll(AgentGuardRules.REDACTION_MASK);
         }
         return result;
