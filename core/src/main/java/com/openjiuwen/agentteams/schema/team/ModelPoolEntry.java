@@ -108,6 +108,8 @@ public class ModelPoolEntry {
      * @since 0.1.7
      */
     private void applyClientMetadata(ModelClientConfig.Builder builder, Map<String, Object> clientMetadata) {
+        Boolean excludeHistoryReasoning = null;
+        Boolean includeHistoryReasoning = null;
         for (Map.Entry<String, Object> entry : clientMetadata.entrySet()) {
             String key = entry.getKey();
             Object value = entry.getValue();
@@ -138,13 +140,13 @@ public class ModelPoolEntry {
                 case "exclude_history_reasoning_content", "excludeHistoryReasoningContent" -> {
                     Boolean isExcludeHistoryReasoning = asBoolean(value);
                     if (isExcludeHistoryReasoning != null) {
-                        builder.excludeHistoryReasoningContent(isExcludeHistoryReasoning);
+                        excludeHistoryReasoning = isExcludeHistoryReasoning;
                     }
                 }
                 case "include_history_reasoning_content", "includeHistoryReasoningContent" -> {
                     Boolean isIncludeHistoryReasoning = asBoolean(value);
-                    if (Boolean.FALSE.equals(isIncludeHistoryReasoning)) {
-                        builder.excludeHistoryReasoningContent(true);
+                    if (isIncludeHistoryReasoning != null) {
+                        includeHistoryReasoning = isIncludeHistoryReasoning;
                     }
                 }
                 case "headers" -> {
@@ -160,6 +162,10 @@ public class ModelPoolEntry {
                 }
                 default -> builder.extraFields(Map.of(key, value));
             }
+        }
+        if (Boolean.TRUE.equals(excludeHistoryReasoning)
+                || Boolean.FALSE.equals(includeHistoryReasoning)) {
+            builder.excludeHistoryReasoningContent(true);
         }
     }
 

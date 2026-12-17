@@ -137,6 +137,47 @@ class ModelAllocatorCompatibilityTest {
     }
 
     @Test
+    void modelPoolEntryResolvesBothHistoryReasoningKeysDeterministically() {
+        Map<String, Object> clientMetadata = new java.util.LinkedHashMap<>();
+        clientMetadata.put("exclude_history_reasoning_content", false);
+        clientMetadata.put("include_history_reasoning_content", false);
+        ModelPoolEntry includeFalseEntry = ModelPoolEntry.builder().modelName("gpt-4").provider("OpenAI")
+                .apiKey("real-key").apiBaseUrl("http://real")
+                .metadata(Map.of("client", clientMetadata))
+                .build();
+        assertThat(includeFalseEntry.toTeamModelConfig().modelClientConfig()
+                .shouldExcludeHistoryReasoningContent()).isTrue();
+
+        Map<String, Object> reversedMetadata = new java.util.LinkedHashMap<>();
+        reversedMetadata.put("include_history_reasoning_content", false);
+        reversedMetadata.put("exclude_history_reasoning_content", false);
+        ModelPoolEntry reversedEntry = ModelPoolEntry.builder().modelName("gpt-4").provider("OpenAI")
+                .apiKey("real-key").apiBaseUrl("http://real")
+                .metadata(Map.of("client", reversedMetadata))
+                .build();
+        assertThat(reversedEntry.toTeamModelConfig().modelClientConfig()
+                .shouldExcludeHistoryReasoningContent()).isTrue();
+
+        Map<String, Object> includeTrueEntry = new java.util.LinkedHashMap<>();
+        includeTrueEntry.put("exclude_history_reasoning_content", true);
+        includeTrueEntry.put("include_history_reasoning_content", true);
+        ModelPoolEntry includeTruePoolEntry = ModelPoolEntry.builder().modelName("gpt-4").provider("OpenAI")
+                .apiKey("real-key").apiBaseUrl("http://real")
+                .metadata(Map.of("client", includeTrueEntry))
+                .build();
+        assertThat(includeTruePoolEntry.toTeamModelConfig().modelClientConfig()
+                .shouldExcludeHistoryReasoningContent()).isTrue();
+
+        ModelPoolEntry explicitFalseEntry = ModelPoolEntry.builder().modelName("gpt-4").provider("OpenAI")
+                .apiKey("real-key").apiBaseUrl("http://real")
+                .metadata(Map.of("client",
+                        Map.of("exclude_history_reasoning_content", false)))
+                .build();
+        assertThat(explicitFalseEntry.toTeamModelConfig().modelClientConfig()
+                .shouldExcludeHistoryReasoningContent()).isFalse();
+    }
+
+    @Test
     void resolveMemberModelShouldUseLivePoolAndClampOutOfRangeIndex() {
         TeamAgentSpec spec = TeamAgentSpec.builder().name("team").modelPool(List.of(poolEntry("gpt-4", "http://a1"),
                 poolEntry("gpt-4", "http://a2"), poolEntry("claude", "http://c1"))).build();

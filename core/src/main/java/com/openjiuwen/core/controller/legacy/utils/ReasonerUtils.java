@@ -115,11 +115,14 @@ public final class ReasonerUtils {
             ModelClientConfig.Builder clientBuilder, Map<String, Object> requestExtraFields) {
         Object excludeHistoryReasoning = requestExtraFields.remove(
                 ModelClientConfig.EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT);
-        if (isTruthySwitch(excludeHistoryReasoning)) {
-            clientBuilder.excludeHistoryReasoningContent(true);
-        }
+        Object camelExcludeHistoryReasoning = requestExtraFields.remove("excludeHistoryReasoningContent");
         Object includeHistoryReasoning = requestExtraFields.remove("include_history_reasoning_content");
-        if (includeHistoryReasoning != null && !isTruthySwitch(includeHistoryReasoning)) {
+        Object camelIncludeHistoryReasoning = requestExtraFields.remove("includeHistoryReasoningContent");
+        boolean hasExcludeTruthy = isTruthySwitch(excludeHistoryReasoning)
+                || isTruthySwitch(camelExcludeHistoryReasoning);
+        boolean hasIncludeFalse = isExplicitFalse(includeHistoryReasoning)
+                || isExplicitFalse(camelIncludeHistoryReasoning);
+        if (hasExcludeTruthy || hasIncludeFalse) {
             clientBuilder.excludeHistoryReasoningContent(true);
         }
     }
@@ -129,6 +132,13 @@ public final class ReasonerUtils {
             return bool;
         }
         return value != null && Boolean.parseBoolean(String.valueOf(value));
+    }
+
+    private static boolean isExplicitFalse(Object value) {
+        if (value instanceof Boolean bool) {
+            return !bool;
+        }
+        return value != null && "false".equalsIgnoreCase(String.valueOf(value));
     }
 
     /**

@@ -204,6 +204,33 @@ class HistoryReasoningContentEchoTest {
         assertFalse(converted.get(0).containsKey("reasoning_content"));
     }
 
+    @Test
+    void excludeSwitchRemovesHistoryReasoningFromMapMessages() {
+        Map<String, Object> assistantMap = new java.util.LinkedHashMap<>();
+        assistantMap.put("role", "assistant");
+        assistantMap.put("content", "");
+        assistantMap.put("reasoning_content", REASONING);
+        assistantMap.put("tool_calls", List.of(Map.of(
+                "id", "call-1",
+                "type", "function",
+                "function", Map.of("name", "search", "arguments", "{}"))));
+        Map<String, Object> userMap = new java.util.LinkedHashMap<>();
+        userMap.put("role", "user");
+        userMap.put("content", "question");
+        List<Map<String, Object>> messages = List.of(assistantMap, userMap);
+
+        List<Map<String, Object>> excluded = BaseModelClient.convertMessagesToDict(
+                messages, clientConfig(true));
+        assertFalse(excluded.get(0).containsKey("reasoning_content"));
+        assertEquals("assistant", excluded.get(0).get("role"));
+        assertEquals("user", excluded.get(1).get("role"));
+        assertTrue(assistantMap.containsKey("reasoning_content"));
+
+        List<Map<String, Object>> included = BaseModelClient.convertMessagesToDict(
+                messages, clientConfig(false));
+        assertEquals(REASONING, included.get(0).get("reasoning_content"));
+    }
+
     private static ModelRequestConfig requestConfig() {
         return ModelRequestConfig.builder().modelName("test-model").build();
     }

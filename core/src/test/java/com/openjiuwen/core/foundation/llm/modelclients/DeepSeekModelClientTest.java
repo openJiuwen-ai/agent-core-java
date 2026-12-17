@@ -106,9 +106,10 @@ class DeepSeekModelClientTest {
 
     @Test
     void excludeSwitchDropsStoredReasoningButKeepsDeepSeekEmptyPlaceholder() {
-        ModelClientConfig config = clientConfig();
-        config.setExcludeHistoryReasoningContent(true);
-        DeepSeekModelClient client = new DeepSeekModelClient(requestConfig(), config);
+        ModelClientConfig excludedConfig = clientConfig();
+        excludedConfig.setExcludeHistoryReasoningContent(true);
+        DeepSeekModelClient excludedClient = new DeepSeekModelClient(requestConfig(), excludedConfig);
+        DeepSeekModelClient normalClient = new DeepSeekModelClient(requestConfig(), clientConfig());
 
         AssistantMessage history = AssistantMessage.builder()
                 .content("")
@@ -120,16 +121,21 @@ class DeepSeekModelClientTest {
                         .arguments("{\"query\":\"deepseek\"}")
                         .build()))
                 .build();
+        List<Object> messagesInput = List.of(history, new UserMessage("question"));
 
-        Map<String, Object> params = client.buildRequestParams(
-                List.of(history, new UserMessage("question")),
-                null, null, null, null, null, null, false, Map.of());
-
+        Map<String, Object> excludedParams = excludedClient.buildRequestParams(
+                messagesInput, null, null, null, null, null, null, false, Map.of());
         @SuppressWarnings("unchecked")
-        List<Map<String, Object>> messages = (List<Map<String, Object>>) params.get("messages");
-        assertThat(messages.get(0)).containsEntry("reasoning_content", "");
-        assertThat(messages.get(0)).containsKey("tool_calls");
-        assertThat(messages.get(1)).doesNotContainKey("reasoning_content");
+        List<Map<String, Object>> excludedMessages = (List<Map<String, Object>>) excludedParams.get("messages");
+        assertThat(excludedMessages.get(0)).containsEntry("reasoning_content", "");
+        assertThat(excludedMessages.get(0)).containsKey("tool_calls");
+        assertThat(excludedMessages.get(1)).doesNotContainKey("reasoning_content");
+
+        Map<String, Object> normalParams = normalClient.buildRequestParams(
+                messagesInput, null, null, null, null, null, null, false, Map.of());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> normalMessages = (List<Map<String, Object>>) normalParams.get("messages");
+        assertThat(normalMessages.get(0)).containsEntry("reasoning_content", "private thinking");
     }
 
     private static ModelRequestConfig requestConfig() {

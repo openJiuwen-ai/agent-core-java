@@ -68,7 +68,7 @@ JSON 配置示例：
 - 默认 `false`：保持与历史版本一致，历史思考内容随请求回传。部分模型服务依赖该字段做缓存命中或上下文连贯性，关闭前请确认所使用的模型服务行为。
 - 配置 `true`：历史 assistant 消息不再携带 `reasoning_content`，随工具调用轮数增加的上下文与 token 消耗可显著降低。
 
-反义别名 `include_history_reasoning_content`（默认 `true`）也可用于同一开关：配置为 `false` 等价于 `exclude_history_reasoning_content=true`。两个键同时出现时，以 `exclude_history_reasoning_content` 为准。
+反义别名 `include_history_reasoning_content`（默认 `true`）也可用于同一开关：配置为 `false` 等价于 `exclude_history_reasoning_content=true`。两个键同时出现时按逻辑或生效：任一键要求排除（`exclude_history_reasoning_content=true` 或 `include_history_reasoning_content=false`）即排除历史思考内容；显式 `include_history_reasoning_content=true` 不会覆盖 `exclude_history_reasoning_content=true`。
 
 DeepSeek 客户端有协议要求：assistant 消息必须携带 `reasoning_content` 字段（可为空字符串）。排除开关只去除实际存储的思考内容，保留该空占位，因此对 DeepSeek 服务的请求格式不受影响。
 
@@ -77,7 +77,7 @@ DeepSeek 客户端有协议要求：assistant 消息必须携带 `reasoning_cont
 - `ModelConfigMapper.toClientConfig`：支持 `exclude_history_reasoning_content` / `excludeHistoryReasoningContent` 键。
 - `LlmClientFactory`：支持上述两个键及 `include_history_reasoning_content` / `includeHistoryReasoningContent`。
 - AgentTeams `ModelPoolEntry.metadata.client`：支持上述四个键。
-- `BaseModelInfo.extraFields`（legacy Reasoner 路径）：在 extraFields 中写入 `exclude_history_reasoning_content` 键会被移入客户端配置并生效，不会泄漏进请求参数。
+- `BaseModelInfo.extraFields`（legacy Reasoner 路径）：在 extraFields 中写入 `exclude_history_reasoning_content` / `excludeHistoryReasoningContent` 或 `include_history_reasoning_content` / `includeHistoryReasoningContent` 键会被移入客户端配置并生效，不会泄漏进请求参数。
 
 ## SSL 配置语义
 

@@ -210,7 +210,20 @@ public abstract class BaseModelClient implements Model.ModelClient {
             throw new ClassCastException("Unsupported message type: " + messages.getClass().getName());
         }
         if (list.stream().allMatch(Map.class::isInstance)) {
-            return normalizeMapList((List<Map<?, ?>>) messages);
+            List<Map<String, Object>> normalized = normalizeMapList((List<Map<?, ?>>) messages);
+            if (config != null && config.shouldExcludeHistoryReasoningContent()) {
+                for (Map<String, Object> message : normalized) {
+                    if ("assistant".equals(message.get("role"))) {
+                        Object reasoningContent = message.get("reasoning_content");
+                        boolean isEmptyPlaceholder = reasoningContent instanceof CharSequence sequence
+                                && sequence.isEmpty();
+                        if (reasoningContent != null && !isEmptyPlaceholder) {
+                            message.remove("reasoning_content");
+                        }
+                    }
+                }
+            }
+            return normalized;
         }
 
         List<Map<String, Object>> result = new ArrayList<>();

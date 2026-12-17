@@ -265,6 +265,37 @@ class MessageHandlerUtilsTest {
                 .containsEntry("custom_request_key", "stay-here");
     }
 
+    @Test
+    void getModelMovesCamelCaseHistoryReasoningKeysFromExtraFieldsToClientConfig() {
+        Model.registerInvoker("unit-test-provider-t00945", (messages, modelConfig, modelClientConfig, options) ->
+                CompletableFuture.completedFuture(new AssistantMessage("ok")));
+        ReasonerUtils.setResourceManager(new CapturingResourceManager());
+        Map<String, Object> extraFields = new LinkedHashMap<>();
+        extraFields.put("excludeHistoryReasoningContent", true);
+        extraFields.put("includeHistoryReasoningContent", true);
+        extraFields.put("custom_request_key", "stay-here");
+        BaseModelInfo modelInfo = BaseModelInfo.builder()
+                .apiKey("key")
+                .apiBase("https://example.invalid")
+                .modelName("unit-model")
+                .extraFields(extraFields)
+                .build();
+        ModelConfig modelConfig = ModelConfig.builder()
+                .modelProvider("unit-test-provider-t00945")
+                .modelInfo(modelInfo)
+                .build();
+
+        Model model = ReasonerUtils.getModel(modelConfig, new FakeSession("session-1"))
+                .toCompletableFuture()
+                .join();
+
+        assertThat(model.getModelClientConfig().shouldExcludeHistoryReasoningContent()).isTrue();
+        assertThat(model.getModelConfig().getExtraFields())
+                .doesNotContainKey("excludeHistoryReasoningContent")
+                .doesNotContainKey("includeHistoryReasoningContent")
+                .containsEntry("custom_request_key", "stay-here");
+    }
+
     private static MessageHandlerUtils.SimpleAgentConfig config(Object promptTemplate, int reservedMaxChatRounds) {
         return new MessageHandlerUtils.SimpleAgentConfig(
                 promptTemplate,
