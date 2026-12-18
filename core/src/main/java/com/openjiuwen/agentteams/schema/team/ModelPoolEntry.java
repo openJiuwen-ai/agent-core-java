@@ -108,8 +108,8 @@ public class ModelPoolEntry {
      * @since 0.1.7
      */
     private void applyClientMetadata(ModelClientConfig.Builder builder, Map<String, Object> clientMetadata) {
-        Boolean excludeHistoryReasoning = null;
-        Boolean includeHistoryReasoning = null;
+        Boolean isExcludeHistoryReasoning = null;
+        Boolean isIncludeHistoryReasoning = null;
         for (Map.Entry<String, Object> entry : clientMetadata.entrySet()) {
             String key = entry.getKey();
             Object value = entry.getValue();
@@ -137,34 +137,47 @@ public class ModelPoolEntry {
                     }
                 }
                 case "ssl_cert", "sslCert" -> builder.sslCert(asString(value));
-                case "exclude_history_reasoning_content", "excludeHistoryReasoningContent" -> {
-                    Boolean isExcludeHistoryReasoning = asBoolean(value);
-                    if (isExcludeHistoryReasoning != null) {
-                        excludeHistoryReasoning = isExcludeHistoryReasoning;
-                    }
-                }
-                case "include_history_reasoning_content", "includeHistoryReasoningContent" -> {
-                    Boolean isIncludeHistoryReasoning = asBoolean(value);
-                    if (isIncludeHistoryReasoning != null) {
-                        includeHistoryReasoning = isIncludeHistoryReasoning;
-                    }
-                }
-                case "headers" -> {
-                    if (value instanceof Map<?, ?> headers) {
-                        Map<String, Object> normalizedHeaders = new LinkedHashMap<>();
-                        headers.forEach((headerKey, headerValue) -> {
-                            if (headerKey != null) {
-                                normalizedHeaders.put(String.valueOf(headerKey), headerValue);
-                            }
-                        });
-                        builder.headers(normalizedHeaders);
-                    }
-                }
+                case "exclude_history_reasoning_content", "excludeHistoryReasoningContent" ->
+                        isExcludeHistoryReasoning = asBoolean(value);
+                case "include_history_reasoning_content", "includeHistoryReasoningContent" ->
+                        isIncludeHistoryReasoning = asBoolean(value);
+                case "headers" -> applyHeaders(builder, value);
                 default -> builder.extraFields(Map.of(key, value));
             }
         }
-        if (Boolean.TRUE.equals(excludeHistoryReasoning)
-                || Boolean.FALSE.equals(includeHistoryReasoning)) {
+        applyHistoryReasoningSwitch(builder, isExcludeHistoryReasoning, isIncludeHistoryReasoning);
+    }
+
+    /**
+     * applyHeaders.
+     *
+     * @param builder builder
+     * @param value raw headers metadata value
+     */
+    private void applyHeaders(ModelClientConfig.Builder builder, Object value) {
+        if (!(value instanceof Map<?, ?> headers)) {
+            return;
+        }
+        Map<String, Object> normalizedHeaders = new LinkedHashMap<>();
+        headers.forEach((headerKey, headerValue) -> {
+            if (headerKey != null) {
+                normalizedHeaders.put(String.valueOf(headerKey), headerValue);
+            }
+        });
+        builder.headers(normalizedHeaders);
+    }
+
+    /**
+     * applyHistoryReasoningSwitch.
+     *
+     * @param builder builder
+     * @param isExcludeHistoryReasoning raw exclude switch value
+     * @param isIncludeHistoryReasoning raw include alias value
+     */
+    private void applyHistoryReasoningSwitch(ModelClientConfig.Builder builder,
+            Boolean isExcludeHistoryReasoning, Boolean isIncludeHistoryReasoning) {
+        if (Boolean.TRUE.equals(isExcludeHistoryReasoning)
+                || Boolean.FALSE.equals(isIncludeHistoryReasoning)) {
             builder.excludeHistoryReasoningContent(true);
         }
     }

@@ -15,6 +15,7 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import lombok.AccessLevel;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
@@ -55,6 +56,13 @@ public class ModelClientConfig {
     private static final double CONNECT_MAX_SECONDS = 15.0D;
     private static final double IDLE_MIN_SECONDS = 300.0D;
     private static final double IDLE_MAX_SECONDS = 900.0D;
+
+    /**
+     * Extra-field key accepted via {@link #setExtraField} that maps to
+     * {@code excludeHistoryReasoningContent}, so key-value configuration sources can
+     * enable the switch without code changes.
+     */
+    public static final String EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT = "exclude_history_reasoning_content";
 
     @JsonProperty("client_id")
     private String clientId = UUID.randomUUID().toString();
@@ -106,27 +114,24 @@ public class ModelClientConfig {
     private boolean verifySsl = true;
 
     /**
-     * Extra-field key accepted via {@link #setExtraField} that maps to
-     * {@code excludeHistoryReasoningContent}, so key-value configuration sources can
-     * enable the switch without code changes.
-     */
-    public static final String EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT = "exclude_history_reasoning_content";
-
-    /**
      * Whether to exclude the {@code reasoning_content} of history assistant messages from
      * outgoing model requests. Default {@code false} keeps the legacy behavior of echoing
      * stored chain-of-thought back to the model on every tool-calling turn.
      */
     @JsonProperty("exclude_history_reasoning_content")
-    private boolean excludeHistoryReasoningContent;
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private boolean isExcludeHistoryReasoningContent;
 
     /**
-     * Alias switch with the reversed polarity of {@code excludeHistoryReasoningContent}:
+     * Alias switch with the reversed polarity of {@code isExcludeHistoryReasoningContent}:
      * {@code include_history_reasoning_content=false} excludes history reasoning content.
      * Explicit {@code true} on either switch wins over a default {@code false} on the other.
      */
     @JsonProperty("include_history_reasoning_content")
-    private Boolean includeHistoryReasoningContent;
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private Boolean isIncludeHistoryReasoningContent;
 
     @JsonProperty("ssl_cert")
     private String sslCert;
@@ -342,20 +347,22 @@ public class ModelClientConfig {
      * Sets whether history assistant {@code reasoning_content} is excluded from outgoing
      * requests.
      *
-     * @param excludeHistoryReasoningContent true to stop echoing stored chain-of-thought
+     * @param isExcludeHistoryReasoningContent true to stop echoing stored chain-of-thought
      */
-    public void setExcludeHistoryReasoningContent(boolean excludeHistoryReasoningContent) {
-        this.excludeHistoryReasoningContent = excludeHistoryReasoningContent;
+    @JsonProperty("exclude_history_reasoning_content")
+    public void setExcludeHistoryReasoningContent(boolean isExcludeHistoryReasoningContent) {
+        this.isExcludeHistoryReasoningContent = isExcludeHistoryReasoningContent;
     }
 
     /**
      * Alias setter for {@code include_history_reasoning_content=false}, mirroring the
      * natural "keep reasoning unless told otherwise" polarity.
      *
-     * @param includeHistoryReasoningContent false to exclude history reasoning content
+     * @param isIncludeHistoryReasoningContent false to exclude history reasoning content
      */
-    public void setIncludeHistoryReasoningContent(Boolean includeHistoryReasoningContent) {
-        this.includeHistoryReasoningContent = includeHistoryReasoningContent;
+    @JsonProperty("include_history_reasoning_content")
+    public void setIncludeHistoryReasoningContent(Boolean isIncludeHistoryReasoningContent) {
+        this.isIncludeHistoryReasoningContent = isIncludeHistoryReasoningContent;
     }
 
     /**
@@ -363,8 +370,19 @@ public class ModelClientConfig {
      *
      * @return raw switch value without the include-alias applied
      */
+    @JsonProperty("exclude_history_reasoning_content")
     public boolean isExcludeHistoryReasoningContent() {
-        return excludeHistoryReasoningContent;
+        return isExcludeHistoryReasoningContent;
+    }
+
+    /**
+     * Alias switch value, or null when the alias was not configured.
+     *
+     * @return raw include-alias value, nullable
+     */
+    @JsonProperty("include_history_reasoning_content")
+    public Boolean getIncludeHistoryReasoningContent() {
+        return isIncludeHistoryReasoningContent;
     }
 
     /**
@@ -376,7 +394,7 @@ public class ModelClientConfig {
      */
     @JsonIgnore
     public boolean shouldExcludeHistoryReasoningContent() {
-        return excludeHistoryReasoningContent || Boolean.FALSE.equals(includeHistoryReasoningContent);
+        return isExcludeHistoryReasoningContent || Boolean.FALSE.equals(isIncludeHistoryReasoningContent);
     }
 
     public boolean isVerifySsl() {
@@ -468,7 +486,7 @@ public class ModelClientConfig {
     @JsonAnySetter
     public void setExtraField(String key, Object value) {
         if (EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT.equals(key)) {
-            this.excludeHistoryReasoningContent = isTruthySwitch(value);
+            this.isExcludeHistoryReasoningContent = isTruthySwitch(value);
             return;
         }
         if (extraFields == null) {
@@ -478,8 +496,8 @@ public class ModelClientConfig {
     }
 
     private static boolean isTruthySwitch(Object value) {
-        if (value instanceof Boolean bool) {
-            return bool;
+        if (value instanceof Boolean isBoolValue) {
+            return isBoolValue;
         }
         return value != null && Boolean.parseBoolean(String.valueOf(value));
     }
@@ -500,7 +518,7 @@ public class ModelClientConfig {
         private boolean isRetryOnRateLimit = true;
         private boolean isRetryOnTemporary = true;
         private boolean verifySsl = true;
-        private boolean excludeHistoryReasoningContent;
+        private boolean isExcludeHistoryReasoningContent;
         private String sslCert;
         private Map<String, Object> customHeaders = new LinkedHashMap<>();
         private ModelHttpVersion httpVersion;
@@ -612,11 +630,11 @@ public class ModelClientConfig {
          * Sets whether history assistant {@code reasoning_content} is excluded from
          * outgoing model requests.
          *
-         * @param excludeHistoryReasoningContent true to stop echoing stored reasoning
+         * @param isExcludeHistoryReasoningContent true to stop echoing stored reasoning
          * @return this builder
          */
-        public ModelClientConfigBuilder excludeHistoryReasoningContent(boolean excludeHistoryReasoningContent) {
-            this.excludeHistoryReasoningContent = excludeHistoryReasoningContent;
+        public ModelClientConfigBuilder excludeHistoryReasoningContent(boolean isExcludeHistoryReasoningContent) {
+            this.isExcludeHistoryReasoningContent = isExcludeHistoryReasoningContent;
             return this;
         }
 
@@ -673,7 +691,7 @@ public class ModelClientConfig {
             config.isRetryOnRateLimitExplicit = isRetryOnRateLimitExplicit;
             config.isRetryOnTemporaryExplicit = isRetryOnTemporaryExplicit;
             config.verifySsl = verifySsl;
-            config.excludeHistoryReasoningContent = excludeHistoryReasoningContent;
+            config.isExcludeHistoryReasoningContent = isExcludeHistoryReasoningContent;
             config.sslCert = sslCert;
             config.customHeaders = customHeaders == null ? null : new LinkedHashMap<>(customHeaders);
             config.httpVersion = httpVersion;

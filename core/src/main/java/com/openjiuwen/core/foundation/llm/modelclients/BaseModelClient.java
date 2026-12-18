@@ -249,8 +249,9 @@ public abstract class BaseModelClient implements Model.ModelClient {
                     toolCallsList.add(toolCallMap);
                 }
                 msgDict.put("tool_calls", toolCallsList);
-                boolean excludeHistoryReasoning = config != null && config.shouldExcludeHistoryReasoningContent();
-                if (!excludeHistoryReasoning && isPythonTruthy(assistantMessage.getReasoningContent())) {
+                boolean shouldExcludeHistoryReasoning =
+                        config != null && config.shouldExcludeHistoryReasoningContent();
+                if (!shouldExcludeHistoryReasoning && isPythonTruthy(assistantMessage.getReasoningContent())) {
                     msgDict.put("reasoning_content", assistantMessage.getReasoningContent());
                 }
             }

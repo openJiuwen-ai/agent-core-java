@@ -79,9 +79,6 @@ public final class ReasonerUtils {
     }
 
     static Model createModel(String modelId, ModelConfig modelConfig, BaseModelInfo modelInfo) {
-        Map<String, Object> requestExtraFields = modelInfo.getExtraFields() == null
-                ? new LinkedHashMap<>()
-                : new LinkedHashMap<>(modelInfo.getExtraFields());
         ModelClientConfig.Builder clientBuilder = ModelClientConfig.builder()
                 .clientId(modelId)
                 .clientProvider(modelConfig.getModelProvider())
@@ -93,6 +90,9 @@ public final class ReasonerUtils {
                 .customHeaders(modelInfo.getCustomHeaders() == null
                         ? new LinkedHashMap<>()
                         : new LinkedHashMap<>(modelInfo.getCustomHeaders()));
+        Map<String, Object> requestExtraFields = modelInfo.getExtraFields() == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(modelInfo.getExtraFields());
         applyHistoryReasoningSwitch(clientBuilder, requestExtraFields);
         ModelRequestConfig modelRequestConfig = ModelRequestConfig.builder()
                 .modelName(modelInfo.getModelName())
@@ -128,15 +128,15 @@ public final class ReasonerUtils {
     }
 
     private static boolean isTruthySwitch(Object value) {
-        if (value instanceof Boolean bool) {
-            return bool;
+        if (value instanceof Boolean isBoolValue) {
+            return isBoolValue;
         }
         return value != null && Boolean.parseBoolean(String.valueOf(value));
     }
 
     private static boolean isExplicitFalse(Object value) {
-        if (value instanceof Boolean bool) {
-            return !bool;
+        if (value instanceof Boolean isBoolValue) {
+            return !isBoolValue;
         }
         return value != null && "false".equalsIgnoreCase(String.valueOf(value));
     }
