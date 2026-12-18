@@ -211,21 +211,42 @@ public abstract class BaseModelClient implements Model.ModelClient {
         }
         if (list.stream().allMatch(Map.class::isInstance)) {
             List<Map<String, Object>> normalized = normalizeMapList((List<Map<?, ?>>) messages);
-            if (config != null && config.shouldExcludeHistoryReasoningContent()) {
-                for (Map<String, Object> message : normalized) {
-                    if ("assistant".equals(message.get("role"))) {
-                        Object reasoningContent = message.get("reasoning_content");
-                        boolean isEmptyPlaceholder = reasoningContent instanceof CharSequence sequence
-                                && sequence.isEmpty();
-                        if (reasoningContent != null && !isEmptyPlaceholder) {
-                            message.remove("reasoning_content");
-                        }
-                    }
-                }
-            }
+            stripHistoryReasoningContent(normalized, config);
             return normalized;
         }
+        return convertBaseMessages(list, config);
+    }
 
+    /**
+     * Drop non-empty {@code reasoning_content} from assistant entries when the switch is on.
+     *
+     * @param messages normalized message maps, mutated in place
+     * @param config client configuration, nullable
+     */
+    private static void stripHistoryReasoningContent(List<Map<String, Object>> messages, ModelClientConfig config) {
+        if (config == null || !config.shouldExcludeHistoryReasoningContent()) {
+            return;
+        }
+        for (Map<String, Object> message : messages) {
+            if (!"assistant".equals(message.get("role"))) {
+                continue;
+            }
+            Object reasoningContent = message.get("reasoning_content");
+            boolean isEmptyPlaceholder = reasoningContent instanceof CharSequence sequence && sequence.isEmpty();
+            if (reasoningContent != null && !isEmptyPlaceholder) {
+                message.remove("reasoning_content");
+            }
+        }
+    }
+
+    /**
+     * Convert {@link BaseMessage} instances to OpenAI-compatible maps.
+     *
+     * @param list message items
+     * @param config client configuration, nullable
+     * @return converted message maps
+     */
+    private static List<Map<String, Object>> convertBaseMessages(List<?> list, ModelClientConfig config) {
         List<Map<String, Object>> result = new ArrayList<>();
         for (Object item : list) {
             BaseMessage msg = (BaseMessage) item;
@@ -236,32 +257,43 @@ public abstract class BaseModelClient implements Model.ModelClient {
             if (msg instanceof AssistantMessage assistantMessage
                     && assistantMessage.getToolCalls() != null
                     && !assistantMessage.getToolCalls().isEmpty()) {
-                List<Map<String, Object>> toolCallsList = new ArrayList<>();
-                for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-                    Map<String, Object> function = new LinkedHashMap<>();
-                    function.put("name", toolCall.getName());
-                    function.put("arguments", toolCall.getArguments());
-
-                    Map<String, Object> toolCallMap = new LinkedHashMap<>();
-                    toolCallMap.put("id", toolCall.getId());
-                    toolCallMap.put("type", toolCall.getType());
-                    toolCallMap.put("function", function);
-                    toolCallsList.add(toolCallMap);
-                }
-                msgDict.put("tool_calls", toolCallsList);
-                boolean shouldExcludeHistoryReasoning =
-                        config != null && config.shouldExcludeHistoryReasoningContent();
-                if (!shouldExcludeHistoryReasoning && isPythonTruthy(assistantMessage.getReasoningContent())) {
-                    msgDict.put("reasoning_content", assistantMessage.getReasoningContent());
-                }
+                appendAssistantToolCalls(msgDict, assistantMessage, config);
             }
-
             if (msg instanceof ToolMessage toolMessage) {
                 msgDict.put("tool_call_id", toolMessage.getToolCallId());
             }
             result.add(msgDict);
         }
         return result;
+    }
+
+    /**
+     * Write {@code tool_calls} and optionally {@code reasoning_content} for an assistant message.
+     *
+     * @param msgDict target message map
+     * @param assistantMessage source assistant message
+     * @param config client configuration, nullable
+     */
+    private static void appendAssistantToolCalls(Map<String, Object> msgDict, AssistantMessage assistantMessage,
+                                                 ModelClientConfig config) {
+        List<Map<String, Object>> toolCallsList = new ArrayList<>();
+        for (ToolCall toolCall : assistantMessage.getToolCalls()) {
+            Map<String, Object> function = new LinkedHashMap<>();
+            function.put("name", toolCall.getName());
+            function.put("arguments", toolCall.getArguments());
+
+            Map<String, Object> toolCallMap = new LinkedHashMap<>();
+            toolCallMap.put("id", toolCall.getId());
+            toolCallMap.put("type", toolCall.getType());
+            toolCallMap.put("function", function);
+            toolCallsList.add(toolCallMap);
+        }
+        msgDict.put("tool_calls", toolCallsList);
+        boolean shouldExcludeHistoryReasoning =
+                config != null && config.shouldExcludeHistoryReasoningContent();
+        if (!shouldExcludeHistoryReasoning && isPythonTruthy(assistantMessage.getReasoningContent())) {
+            msgDict.put("reasoning_content", assistantMessage.getReasoningContent());
+        }
     }
 
     /**

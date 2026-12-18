@@ -45,6 +45,13 @@ public class ModelClientConfig {
      */
     public static final double DEFAULT_TIMEOUT_SECONDS = 60.0;
 
+    /**
+     * Extra-field key accepted via {@link #setExtraField} that maps to
+     * {@code excludeHistoryReasoningContent}, so key-value configuration sources can
+     * enable the switch without code changes.
+     */
+    public static final String EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT = "exclude_history_reasoning_content";
+
     private static final Set<String> DEFERRED_PARITY_PROVIDERS = Set.of(
             "qwen",
             "test",
@@ -56,13 +63,6 @@ public class ModelClientConfig {
     private static final double CONNECT_MAX_SECONDS = 15.0D;
     private static final double IDLE_MIN_SECONDS = 300.0D;
     private static final double IDLE_MAX_SECONDS = 900.0D;
-
-    /**
-     * Extra-field key accepted via {@link #setExtraField} that maps to
-     * {@code excludeHistoryReasoningContent}, so key-value configuration sources can
-     * enable the switch without code changes.
-     */
-    public static final String EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT = "exclude_history_reasoning_content";
 
     @JsonProperty("client_id")
     private String clientId = UUID.randomUUID().toString();
