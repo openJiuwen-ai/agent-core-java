@@ -13,6 +13,7 @@ import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelHttpVersion;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.session.checkpointer.step.StepCheckpointPolicy;
+import com.openjiuwen.core.singleagent.guard.ToolResultGuardConfig;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -127,6 +128,15 @@ public class ReActAgentConfig {
 
     @JsonProperty("material_access")
     private MaterialAccessConfig materialAccess;
+
+    /**
+     * Trust declarations for the tool-result context-poisoning guard. {@code null} keeps the
+     * process-wide declarations loaded from the guard's YAML file.
+     *
+     * @since 0.1.19
+     */
+    @JsonProperty("tool_result_guard")
+    private ToolResultGuardConfig toolResultGuard;
 
     public ReActAgentConfig configureModel(String modelName) {
         this.modelName = normalizeString(modelName);
@@ -583,6 +593,38 @@ public class ReActAgentConfig {
         this.materialAccess = materialAccess;
     }
 
+    /**
+     * Return the tool-result guard trust declarations.
+     *
+     * @return configured declarations, or {@code null} when the default file applies
+     * @since 0.1.19
+     */
+    public ToolResultGuardConfig getToolResultGuard() {
+        return toolResultGuard;
+    }
+
+    /**
+     * Set the tool-result guard trust declarations.
+     *
+     * @param toolResultGuard trust declarations; {@code null} keeps the default file
+     * @since 0.1.19
+     */
+    public void setToolResultGuard(ToolResultGuardConfig toolResultGuard) {
+        this.toolResultGuard = toolResultGuard;
+    }
+
+    /**
+     * Chain-style setter for the tool-result guard trust declarations.
+     *
+     * @param toolResultGuard trust declarations; may be {@code null}
+     * @return this configuration for chaining
+     * @since 0.1.19
+     */
+    public ReActAgentConfig configureToolResultGuard(ToolResultGuardConfig toolResultGuard) {
+        setToolResultGuard(toolResultGuard);
+        return this;
+    }
+
     private static ContextEngineConfig defaultContextEngineConfig() {
         ContextEngineConfig config = new ContextEngineConfig();
         config.setMaxContextMessageNum(200);
@@ -760,6 +802,18 @@ public class ReActAgentConfig {
          */
         public Builder materialAccess(MaterialAccessConfig materialAccess) {
             config.setMaterialAccess(materialAccess);
+            return this;
+        }
+
+        /**
+         * Configure the tool-result guard trust declarations.
+         *
+         * @param toolResultGuard trust declarations; may be {@code null}
+         * @return this builder
+         * @since 0.1.19
+         */
+        public Builder toolResultGuard(ToolResultGuardConfig toolResultGuard) {
+            config.setToolResultGuard(toolResultGuard);
             return this;
         }
 

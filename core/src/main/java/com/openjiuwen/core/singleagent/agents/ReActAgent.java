@@ -86,6 +86,8 @@ import com.openjiuwen.core.singleagent.BaseAgent;
 import com.openjiuwen.core.singleagent.external.ExternalToolCallRequest;
 import com.openjiuwen.core.singleagent.external.ExternalToolPendingState;
 import com.openjiuwen.core.singleagent.external.ExternalToolResult;
+import com.openjiuwen.core.singleagent.guard.ToolResultGuard;
+import com.openjiuwen.core.singleagent.guard.ToolResultGuardConfig;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.interrupt.ResumeContext;
 import com.openjiuwen.core.singleagent.interrupt.ToolExecutionState;
@@ -201,6 +203,12 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private ContextEngineConfig appliedContextEngineConfig;
     private volatile Model llm;
     private volatile ImageMaterialProvider materialProvider;
+
+    /**
+     * Isolates untrusted tool results before they enter the context; rebuilt on
+     * {@link #configure(ReActAgentConfig)}.
+     */
+    private volatile ToolResultGuard toolResultGuard;
     private SystemPromptBuilder promptBuilder = new SystemPromptBuilder();
     private SystemPromptBuilder systemPromptBuilder = promptBuilder;
     private final com.openjiuwen.core.singleagent.kvcache.KVCacheModelCallHook kvCacheModelCallHook =
@@ -226,6 +234,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         super(card);
         this.config = createDefaultConfig();
         setConfig(this.config);
+        this.toolResultGuard = newToolResultGuard(this.config);
         ContextEngineConfig initialConfig = effectiveContextEngineConfig(this.config.getContextEngineConfig());
         this.appliedContextEngineConfig = copyContextEngineConfig(initialConfig);
         this.contextEngine = new ContextEngine(this.appliedContextEngineConfig);
@@ -245,6 +254,19 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         return new ReActAgentConfig();
     }
 
+    /**
+     * Build the tool-result guard from the agent configuration, falling back to the
+     * process-wide trust declarations when the configuration declares none.
+     *
+     * @param config effective agent configuration
+     * @return the guard instance
+     * @since 0.1.19
+     */
+    private static ToolResultGuard newToolResultGuard(ReActAgentConfig config) {
+        ToolResultGuardConfig guardConfig = config == null ? null : config.getToolResultGuard();
+        return new ToolResultGuard(guardConfig != null ? guardConfig : ToolResultGuardConfig.loadDefault());
+    }
+
     @Override
     public ReActAgent configure(Object config) {
         if (config != null && !(config instanceof ReActAgentConfig)) {
@@ -258,6 +280,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         ReActAgentConfig effectiveConfig = newConfig == null ? createDefaultConfig() : newConfig;
         this.config = effectiveConfig;
         setConfig(effectiveConfig);
+        this.toolResultGuard = newToolResultGuard(effectiveConfig);
 
         if (!Objects.equals(oldConfig.getModelProvider(), effectiveConfig.getModelProvider())
                 || !Objects.equals(oldConfig.getApiKey(), effectiveConfig.getApiKey())
@@ -858,10 +881,6 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return List.of();
         }
         listEffectiveToolInfo(session);
-        Object previousSession = SessionContextHolder.getCurrentSession();
-        if (previousSession == null && session != null) {
-            SessionContextHolder.setCurrentSession(session);
-        }
         List<Long> toolStartNanos = new ArrayList<>(toolCalls.size());
         List<Boolean> notFoundFlags = new ArrayList<>(toolCalls.size());
         for (ToolCall toolCall : toolCalls) {
@@ -869,9 +888,34 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             logToolCallStarted(ctx, toolCall);
             notFoundFlags.add(isToolRuntimeMissing(toolCall, session));
         }
-        List<AbilityManager.ExecutionResult> results;
+        List<AbilityManager.ExecutionResult> results =
+                executeToolCalls(ctx, toolCalls, session, toolStartNanos);
+        writeGuardedToolResults(ctx,
+                new ToolCallBatch(toolCalls, results, notFoundFlags, toolStartNanos), context);
+        maybeForceFinishOnToolError(ctx, toolCalls, results);
+        return results;
+    }
+
+    private record ToolCallBatch(
+            List<ToolCall> toolCalls,
+            List<AbilityManager.ExecutionResult> results,
+            List<Boolean> notFoundFlags,
+            List<Long> toolStartNanos
+    ) {
+    }
+
+    private List<AbilityManager.ExecutionResult> executeToolCalls(
+            AgentCallbackContext ctx,
+            List<ToolCall> toolCalls,
+            AgentSessionApi session,
+            List<Long> toolStartNanos
+    ) {
+        Object previousSession = SessionContextHolder.getCurrentSession();
+        if (previousSession == null && session != null) {
+            SessionContextHolder.setCurrentSession(session);
+        }
         try {
-            results = getAbilityManager().execute(
+            return getAbilityManager().execute(
                     ctx,
                     toolCalls,
                     session,
@@ -889,12 +933,28 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 SessionContextHolder.restoreCurrentSession(null);
             }
         }
+    }
+
+    private void writeGuardedToolResults(
+            AgentCallbackContext ctx,
+            ToolCallBatch batch,
+            ModelContext context
+    ) {
+        List<ToolCall> toolCalls = batch.toolCalls();
+        List<AbilityManager.ExecutionResult> results = batch.results();
+        List<Boolean> notFoundFlags = batch.notFoundFlags();
+        List<Long> toolStartNanos = batch.toolStartNanos();
         for (int i = 0; i < toolCalls.size(); i++) {
             ToolCall toolCall = toolCalls.get(i);
             AbilityManager.ExecutionResult result = i < results.size() ? results.get(i) : null;
             if (result != null && result.toolMessage() != null) {
+                // Mark the raw message first. A bypass returns that same instance, so the
+                // context processor still sees the flag; a wrapped copy drops it.
                 markHitlResumeToolOutput(ctx, result.toolMessage());
-                context.addMessages(result.toolMessage()).toCompletableFuture().join();
+                // The model context receives a guarded copy; the raw message stays on the
+                // execution result for northbound events and outcome classification.
+                context.addMessages(toolResultGuard.guard(toolCall.getName(), result.toolMessage()))
+                        .toCompletableFuture().join();
             }
             List<AbilityManager.ExecutionResult> perToolResults =
                     result == null ? List.of() : List.of(result);
@@ -902,8 +962,6 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     classifyToolOutcome(perToolResults, Boolean.TRUE.equals(notFoundFlags.get(i))),
                     toolStartNanos.get(i));
         }
-        maybeForceFinishOnToolError(ctx, toolCalls, results);
-        return results;
     }
 
     /**
@@ -1422,8 +1480,11 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 Object value = externalToolMessageValue(externalResult);
                 ToolMessage message = new ToolMessage(AbilityManager.buildToolMessageContent(value),
                         toolCall.getId(), toolCall.getName());
+                // Flag the raw message. guard() copies metadata and drops the flag on the
+                // context copy so an already isolated result is not wrapped again.
                 message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
-                context.addMessages(message).toCompletableFuture().join();
+                context.addMessages(toolResultGuard.guard(toolCall.getName(), message))
+                        .toCompletableFuture().join();
                 results.add(new AbilityManager.ExecutionResult(value, message));
                 continue;
             }
