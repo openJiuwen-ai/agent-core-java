@@ -78,7 +78,7 @@ public class WorktreeManager {
         }
         Path base = prepareWorktreeBase(root);
         Path target = base.resolve(effectiveSlug).toAbsolutePath().normalize();
-        String branchName = "worktree-" + effectiveSlug;
+        String branchName = SlugValidator.worktreeBranchName(effectiveSlug);
 
         Instant start = Instant.now();
         String existingHead = readWorktreeHeadSha(target);
@@ -147,7 +147,7 @@ public class WorktreeManager {
         }
         Path base = prepareWorktreeBase(root);
         Path target = base.resolve(slug).toAbsolutePath().normalize();
-        String branchName = "worktree-" + slug;
+        String branchName = SlugValidator.worktreeBranchName(slug);
         String existingHead = readWorktreeHeadSha(target);
         boolean isExisted = existingHead != null;
         String baseRef = resolveBaseRef(root);
@@ -431,9 +431,10 @@ public class WorktreeManager {
      * @since 0.1.7
      */
     private static void validateSlug(String slug) {
-        if (slug == null || slug.isBlank() || slug.contains("..") || slug.contains("/") || slug.contains("\\")) {
+        if (slug == null || slug.isBlank() || slug.contains("/") || slug.contains("\\")) {
             throw new IllegalArgumentException("Invalid worktree slug: " + slug);
         }
+        SlugValidator.validateSlug(slug);
     }
 
     /**

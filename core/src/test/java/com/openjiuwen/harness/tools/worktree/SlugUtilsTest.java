@@ -148,6 +148,28 @@ class SlugUtilsTest {
     }
 
     @Test
+    void validateSlugRejectsSlugsThatAreNotValidGitBranchNames() {
+        for (String slug : new String[]{"release..1", "feature.lock", "trailing."}) {
+            IllegalArgumentException error = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> SlugUtils.validateSlug(slug)
+            );
+            assertTrue(error.getMessage().contains("git branch name"));
+        }
+        assertDoesNotThrow(() -> SlugUtils.validateSlug("feature.lock.v2"));
+        assertDoesNotThrow(() -> SlugUtils.validateSlug("a.lock/b"));
+    }
+
+    @Test
+    void branchNameRejectsSlugsThatAreNotValidGitBranchNames() {
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> SlugUtils.worktreeBranchName("release..1")
+        );
+        assertTrue(error.getMessage().contains("git branch name"));
+    }
+
+    @Test
     void validateSlugRejectsEmptyString() {
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class,
