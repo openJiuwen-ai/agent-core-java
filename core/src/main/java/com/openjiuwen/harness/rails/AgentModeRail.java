@@ -4,6 +4,8 @@
 
 package com.openjiuwen.harness.rails;
 
+import com.openjiuwen.core.foundation.llm.schema.ToolCall;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.ToolCard;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
@@ -228,6 +230,11 @@ public class AgentModeRail extends DeepAgentRail {
     private void rejectTool(CallbackContext ctx, String message) {
         ctx.put("_skip_tool", true);
         ctx.put("tool_result", Map.of("error", message));
+        // Detailed errors can include local paths or shell commands. Only expose the policy decision.
+        if (ctx.get("tool_msg") == null && ctx.get("tool_call") instanceof ToolCall call) {
+            ctx.put("tool_msg", new ToolMessage("Tool execution denied by the current agent mode.",
+                    call.getId(), call.getName()));
+        }
         ctx.reject(message);
     }
 
