@@ -46,8 +46,11 @@ public final class PluginStateMachine {
                     PluginState.LOADING,
                     PluginState.UNINSTALLING,
                     PluginState.UNINSTALLED),
-            // A stale plugin keeps its files pinned by a leaked loader; it may still be cleaned up.
+            // A stale plugin keeps its files pinned by a leaked loader; it may still be cleaned up or
+            // replaced by a hot update that reloads it through the normal LOADING path.
             PluginState.STALE, EnumSet.of(
+                    PluginState.DISABLED,
+                    PluginState.LOADING,
                     PluginState.UNINSTALLING,
                     PluginState.UNINSTALLED,
                     PluginState.ERROR));

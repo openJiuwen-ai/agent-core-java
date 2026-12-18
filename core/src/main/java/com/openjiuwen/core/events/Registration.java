@@ -33,6 +33,7 @@ final class Registration {
     private final HandlerLevel level;
     private final long generation;
     private final long sequence;
+    private final boolean shortCircuit;
     private final Instant registeredAt;
     private final AtomicBoolean active = new AtomicBoolean(true);
 
@@ -45,7 +46,8 @@ final class Registration {
             MatchPattern matchPattern,
             HandlerLevel level,
             long generation,
-            long sequence) {
+            long sequence,
+            boolean shortCircuit) {
         this.handlerId = Objects.requireNonNull(handlerId, "handlerId");
         this.pluginId = Objects.requireNonNull(pluginId, "pluginId");
         this.eventType = Objects.requireNonNull(eventType, "eventType");
@@ -54,7 +56,29 @@ final class Registration {
         this.level = Objects.requireNonNull(level, "level");
         this.generation = generation;
         this.sequence = sequence;
+        this.shortCircuit = shortCircuit;
         this.registeredAt = Instant.now();
+    }
+
+    Registration(
+            String handlerId,
+            String pluginId,
+            String eventType,
+            EventHandler<?, ?> handler,
+            MatchPattern matchPattern,
+            HandlerLevel level,
+            long generation,
+            long sequence) {
+        this(handlerId, pluginId, eventType, handler, matchPattern, level, generation, sequence, true);
+    }
+
+    /**
+     * Whether a non-null output may terminate the chain at this registration.
+     *
+     * @return {@code true} when the registration allows short-circuiting
+     */
+    boolean shortCircuit() {
+        return shortCircuit;
     }
 
     String handlerId() {

@@ -45,6 +45,16 @@ public final class DefaultExtensionRegistrar implements ExtensionRegistrar {
             EventHandler<?, ?> handler,
             MatchPattern pattern,
             HandlerLevel level) {
+        register(eventType, handler, pattern, level, true);
+    }
+
+    @Override
+    public void register(
+            String eventType,
+            EventHandler<?, ?> handler,
+            MatchPattern pattern,
+            HandlerLevel level,
+            boolean shortCircuit) {
         Objects.requireNonNull(eventType, "eventType");
         Objects.requireNonNull(handler, "handler");
         Objects.requireNonNull(level, "level");
@@ -56,7 +66,15 @@ public final class DefaultExtensionRegistrar implements ExtensionRegistrar {
                     "plugin " + pluginId + " may not register at level " + level
                             + "; only USER and BUILTIN are plugin-assignable");
         }
-        declarations.add(new HandlerDeclaration(eventType, handler, pattern, level));
+        HandlerDeclaration declaration = new HandlerDeclaration(
+                eventType, handler, pattern, level, shortCircuit);
+        HandlerLevel effective = declaration.effectiveLevel();
+        if (!effective.isPluginAssignable()) {
+            throw new IllegalArgumentException(
+                    "plugin " + pluginId + " handler override may not target level " + effective
+                            + "; only USER and BUILTIN are plugin-assignable");
+        }
+        declarations.add(declaration);
     }
 
     @Override

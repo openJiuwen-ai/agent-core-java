@@ -326,6 +326,16 @@ public final class PluginManifestParser {
             return number;
         }
         if (value instanceof Number number) {
+            // A fractional number must be rejected rather than silently truncated: 1.9 is not 1.
+            if (number instanceof Double || number instanceof Float
+                    || number instanceof java.math.BigDecimal) {
+                double asDouble = number.doubleValue();
+                if (asDouble != Math.rint(asDouble)
+                        || asDouble < Integer.MIN_VALUE || asDouble > Integer.MAX_VALUE) {
+                    throw new PluginManifestException(null, key,
+                            "expected an integer, got " + describe(value));
+                }
+            }
             return number.intValue();
         }
         if (value instanceof String text) {

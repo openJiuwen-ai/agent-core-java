@@ -15,10 +15,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -65,6 +65,12 @@ public final class EventBusImpl implements ExtensionEventBus {
     /** Immutable per-type snapshots; replaced wholesale on mutation. */
     private final ConcurrentHashMap<String, List<Registration>> byType = new ConcurrentHashMap<>();
 
+    /** Reverse index from event type to the ids registered for it, so a rebuild touches only that type. */
+    private final ConcurrentHashMap<String, Set<String>> byTypeIndex = new ConcurrentHashMap<>();
+
+    /** Optional in-flight accounting hook used by the plugin drain coordinator. */
+    private volatile InvocationGate invocationGate = InvocationGate.NOOP;
+
     private final AtomicLong generation = new AtomicLong(0L);
 
     /** Monotonic registration counter establishing within-tier dispatch order. */
@@ -82,6 +88,15 @@ public final class EventBusImpl implements ExtensionEventBus {
      */
     private final ReentrantLock writeLock = new ReentrantLock();
 
+    /**
+     * Installs the in-flight accounting hook invoked around plugin handler execution.
+     *
+     * @param gate the gate to use, {@code null} to disable accounting
+     */
+    public void setInvocationGate(InvocationGate gate) {
+        this.invocationGate = gate == null ? InvocationGate.NOOP : gate;
+    }
+
     @Override
     public String registerEventHandler(
             String eventType,
@@ -95,6 +110,15 @@ public final class EventBusImpl implements ExtensionEventBus {
 
     @Override
     public List<String> registerEventHandlers(List<HandlerDeclaration> declarations) {
+        return registerFor(PLATFORM_OWNER, declarations);
+    }
+
+    @Override
+    public List<String> registerEventHandlers(String ownerId, List<HandlerDeclaration> declarations) {
+        return registerFor(ownerId, declarations);
+    }
+
+    private List<String> registerFor(String ownerId, List<HandlerDeclaration> declarations) {
         Objects.requireNonNull(declarations, "declarations");
         if (declarations.isEmpty()) {
             return List.of();
@@ -102,40 +126,24 @@ public final class EventBusImpl implements ExtensionEventBus {
 
         writeLock.lock();
         try {
-            long currentGeneration = generation.get();
-            List<Registration> created = new ArrayList<>(declarations.size());
-            List<String> ids = new ArrayList<>(declarations.size());
-
-            for (HandlerDeclaration declaration : declarations) {
-                Objects.requireNonNull(declaration, "declaration");
-                String handlerId = UUID.randomUUID().toString();
-                Registration registration = new Registration(
-                        handlerId,
-                        PLATFORM_OWNER,
-                        declaration.eventType(),
-                        declaration.handler(),
-                        declaration.matchPattern(),
-                        declaration.effectiveLevel(),
-                        currentGeneration,
-                        sequence.getAndIncrement());
-                created.add(registration);
-                ids.add(handlerId);
-            }
-
-            // Index first so the snapshot rebuild below can see every new entry, then publish the ids.
-            for (Registration registration : created) {
-                byId.put(registration.handlerId(), registration);
-            }
-            for (String eventType : distinctTypes(created)) {
-                rebuildSnapshot(eventType);
-            }
-
-            LOG.debug("registered {} handler(s) across {} type(s)",
-                    created.size(), distinctTypes(created).size());
-            return List.copyOf(ids);
+            List<String> ids = registerEventHandlersLocked(ownerId, declarations);
+            LOG.debug("registered {} handler(s) across {} type(s) for owner {}",
+                    ids.size(), distinctTypes(byId, ids).size(), ownerId);
+            return ids;
         } finally {
             writeLock.unlock();
         }
+    }
+
+    private static List<String> distinctTypes(ConcurrentHashMap<String, Registration> byId, List<String> ids) {
+        Set<String> types = new LinkedHashSet<>();
+        for (String id : ids) {
+            Registration registration = byId.get(id);
+            if (registration != null) {
+                types.add(registration.eventType());
+            }
+        }
+        return new ArrayList<>(types);
     }
 
     @Override
@@ -150,6 +158,10 @@ public final class EventBusImpl implements ExtensionEventBus {
                 return false;
             }
             removed.deactivate();
+            Set<String> index = byTypeIndex.get(removed.eventType());
+            if (index != null) {
+                index.remove(handlerId);
+            }
             rebuildSnapshot(removed.eventType());
             LOG.debug("unregistered handler {} for {}", handlerId, removed.eventType());
             return true;
@@ -165,22 +177,7 @@ public final class EventBusImpl implements ExtensionEventBus {
         }
         writeLock.lock();
         try {
-            int removed = 0;
-            List<String> touchedTypes = new ArrayList<>();
-            for (String handlerId : handlerIds) {
-                if (handlerId == null) {
-                    continue;
-                }
-                Registration registration = byId.remove(handlerId);
-                if (registration != null) {
-                    registration.deactivate();
-                    touchedTypes.add(registration.eventType());
-                    removed++;
-                }
-            }
-            for (String eventType : touchedTypes) {
-                rebuildSnapshot(eventType);
-            }
+            int removed = unregisterEventHandlersLocked(handlerIds);
             LOG.debug("unregistered {} handler(s)", removed);
             return removed;
         } finally {
@@ -192,6 +189,21 @@ public final class EventBusImpl implements ExtensionEventBus {
     public List<String> replacePublished(
             List<String> oldHandlerIds,
             List<HandlerDeclaration> newDeclarations) {
+        return replaceFor(PLATFORM_OWNER, oldHandlerIds, newDeclarations);
+    }
+
+    @Override
+    public List<String> replacePublished(
+            String ownerId,
+            List<String> oldHandlerIds,
+            List<HandlerDeclaration> newDeclarations) {
+        return replaceFor(ownerId, oldHandlerIds, newDeclarations);
+    }
+
+    private List<String> replaceFor(
+            String ownerId,
+            List<String> oldHandlerIds,
+            List<HandlerDeclaration> newDeclarations) {
         Objects.requireNonNull(newDeclarations, "newDeclarations");
 
         writeLock.lock();
@@ -199,7 +211,7 @@ public final class EventBusImpl implements ExtensionEventBus {
             // Publish the replacement generation before withdrawing the old one. A dispatch racing with
             // this call therefore always observes at least one live handler for the affected types.
             generation.incrementAndGet();
-            List<String> newIds = registerEventHandlersLocked(newDeclarations);
+            List<String> newIds = registerEventHandlersLocked(ownerId, newDeclarations);
 
             if (oldHandlerIds != null && !oldHandlerIds.isEmpty()) {
                 unregisterEventHandlersLocked(oldHandlerIds);
@@ -217,7 +229,7 @@ public final class EventBusImpl implements ExtensionEventBus {
     @Override
     public <I, O> O dispatch(Event<I, O> event) {
         Objects.requireNonNull(event, "event");
-        return dispatchInternal(event);
+        return dispatchInternal(event, Long.MAX_VALUE);
     }
 
     @Override
@@ -229,34 +241,32 @@ public final class EventBusImpl implements ExtensionEventBus {
         }
 
         long deadline = System.nanoTime() + timeout.toNanos();
-        O output = null;
+        return dispatchInternal(event, deadline);
+    }
 
+    /**
+     * Walks the snapshot for the event type until a handler short-circuits or the deadline passes.
+     *
+     * <p>The chain starts from the output already attached to the event, so a caller seeding a value
+     * through {@link Event#withOutput} is honoured rather than silently overwritten with null.</p>
+     *
+     * @param deadline absolute {@link System#nanoTime()} deadline, or {@link Long#MAX_VALUE}
+     */
+    @SuppressWarnings("unchecked")
+    private <I, O> O dispatchInternal(Event<I, O> event, long deadline) {
+        O output = event.output();
         for (Registration registration : snapshotFor(event.eventType())) {
             if (!registration.isActive()) {
                 continue;
             }
             if (System.nanoTime() > deadline) {
-                LOG.warn("dispatch of {} exceeded {}; remaining handlers skipped",
-                        event.eventType(), timeout);
+                LOG.warn("dispatch of {} exceeded its deadline; remaining handlers skipped",
+                        event.eventType());
                 return output;
             }
             output = invoke(registration, event, output);
-            if (output != null && registration.level().canShortCircuit()) {
-                return output;
-            }
-        }
-        return output;
-    }
-
-    @SuppressWarnings("unchecked")
-    private <I, O> O dispatchInternal(Event<I, O> event) {
-        O output = null;
-        for (Registration registration : snapshotFor(event.eventType())) {
-            if (!registration.isActive()) {
-                continue;
-            }
-            output = invoke(registration, event, output);
-            if (output != null && registration.level().canShortCircuit()) {
+            if (output != null && registration.shortCircuit()
+                    && registration.level().canShortCircuit()) {
                 return output;
             }
         }
@@ -266,6 +276,13 @@ public final class EventBusImpl implements ExtensionEventBus {
     /**
      * Runs one handler, applying the match pattern and swallowing handler failures.
      *
+     * <p>A handler owned by a plugin runs inside the {@link InvocationGate} so a concurrent withdrawal
+     * can wait for it to finish before closing its class loader. If the gate refuses the call the
+     * handler is skipped and the chain continues with the previous output.</p>
+     *
+     * <p>{@link Error}s are deliberately not caught: a fatal JVM condition must not be swallowed as if
+     * the handler had simply returned nothing.</p>
+     *
      * @return the handler output when it produced one, otherwise {@code current}
      */
     @SuppressWarnings("unchecked")
@@ -274,15 +291,27 @@ public final class EventBusImpl implements ExtensionEventBus {
         if (pattern != null && event.supportsMatchPattern() && !pattern.matches(event)) {
             return current;
         }
+        InvocationGate gate = invocationGate;
+        String ownerId = registration.pluginId();
+        boolean tracked = !PLATFORM_OWNER.equals(ownerId);
+        if (tracked && !gate.enter(ownerId)) {
+            LOG.debug("handler {} skipped: plugin {} is being withdrawn",
+                    registration.handlerId(), ownerId);
+            return current;
+        }
         try {
             EventHandler<Object, Object> handler = registration.handler();
             Object result = handler.handle(event.input(), current);
             return result == null ? current : (O) result;
-        } catch (RuntimeException | Error failure) {
+        } catch (RuntimeException failure) {
             // Isolation: one broken handler must not take down the dispatch chain.
             LOG.error("handler {} failed for event {}; continuing with previous output",
                     registration.handlerId(), event.eventType(), failure);
             return current;
+        } finally {
+            if (tracked) {
+                gate.exit(ownerId);
+            }
         }
     }
 
@@ -337,10 +366,11 @@ public final class EventBusImpl implements ExtensionEventBus {
     /**
      * Registration body without lock acquisition, for callers that already hold {@link #writeLock}.
      *
+     * @param ownerId      the owning plugin id
      * @param declarations the declarations to publish
      * @return handler ids in declaration order
      */
-    private List<String> registerEventHandlersLocked(List<HandlerDeclaration> declarations) {
+    private List<String> registerEventHandlersLocked(String ownerId, List<HandlerDeclaration> declarations) {
         if (declarations.isEmpty()) {
             return List.of();
         }
@@ -348,21 +378,28 @@ public final class EventBusImpl implements ExtensionEventBus {
         List<Registration> created = new ArrayList<>(declarations.size());
         List<String> ids = new ArrayList<>(declarations.size());
         for (HandlerDeclaration declaration : declarations) {
+            Objects.requireNonNull(declaration, "declaration");
             String handlerId = UUID.randomUUID().toString();
             Registration registration = new Registration(
                     handlerId,
-                    PLATFORM_OWNER,
+                    ownerId,
                     declaration.eventType(),
                     declaration.handler(),
                     declaration.matchPattern(),
                     declaration.effectiveLevel(),
                     currentGeneration,
-                    sequence.getAndIncrement());
+                    sequence.getAndIncrement(),
+                    declaration.shortCircuit());
             created.add(registration);
             ids.add(handlerId);
         }
         for (Registration registration : created) {
             byId.put(registration.handlerId(), registration);
+            byTypeIndex.compute(registration.eventType(), (type, idsForType) -> {
+                Set<String> updated = idsForType == null ? ConcurrentHashMap.newKeySet() : idsForType;
+                updated.add(registration.handlerId());
+                return updated;
+            });
         }
         for (String eventType : distinctTypes(created)) {
             rebuildSnapshot(eventType);
@@ -378,7 +415,7 @@ public final class EventBusImpl implements ExtensionEventBus {
      */
     private int unregisterEventHandlersLocked(List<String> handlerIds) {
         int removed = 0;
-        List<String> touchedTypes = new ArrayList<>();
+        Set<String> touchedTypes = new LinkedHashSet<>();
         for (String handlerId : handlerIds) {
             if (handlerId == null) {
                 continue;
@@ -386,6 +423,10 @@ public final class EventBusImpl implements ExtensionEventBus {
             Registration registration = byId.remove(handlerId);
             if (registration != null) {
                 registration.deactivate();
+                Set<String> index = byTypeIndex.get(registration.eventType());
+                if (index != null) {
+                    index.remove(handlerId);
+                }
                 touchedTypes.add(registration.eventType());
                 removed++;
             }
@@ -400,16 +441,25 @@ public final class EventBusImpl implements ExtensionEventBus {
      * Rebuilds the immutable dispatch list for one event type.
      *
      * <p>Called on every mutation. Copy-on-write keeps readers lock free while keeping the write path
-     * proportional to the number of handlers on that one type rather than the whole bus.</p>
+     * proportional to the number of handlers on that one type rather than the whole bus, thanks to the
+     * per-type index maintained on registration and removal.</p>
      */
     private void rebuildSnapshot(String eventType) {
-        List<Registration> entries = new ArrayList<>();
-        for (Registration registration : byId.values()) {
-            if (registration.eventType().equals(eventType) && registration.isActive()) {
+        Set<String> indexed = byTypeIndex.get(eventType);
+        if (indexed == null || indexed.isEmpty()) {
+            byTypeIndex.remove(eventType);
+            byType.remove(eventType);
+            return;
+        }
+        List<Registration> entries = new ArrayList<>(indexed.size());
+        for (String handlerId : indexed) {
+            Registration registration = byId.get(handlerId);
+            if (registration != null && registration.isActive()) {
                 entries.add(registration);
             }
         }
         if (entries.isEmpty()) {
+            byTypeIndex.remove(eventType);
             byType.remove(eventType);
             return;
         }
@@ -424,11 +474,11 @@ public final class EventBusImpl implements ExtensionEventBus {
      * @return the distinct event types
      */
     private static List<String> distinctTypes(List<Registration> registrations) {
-        Map<String, Boolean> seen = new LinkedHashMap<>();
+        Set<String> seen = new LinkedHashSet<>();
         for (Registration registration : registrations) {
-            seen.putIfAbsent(registration.eventType(), Boolean.TRUE);
+            seen.add(registration.eventType());
         }
-        return new ArrayList<>(seen.keySet());
+        return new ArrayList<>(seen);
     }
 
     /**

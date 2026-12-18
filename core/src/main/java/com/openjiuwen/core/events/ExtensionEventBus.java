@@ -43,6 +43,19 @@ public interface ExtensionEventBus {
     List<String> registerEventHandlers(List<HandlerDeclaration> declarations);
 
     /**
+     * Registers a batch of declarations attributed to an owner.
+     *
+     * <p>Implementations that do not track ownership fall back to the unowned variant.</p>
+     *
+     * @param ownerId      the owning plugin id
+     * @param declarations the declarations to publish
+     * @return handler ids in the same order as {@code declarations}
+     */
+    default List<String> registerEventHandlers(String ownerId, List<HandlerDeclaration> declarations) {
+        return registerEventHandlers(declarations);
+    }
+
+    /**
      * Removes a single handler.
      *
      * @param handlerId id previously returned by a registration call
@@ -73,6 +86,21 @@ public interface ExtensionEventBus {
             List<HandlerDeclaration> newDeclarations);
 
     /**
+     * Atomically swaps a generation of handlers for a new one attributed to an owner.
+     *
+     * @param ownerId         the owning plugin id
+     * @param oldHandlerIds   handlers to withdraw
+     * @param newDeclarations handlers to publish
+     * @return handler ids for the newly published handlers
+     */
+    default List<String> replacePublished(
+            String ownerId,
+            List<String> oldHandlerIds,
+            List<HandlerDeclaration> newDeclarations) {
+        return replacePublished(oldHandlerIds, newDeclarations);
+    }
+
+    /**
      * Dispatches an event, blocking until all applicable handlers have run.
      *
      * @param event the event to dispatch
@@ -84,6 +112,9 @@ public interface ExtensionEventBus {
 
     /**
      * Dispatches an event with a deadline.
+     *
+     * <p>The deadline is checked between handlers: a handler that is already running is never
+     * interrupted, but once the deadline has passed no further handler is entered.</p>
      *
      * @param event   the event to dispatch
      * @param timeout maximum time to spend in the handler chain

@@ -48,15 +48,18 @@ public class ToolCard extends BaseCard {
      * A tool that pins process-wide resources declares {@code false}, and the plugin platform then
      * defers its removal to the next restart rather than producing a half-unloaded tool whose closures
      * still reference a closed class loader.</p>
+     *
+     * <p>Stored as {@code null} for the default so JSON serialization omits the field on cards that
+     * never changed the default, keeping legacy output byte-identical.</p>
      */
-    private boolean unloadable = true;
+    private Boolean unloadable;
 
     /**
      * Whether the tool can be reloaded after being unloaded.
      *
-     * <p>Defaults to {@code true}. Meaningful only when {@link #unloadable} is {@code true}.</p>
+     * <p>Defaults to {@code true}. Meaningful only when the tool is unloadable.</p>
      */
-    private boolean reloadable = true;
+    private Boolean reloadable;
 
     /**
      * Owning plugin id, {@code null} for a platform built-in tool.
@@ -172,7 +175,19 @@ public class ToolCard extends BaseCard {
      *
      * @return {@code true} when the tool supports runtime removal
      */
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public boolean isUnloadable() {
+        return unloadable == null || unloadable;
+    }
+
+    /**
+     * JSON view of the unload flag, omitted while it holds the default value.
+     *
+     * @return {@code null} for the default, otherwise the declared value
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("unloadable")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getUnloadableSetting() {
         return unloadable;
     }
 
@@ -181,7 +196,18 @@ public class ToolCard extends BaseCard {
      *
      * @param unloadable {@code false} to require a restart for removal
      */
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public void setUnloadable(boolean unloadable) {
+        this.unloadable = unloadable ? null : Boolean.FALSE;
+    }
+
+    /**
+     * JSON setter for the unload flag.
+     *
+     * @param unloadable the declared value, {@code null} for the default
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("unloadable")
+    public void setUnloadableSetting(Boolean unloadable) {
         this.unloadable = unloadable;
     }
 
@@ -190,7 +216,19 @@ public class ToolCard extends BaseCard {
      *
      * @return {@code true} when the tool supports reloading
      */
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public boolean isReloadable() {
+        return reloadable == null || reloadable;
+    }
+
+    /**
+     * JSON view of the reload flag, omitted while it holds the default value.
+     *
+     * @return {@code null} for the default, otherwise the declared value
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("reloadable")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getReloadableSetting() {
         return reloadable;
     }
 
@@ -199,7 +237,18 @@ public class ToolCard extends BaseCard {
      *
      * @param reloadable {@code false} to require a restart for reload
      */
+    @com.fasterxml.jackson.annotation.JsonIgnore
     public void setReloadable(boolean reloadable) {
+        this.reloadable = reloadable ? null : Boolean.FALSE;
+    }
+
+    /**
+     * JSON setter for the reload flag.
+     *
+     * @param reloadable the declared value, {@code null} for the default
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("reloadable")
+    public void setReloadableSetting(Boolean reloadable) {
         this.reloadable = reloadable;
     }
 
@@ -228,7 +277,7 @@ public class ToolCard extends BaseCard {
      * @return {@code true} when the tool is not unloadable
      */
     public boolean requiresRestart() {
-        return !unloadable;
+        return !isUnloadable();
     }
 
     /**
@@ -282,8 +331,8 @@ public class ToolCard extends BaseCard {
                 && isStateless == toolCard.isStateless
                 && isIdempotent == toolCard.isIdempotent
                 && Objects.equals(isTrusted, toolCard.isTrusted)
-                && unloadable == toolCard.unloadable
-                && reloadable == toolCard.reloadable
+                && isUnloadable() == toolCard.isUnloadable()
+                && isReloadable() == toolCard.isReloadable()
                 && Objects.equals(pluginId, toolCard.pluginId);
     }
 
@@ -295,7 +344,7 @@ public class ToolCard extends BaseCard {
     @Override
     public int hashCode() {
         return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent,
-                isTrusted, unloadable, reloadable, pluginId);
+                isTrusted, isUnloadable(), isReloadable(), pluginId);
     }
 
     /**

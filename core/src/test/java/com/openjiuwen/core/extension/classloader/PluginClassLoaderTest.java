@@ -43,16 +43,18 @@ class PluginClassLoaderTest {
     }
 
     @Test
-    @DisplayName("an explicit whitelist replaces the default")
-    void explicitWhitelistReplacesDefault() {
+    @DisplayName("an explicit whitelist extends the mandatory prefixes but cannot remove them")
+    void explicitWhitelistExtendsDefault() {
         PluginClassLoader loader = new PluginClassLoader(
                 "p1", new java.net.URL[0], getClass().getClassLoader(),
                 List.of("com.acme.shared."));
 
         assertThat(loader.isWhitelisted("com.acme.shared.Api")).isTrue();
-        // The default prefix is gone because the caller supplied its own list.
-        assertThat(loader.isWhitelisted("java.lang.String")).isFalse();
-        assertThat(loader.whitelistPrefixes()).containsExactly("com.acme.shared.");
+        // Mandatory contract/JDK prefixes stay whitelisted even when the plugin supplies its own list.
+        assertThat(loader.isWhitelisted("java.lang.String")).isTrue();
+        assertThat(loader.isWhitelisted("com.openjiuwen.core.events.Event")).isTrue();
+        assertThat(loader.whitelistPrefixes()).contains("com.acme.shared.");
+        assertThat(loader.whitelistPrefixes()).contains("java.");
     }
 
     @Test

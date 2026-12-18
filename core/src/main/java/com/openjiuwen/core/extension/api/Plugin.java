@@ -108,7 +108,6 @@ public abstract class Plugin implements ExtensionFactory {
      *
      * @param sectionName the section name
      * @param handler     section renderer; receives the input and the previous handler's output
-     * @return the section text
      */
     protected void registerPromptSection(String sectionName, PromptSectionHandler handler) {
         Objects.requireNonNull(sectionName, "sectionName");
@@ -128,7 +127,9 @@ public abstract class Plugin implements ExtensionFactory {
     /**
      * Registers a prompt compose handler at {@link HandlerLevel#USER}.
      *
-     * <p>No filter pattern is applied (matches every {@code prompt.compose} event).
+     * <p>No filter pattern is applied (matches every {@code prompt.compose} event). The
+     * registration is non-short-circuiting, so several compose handlers from different plugins run
+     * in registration order and each receives the previous handler's composed text.</p>
      *
      * @param handler the compose handler
      */
@@ -139,7 +140,7 @@ public abstract class Plugin implements ExtensionFactory {
                 String composed = handler.handle(input, prev != null ? prev.composedPrompt() : "");
                 return new PromptComposeOutput(composed);
             },
-            null, HandlerLevel.USER);
+            null, HandlerLevel.USER, false);
     }
 
     // ---- Advanced: register arbitrary events ----

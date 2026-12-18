@@ -264,6 +264,28 @@ class DefaultPluginManagerTest {
         assertThat(pluginDir).doesNotExist();
     }
 
+    @Test
+    @DisplayName("uninstall refuses to remove a plugin another installed plugin still requires")
+    void uninstallRefusesWhenRequired() throws Exception {
+        manager.install(new TestPluginBuilder("com.example.base-pkg", "1.0.0").build(home));
+        manager.install(new TestPluginBuilder("com.example.dependent-pkg", "1.0.0")
+                .requires("com.example.base-pkg")
+                .build(home));
+
+        assertThatThrownBy(() -> manager.uninstall("com.example.base-pkg"))
+                .isInstanceOf(PluginDependencyException.class)
+                .hasMessageContaining("com.example.dependent-pkg");
+
+        // The dependency must survive the refusal intact.
+        assertThat(manager.getState("com.example.base-pkg")).isEqualTo(PluginState.INSTALLED);
+        assertThat(manager.listInstalled()).hasSize(2);
+
+        // Removing the dependent first unblocks the base.
+        manager.uninstall("com.example.dependent-pkg");
+        manager.uninstall("com.example.base-pkg");
+        assertThat(manager.listInstalled()).isEmpty();
+    }
+
     // ---------------------------------------------------------------- snapshot / queries
 
     @Test

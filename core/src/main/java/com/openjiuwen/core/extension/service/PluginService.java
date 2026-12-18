@@ -80,8 +80,30 @@ public final class PluginService implements AutoCloseable {
 
         EventBusImpl bus = new EventBusImpl();
         DrainCoordinator drain = new DrainCoordinator();
+        wireInvocationGate(bus, drain);
         DefaultPluginManager manager = new DefaultPluginManager(layout, bus, drain, platformVersion);
         return new PluginService(layout, bus, drain, manager, platformVersion);
+    }
+
+    /**
+     * Connects the bus's dispatch path to the drain coordinator so plugin invocations are counted
+     * in flight and a withdrawal waits for them instead of closing the loader underneath.
+     *
+     * @param bus   the bus to wire
+     * @param drain the coordinator receiving call tracking
+     */
+    private static void wireInvocationGate(EventBusImpl bus, DrainCoordinator drain) {
+        bus.setInvocationGate(com.openjiuwen.core.events.InvocationGate.of(
+                pluginId -> {
+                    try {
+                        drain.beginCall(pluginId);
+                        return true;
+                    } catch (IllegalStateException withdrawn) {
+                        // The gate is closed: the handler is skipped and the chain continues.
+                        return false;
+                    }
+                },
+                drain::endCall));
     }
 
     /**
@@ -107,6 +129,7 @@ public final class PluginService implements AutoCloseable {
 
         EventBusImpl bus = new EventBusImpl();
         DrainCoordinator drain = new DrainCoordinator();
+        wireInvocationGate(bus, drain);
         DefaultPluginManager manager =
                 new DefaultPluginManager(layout, bus, drain, platformVersion, drainTimeout);
         return new PluginService(layout, bus, drain, manager, platformVersion);

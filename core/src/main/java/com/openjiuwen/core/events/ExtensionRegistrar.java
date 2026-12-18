@@ -28,13 +28,32 @@ public interface ExtensionRegistrar {
      * @param handler   the handler instance
      * @param pattern   optional filter, {@code null} to match every event of the type
      * @param level     priority tier; {@code CORE} is rejected for plugin code
-     * @throws com.openjiuwen.core.extension.exception.PluginException when the tier is not plugin-assignable
+     * @throws IllegalArgumentException when the tier, or the handler's own override, is not
+     *                                  plugin-assignable
      */
     void register(
             String eventType,
             com.openjiuwen.core.events.EventHandler<?, ?> handler,
             com.openjiuwen.core.events.MatchPattern pattern,
             com.openjiuwen.core.events.HandlerLevel level);
+
+    /**
+     * Registers a handler with an explicit filter, tier and short-circuit capability.
+     *
+     * @param eventType    one of the {@code EventTypes} constants
+     * @param handler      the handler instance
+     * @param pattern      optional filter, {@code null} to match every event of the type
+     * @param level        priority tier; {@code CORE} is rejected for plugin code
+     * @param shortCircuit whether a non-null output may terminate the chain
+     */
+    default void register(
+            String eventType,
+            com.openjiuwen.core.events.EventHandler<?, ?> handler,
+            com.openjiuwen.core.events.MatchPattern pattern,
+            com.openjiuwen.core.events.HandlerLevel level,
+            boolean shortCircuit) {
+        register(eventType, handler, pattern, level);
+    }
 
     /**
      * Declarations collected so far, in registration order.

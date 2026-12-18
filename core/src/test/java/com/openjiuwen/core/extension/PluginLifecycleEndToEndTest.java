@@ -213,4 +213,33 @@ class PluginLifecycleEndToEndTest {
         assertThat(context.logger()).isNotNull();
         assertThat(context.dataDir()).isEqualTo(dataDir);
     }
+
+    @Test
+    @DisplayName("a plugin context exposes a read-only bus view that delegates reads and rejects mutation")
+    void contextEventBusIsReadOnly(@TempDir Path dataDir) {
+        EventBusImpl bus = new EventBusImpl();
+        bus.registerEventHandler(EventTypes.TOOL_CALL,
+                (input, output) -> ToolCallOutput.success("platform"), null, HandlerLevel.CORE);
+
+        PluginContext context = new DefaultPluginContext(
+                descriptor("com.example.readonly"),
+                getClass().getClassLoader(),
+                dataDir,
+                new PluginConfig("com.example.readonly", Map.of()),
+                new DefaultPlatformServices("0.1.19"),
+                bus);
+
+        // Reads are delegated, so a plugin can still inspect the live bus.
+        assertThat(context.eventBus().getHandlers(EventTypes.TOOL_CALL)).hasSize(1);
+        assertThat(context.eventBus().getGeneration()).isEqualTo(bus.getGeneration());
+
+        // Every mutating entry point is rejected.
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                context.eventBus().registerEventHandler(EventTypes.TOOL_CALL,
+                        (input, output) -> null, null, HandlerLevel.USER))
+                .isInstanceOf(UnsupportedOperationException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                context.eventBus().unregisterEventHandler("any"))
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
 }

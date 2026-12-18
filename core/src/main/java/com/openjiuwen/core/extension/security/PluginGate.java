@@ -2,6 +2,8 @@ package com.openjiuwen.core.extension.security;
 
 import com.openjiuwen.core.extension.descriptor.PluginDescriptor;
 import com.openjiuwen.core.extension.exception.PluginSecurityException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -26,6 +28,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PluginGate {
 
+    private static final Logger LOG = LoggerFactory.getLogger(PluginGate.class);
+
     /** Capabilities the PARTNER tier is allowed to request. */
     private static final Set<PluginPermission.PermissionType> PARTNER_ALLOWED = Set.of(
             PluginPermission.PermissionType.FILE_READ,
@@ -45,20 +49,54 @@ public final class PluginGate {
     /** Effective grants per plugin, resolved once at enable time. */
     private final Map<String, Grants> grants = new ConcurrentHashMap<>();
 
+    /** Plugin ids explicitly granted PLATFORM trust by the host. */
+    private final Set<String> platformTrusted = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Grants PLATFORM trust to a plugin id.
+     *
+     * <p>A descriptor that declares {@code trustLevel: PLATFORM} is downgraded unless the host has
+     * explicitly granted the plugin platform trust through this method first.</p>
+     *
+     * @param pluginId the plugin id trusted by the platform
+     */
+    public void grantPlatform(String pluginId) {
+        if (pluginId != null && !pluginId.isBlank()) {
+            platformTrusted.add(pluginId);
+        }
+    }
+
+    /**
+     * Revokes a previously granted platform trust.
+     *
+     * @param pluginId the plugin id to revoke
+     */
+    public void revokePlatform(String pluginId) {
+        if (pluginId != null) {
+            platformTrusted.remove(pluginId);
+        }
+    }
+
     /**
      * Resolves and records a plugin's effective grants.
      *
-     * <p>Declarations the tier does not permit are dropped with the resolved set recorded, so a caller
-     * can inspect {@link #effectivePermissions(String)} to see what was actually granted. Dropping is
-     * preferred over rejecting so that a plugin whose descriptor over-requests still installs at a
-     * reduce capability rather than becoming unusable.</p>
+     * <p>A declared {@code PLATFORM} tier is not trusted on the descriptor's own word: it is
+     * downgraded to {@link TrustLevel#UNTRUSTED} unless the host granted platform trust for this
+     * plugin id. This prevents a third-party artifact from escalating to full permissions merely by
+     * editing its manifest.</p>
      *
      * @param descriptor the plugin descriptor
      * @return the effective permissions
      */
     public Set<PluginPermission> register(PluginDescriptor descriptor) {
         Objects.requireNonNull(descriptor, "descriptor");
-        TrustLevel tier = TrustLevel.from(descriptor.securityConfig().trustLevel());
+        TrustLevel declared = TrustLevel.from(descriptor.securityConfig().trustLevel());
+        TrustLevel tier = declared;
+        if (declared == TrustLevel.PLATFORM && !platformTrusted.contains(descriptor.id())) {
+            LOG.warn("plugin {} declared PLATFORM trust without platform grant; downgraded to UNTRUSTED",
+                    descriptor.id());
+            tier = TrustLevel.UNTRUSTED;
+        }
         Set<PluginPermission.PermissionType> ceiling = ceilingFor(tier);
 
         Set<PluginPermission> granted = ConcurrentHashMap.newKeySet();
@@ -173,7 +211,7 @@ public final class PluginGate {
         PluginPermission.PermissionType type = write
                 ? PluginPermission.PermissionType.FILE_WRITE
                 : PluginPermission.PermissionType.FILE_READ;
-        check(pluginId, new PluginPermission(type, path.toString().replace('\\', '/')));
+        check(pluginId, new PluginPermission(type, PluginPermission.normalizePath(path.toString())));
     }
 
     /**

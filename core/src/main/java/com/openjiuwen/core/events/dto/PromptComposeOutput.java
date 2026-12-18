@@ -1,7 +1,7 @@
 package com.openjiuwen.core.events.dto;
 
 /**
- * Input payload for {@code prompt.compose} output.
+ * Output payload for {@code prompt.compose}.
  *
  * @param composedPrompt the assembled prompt text
  * @param tokenCount     estimated token count, {@code -1} when not computed

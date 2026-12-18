@@ -39,18 +39,33 @@ class RetentionDetectorTest {
         EventBusImpl bus = new EventBusImpl();
         RetentionDetector detector = new RetentionDetector(bus);
 
-        // The bus attributes platform registrations to the platform owner, so a handler owned by a
-        // plugin must be registered through a path that preserves the plugin identity. Here that path is
-        // the detection view itself: any handler whose owner equals the plugin id is residue.
-        String handlerId = bus.registerEventHandler(EventTypes.TOOL_CALL,
-                (input, output) -> null, null, HandlerLevel.USER);
+        // The plugin's real registration path attributes handlers to its own id, so a leftover
+        // handler is attributed rather than being filed under the platform owner.
+        String handlerId = bus.registerEventHandlers("com.example.plugin",
+                List.of(new com.openjiuwen.core.events.HandlerDeclaration(
+                        EventTypes.TOOL_CALL, (input, output) -> null))).get(0);
 
-        // A plugin id that matches nothing must report clean even with live platform handlers.
-        assertThat(detector.detect("com.example.plugin").hasRetention()).isFalse();
-        assertThat(bus.getHandlers(EventTypes.TOOL_CALL)).hasSize(1);
+        assertThat(detector.detectHandlerRetention("com.example.plugin")).hasSize(1);
+        assertThat(detector.detect("com.example.plugin").hasRetention()).isTrue();
+
+        // A different plugin id must report clean.
+        assertThat(detector.detect("com.example.other").hasRetention()).isFalse();
 
         bus.unregisterEventHandler(handlerId);
         assertThat(bus.getHandlers(EventTypes.TOOL_CALL)).isEmpty();
+        assertThat(detector.detect("com.example.plugin").hasRetention()).isFalse();
+    }
+
+    @Test
+    @DisplayName("ledger 1 ignores platform-owned handlers when inspecting a plugin")
+    void platformHandlersAreNotPluginResidue() {
+        EventBusImpl bus = new EventBusImpl();
+        RetentionDetector detector = new RetentionDetector(bus);
+
+        bus.registerEventHandler(EventTypes.TOOL_CALL,
+                (input, output) -> null, null, HandlerLevel.CORE);
+
+        assertThat(detector.detectHandlerRetention("com.example.plugin")).isEmpty();
     }
 
     @Test

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Detects resource residue left behind by a withdrawn plugin.
@@ -54,7 +55,7 @@ public final class RetentionDetector {
         if (loader == null) {
             return;
         }
-        trackedLoaders.computeIfAbsent(pluginId, id -> new ArrayList<>()).add(loader);
+        trackedLoaders.computeIfAbsent(pluginId, id -> new CopyOnWriteArrayList<>()).add(loader);
     }
 
     /**
@@ -116,11 +117,46 @@ public final class RetentionDetector {
         }
         List<Thread> retained = new ArrayList<>();
         for (Thread thread : Thread.getAllStackTraces().keySet()) {
-            if (thread.isAlive() && thread.getName().contains(pluginId)) {
+            if (thread.isAlive() && ownsThreadName(thread.getName(), pluginId)) {
                 retained.add(thread);
             }
         }
         return retained;
+    }
+
+    /**
+     * Whether a thread name attributes the thread to a plugin.
+     *
+     * <p>A naive {@code contains} check misattributes {@code cache-worker} to plugin {@code cache},
+     * so the plugin id must sit on a name boundary: the whole name, or delimited by a non-identifier
+     * character such as {@code -}, {@code _}, {@code .} or whitespace.</p>
+     *
+     * @param threadName the live thread name
+     * @param pluginId   the plugin id to look for
+     * @return {@code true} when the name carries the plugin id as a token
+     */
+    private static boolean ownsThreadName(String threadName, String pluginId) {
+        if (threadName == null) {
+            return false;
+        }
+        int from = 0;
+        while (true) {
+            int index = threadName.indexOf(pluginId, from);
+            if (index < 0) {
+                return false;
+            }
+            int end = index + pluginId.length();
+            boolean startBoundary = index == 0 || isSeparator(threadName.charAt(index - 1));
+            boolean endBoundary = end == threadName.length() || isSeparator(threadName.charAt(end));
+            if (startBoundary && endBoundary) {
+                return true;
+            }
+            from = index + 1;
+        }
+    }
+
+    private static boolean isSeparator(char character) {
+        return !Character.isLetterOrDigit(character) && character != '.' && character != '$';
     }
 
     /**

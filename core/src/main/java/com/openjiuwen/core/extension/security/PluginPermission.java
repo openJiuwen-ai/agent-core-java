@@ -56,12 +56,39 @@ public record PluginPermission(PermissionType type, String argument) {
         if (requested.argument().isEmpty()) {
             return false;
         }
-        if (argument.equals(requested.argument())) {
+        String scope = isPathType(type) ? normalizePath(argument) : argument;
+        String target = isPathType(type) ? normalizePath(requested.argument()) : requested.argument();
+        if (scope.equals(target)) {
             return true;
         }
         // Path-style scoping: "./data" covers "./data/cache" but not "./database".
-        String prefix = argument.endsWith("/") ? argument : argument + "/";
-        return requested.argument().startsWith(prefix);
+        String prefix = scope.endsWith("/") ? scope : scope + "/";
+        return target.startsWith(prefix);
+    }
+
+    /**
+     * Whether the permission's argument is a filesystem path scope.
+     *
+     * @param type the permission type
+     * @return {@code true} for file read and write permissions
+     */
+    private static boolean isPathType(PermissionType type) {
+        return type == PermissionType.FILE_READ || type == PermissionType.FILE_WRITE;
+    }
+
+    /**
+     * Normalises a path scope by resolving {@code .} and {@code ..} segments.
+     *
+     * <p>Without normalisation a request such as {@code ./data/../../etc/passwd} would still start
+     * with the granted prefix {@code ./data/} and pass the scope check.</p>
+     *
+     * @param raw the raw path scope
+     * @return the normalised scope using forward slashes
+     */
+    static String normalizePath(String raw) {
+        String unified = raw.replace('\\', '/');
+        String normalized = java.nio.file.Path.of(unified).normalize().toString().replace('\\', '/');
+        return normalized.isEmpty() ? "." : normalized;
     }
 
     @Override

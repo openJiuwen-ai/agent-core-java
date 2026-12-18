@@ -49,7 +49,8 @@ public final class DefaultPluginContext implements PluginContext {
         this.dataDir = Objects.requireNonNull(dataDir, "dataDir");
         this.config = Objects.requireNonNull(config, "config");
         this.platformServices = Objects.requireNonNull(platformServices, "platformServices");
-        this.eventBus = Objects.requireNonNull(eventBus, "eventBus");
+        this.eventBus = new com.openjiuwen.core.events.ReadOnlyEventBus(
+                Objects.requireNonNull(eventBus, "eventBus"));
         this.logger = LoggerFactory.getLogger("plugin." + descriptor.id());
     }
 

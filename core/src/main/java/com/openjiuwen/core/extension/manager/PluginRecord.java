@@ -41,6 +41,15 @@ final class PluginRecord {
     /** Handler ids published for the current generation. */
     private final List<String> publishedHandlerIds = new ArrayList<>();
 
+    /**
+     * Factories of generations that could not be drained yet, kept so they are destroyed once a later
+     * withdrawal succeeds in draining them.
+     */
+    private final List<ExtensionFactory> retiredFactories = new ArrayList<>();
+
+    /** Loaders of generations that could not be drained yet, kept open to avoid NoClassDefFoundError. */
+    private final List<PluginClassLoader> retiredLoaders = new ArrayList<>();
+
     /** When the plugin was first installed. */
     private final Instant installedAt = Instant.now();
 
@@ -125,6 +134,23 @@ final class PluginRecord {
         this.lastFailure = failure;
     }
 
+    List<ExtensionFactory> retiredFactories() {
+        return retiredFactories;
+    }
+
+    List<PluginClassLoader> retiredLoaders() {
+        return retiredLoaders;
+    }
+
+    void retire(List<ExtensionFactory> factories, PluginClassLoader loader) {
+        if (factories != null) {
+            retiredFactories.addAll(factories);
+        }
+        if (loader != null) {
+            retiredLoaders.add(loader);
+        }
+    }
+
     /** Drops every handle to the loaded generation so a reload starts clean. */
     void clearLoadedGeneration() {
         factories.clear();
@@ -138,7 +164,8 @@ final class PluginRecord {
      * @return {@code true} when a loader, factory or handler id remains
      */
     boolean hasLiveResources() {
-        return classLoader != null || !factories.isEmpty() || !publishedHandlerIds.isEmpty();
+        return classLoader != null || !factories.isEmpty() || !publishedHandlerIds.isEmpty()
+                || !retiredFactories.isEmpty() || !retiredLoaders.isEmpty();
     }
 
     @Override

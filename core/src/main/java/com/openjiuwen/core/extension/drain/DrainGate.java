@@ -1,5 +1,8 @@
 package com.openjiuwen.core.extension.drain;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Condition;
@@ -15,6 +18,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * when the count hits zero.</p>
  */
 final class DrainGate {
+
+    private static final Logger LOG = LoggerFactory.getLogger(DrainGate.class);
 
     private final String pluginId;
     private final AtomicInteger inflight = new AtomicInteger(0);
@@ -57,8 +62,14 @@ final class DrainGate {
         lock.lock();
         try {
             int remaining = inflight.decrementAndGet();
-            if (remaining <= 0) {
+            if (remaining < 0) {
+                LOG.warn("unmatched endCall for plugin {}: in-flight count would go negative; clamped to 0",
+                        pluginId);
                 inflight.set(0);
+                idle.signalAll();
+                return;
+            }
+            if (remaining == 0) {
                 idle.signalAll();
             }
         } finally {
@@ -96,6 +107,22 @@ final class DrainGate {
         lock.lock();
         try {
             closed = true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Re-admits calls after a close, keeping the in-flight count intact.
+     *
+     * <p>Used when a stale plugin is hot-updated back into service: the replacement generation must
+     * be dispatchable, while calls that were already running are still counted so the retired
+     * generation is not torn down underneath them.</p>
+     */
+    void reopen() {
+        lock.lock();
+        try {
+            closed = false;
         } finally {
             lock.unlock();
         }

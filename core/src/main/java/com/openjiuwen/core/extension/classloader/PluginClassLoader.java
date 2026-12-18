@@ -28,18 +28,26 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class PluginClassLoader extends URLClassLoader {
 
-    /** Packages that always resolve through the parent loader. */
+    /** Prefixes that must always resolve through the parent loader. */
+    private static final List<String> MANDATORY_PREFIXES = List.of(
+            "com.openjiuwen.core.extension.",
+            "com.openjiuwen.core.events.",
+            "java.",
+            "javax.",
+            "jdk.");
+
+    /** Packages that always resolve through the parent loader by default. */
     private static final List<String> DEFAULT_WHITELIST = List.of(
             "com.openjiuwen.core.extension.",
             "com.openjiuwen.core.events.",
             "java.",
             "javax.",
             "jdk.",
-            "sun.",
             "org.slf4j.");
 
     private final String pluginId;
     private final List<String> whitelistPrefixes;
+    private final boolean parentFirstAll;
     private final Set<String> selfDefinedClasses = ConcurrentHashMap.newKeySet();
 
     /**
@@ -72,12 +80,45 @@ public class PluginClassLoader extends URLClassLoader {
      * @param whitelist package prefixes resolved parent-first
      */
     public PluginClassLoader(String pluginId, URL[] urls, ClassLoader parent, List<String> whitelist) {
+        this(pluginId, urls, parent, whitelist,
+                com.openjiuwen.core.extension.descriptor.PluginDescriptor.ClassLoaderConfig
+                        .PARENT_FIRST_WHITELIST);
+    }
+
+    /**
+     * Creates a loader with an explicit whitelist and delegation mode.
+     *
+     * @param pluginId the plugin this loader belongs to
+     * @param urls     plugin artifact locations
+     * @param parent   delegation parent
+     * @param whitelist package prefixes resolved parent-first
+     * @param mode     {@code PARENT_FIRST_WHITELIST} or {@code CHILD_FIRST}; in {@code CHILD_FIRST}
+     *                 mode every class resolves through the parent before the plugin is consulted
+     */
+    public PluginClassLoader(String pluginId, URL[] urls, ClassLoader parent, List<String> whitelist,
+                             String mode) {
         super(urls, parent);
         this.pluginId = Objects.requireNonNull(pluginId, "pluginId");
         Objects.requireNonNull(parent, "parent");
-        this.whitelistPrefixes = whitelist == null || whitelist.isEmpty()
-                ? DEFAULT_WHITELIST
-                : List.copyOf(whitelist);
+        this.whitelistPrefixes = mergeWhitelist(whitelist);
+        this.parentFirstAll = com.openjiuwen.core.extension.descriptor.PluginDescriptor.ClassLoaderConfig
+                .CHILD_FIRST.equals(mode);
+    }
+
+    /**
+     * Merges a plugin-supplied whitelist with the mandatory contract prefixes.
+     *
+     * <p>A plugin may add prefixes but cannot remove the mandatory ones, because dropping the
+     * contract prefixes would let the plugin redefine platform interfaces and cause
+     * {@code ClassCastException} across every boundary.</p>
+     */
+    private static List<String> mergeWhitelist(List<String> supplied) {
+        if (supplied == null || supplied.isEmpty()) {
+            return DEFAULT_WHITELIST;
+        }
+        java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>(MANDATORY_PREFIXES);
+        merged.addAll(supplied);
+        return List.copyOf(merged);
     }
 
     @Override
@@ -91,7 +132,7 @@ public class PluginClassLoader extends URLClassLoader {
                 return loaded;
             }
 
-            if (isWhitelisted(name)) {
+            if (parentFirstAll || isWhitelisted(name)) {
                 // Contract and JDK types must be shared with the platform, never redefined here.
                 return super.loadClass(name, resolve);
             }
@@ -163,8 +204,10 @@ public class PluginClassLoader extends URLClassLoader {
 
     @Override
     public void close() throws IOException {
+        // Only mark closed once the underlying loader actually closed: a failed close must remain
+        // observable to retention detection.
+        super.close();
         selfDefinedClasses.clear();
         closed = true;
-        super.close();
     }
 }

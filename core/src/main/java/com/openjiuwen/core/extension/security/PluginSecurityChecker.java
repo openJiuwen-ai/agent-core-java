@@ -5,12 +5,18 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -84,7 +90,7 @@ public final class PluginSecurityChecker {
         }
 
         try (ZipFile zip = new ZipFile(artifact.toFile())) {
-            inspectEntries(zip, findings);
+            inspectEntries(zip, readUnixModes(artifact), findings);
         } catch (IOException unreadable) {
             return SecurityVerdict.reject("artifact is not a readable zip archive: "
                     + unreadable.getMessage());
@@ -97,11 +103,11 @@ public final class PluginSecurityChecker {
         return SecurityVerdict.reject(findings);
     }
 
-    private void inspectEntries(ZipFile zip, List<String> findings) {
+    private void inspectEntries(ZipFile zip, Map<String, Integer> unixModes, List<String> findings) {
         Enumeration<? extends ZipEntry> entries = zip.entries();
         int count = 0;
         long totalUncompressed = 0L;
-        List<String> seenNames = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
 
         while (entries.hasMoreElements()) {
             ZipEntry entry = entries.nextElement();
@@ -118,10 +124,8 @@ public final class PluginSecurityChecker {
                 findings.add("entry escapes the plugin directory: " + name);
                 continue;
             }
-            if (seenNames.contains(normalized)) {
+            if (!seenNames.add(normalized)) {
                 findings.add("duplicate entry target: " + normalized);
-            } else {
-                seenNames.add(normalized);
             }
 
             long depth = normalized.chars().filter(c -> c == '/').count();
@@ -130,7 +134,7 @@ public final class PluginSecurityChecker {
                         + " directories: " + normalized);
             }
 
-            if (isSymlink(entry)) {
+            if (isSymlink(entry, unixModes)) {
                 findings.add("symlink entries are not allowed: " + normalized);
             }
 
@@ -198,26 +202,107 @@ public final class PluginSecurityChecker {
     }
 
     /**
+     * Reads Unix mode bits from the archive central directory.
+     *
+     * <p>Unix modes live in the upper 16 bits of the central directory external attributes, which
+     * {@link ZipEntry} does not expose, so the directory is scanned directly. The ASi extra field is
+     * also honoured as a fallback for archives that encode the mode there instead.</p>
+     *
+     * @param artifact the archive to scan
+     * @return entry name to Unix mode, empty when none could be read
+     */
+    private static Map<String, Integer> readUnixModes(Path artifact) {
+        Map<String, Integer> modes = new HashMap<>();
+        try (RandomAccessFile file = new RandomAccessFile(artifact.toFile(), "r")) {
+            long centralOffset = findCentralDirectoryOffset(file);
+            if (centralOffset < 0) {
+                return modes;
+            }
+            long length = file.length();
+            long position = centralOffset;
+            byte[] header = new byte[46];
+            while (position + 46 <= length) {
+                file.seek(position);
+                file.readFully(header);
+                int signature = (header[0] & 0xFF) | ((header[1] & 0xFF) << 8)
+                        | ((header[2] & 0xFF) << 16) | ((header[3] & 0xFF) << 24);
+                if (signature != 0x02014b50) {
+                    break;
+                }
+                int nameLength = (header[28] & 0xFF) | ((header[29] & 0xFF) << 8);
+                int extraLength = (header[30] & 0xFF) | ((header[31] & 0xFF) << 8);
+                int commentLength = (header[32] & 0xFF) | ((header[33] & 0xFF) << 8);
+                int external = (header[38] & 0xFF) | ((header[39] & 0xFF) << 8)
+                        | ((header[40] & 0xFF) << 16) | ((header[41] & 0xFF) << 24);
+                byte[] nameBytes = new byte[nameLength];
+                file.readFully(nameBytes);
+                String name = new String(nameBytes, StandardCharsets.UTF_8);
+                byte[] extra = new byte[extraLength];
+                if (extraLength > 0) {
+                    file.readFully(extra);
+                }
+                int mode = (external >>> 16) & 0xFFFF;
+                if (mode == 0) {
+                    mode = readUnixMode(extra);
+                }
+                if (mode != 0) {
+                    modes.put(name, mode);
+                }
+                position += 46L + nameLength + extraLength + commentLength;
+            }
+        } catch (IOException unreadable) {
+            LOG.debug("could not scan central directory of {}: {}", artifact, unreadable.getMessage());
+        }
+        return modes;
+    }
+
+    /**
+     * Locates the central directory by reading the end-of-central-directory record.
+     *
+     * @param file the archive stream
+     * @return the central directory offset, or {@code -1} when no record was found
+     * @throws IOException when the archive cannot be read
+     */
+    private static long findCentralDirectoryOffset(RandomAccessFile file) throws IOException {
+        long length = file.length();
+        int scanWindow = (int) Math.min(length, 22 + 0xFFFF);
+        byte[] tail = new byte[scanWindow];
+        file.seek(length - scanWindow);
+        file.readFully(tail);
+        for (int offset = scanWindow - 22; offset >= 0; offset--) {
+            if ((tail[offset] & 0xFF) == 0x50 && (tail[offset + 1] & 0xFF) == 0x4B
+                    && (tail[offset + 2] & 0xFF) == 0x05 && (tail[offset + 3] & 0xFF) == 0x06) {
+                return (tail[offset + 16] & 0xFFL)
+                        | ((tail[offset + 17] & 0xFFL) << 8)
+                        | ((tail[offset + 18] & 0xFFL) << 16)
+                        | ((tail[offset + 19] & 0xFFL) << 24);
+            }
+        }
+        return -1;
+    }
+
+    /**
      * Detects a symlink entry from its Unix mode bits.
      *
-     * @param entry the archive entry
+     * @param entry     the archive entry
+     * @param unixModes modes resolved from the central directory
      * @return {@code true} when the entry declares {@code S_IFLNK}
      */
-    private static boolean isSymlink(ZipEntry entry) {
-        // ZipEntry exposes the external attributes only through the platform-specific field. Java's
-        // ZipEntry has no direct accessor, so the check is done via the extra field convention used by
-        // zip implementations that preserve Unix modes.
-        byte[] extra = entry.getExtra();
-        if (extra == null || extra.length < 4) {
-            return false;
+    private static boolean isSymlink(ZipEntry entry, Map<String, Integer> unixModes) {
+        Integer mode = unixModes.get(entry.getName());
+        if (mode == null) {
+            byte[] extra = entry.getExtra();
+            if (extra == null || extra.length < 4) {
+                return false;
+            }
+            try {
+                mode = readUnixMode(extra);
+            } catch (RuntimeException malformedExtra) {
+                // A malformed extra field is not itself proof of a symlink; the other checks still apply.
+                return false;
+            }
         }
-        try {
-            int mode = readUnixMode(extra);
-            return (mode & SYMLINK_UNIX_MODE_MASK) == SYMLINK_UNIX_MODE;
-        } catch (RuntimeException malformedExtra) {
-            // A malformed extra field is not itself proof of a symlink; the other checks still apply.
-            return false;
-        }
+        return (mode & SYMLINK_UNIX_MODE_MASK) == SYMLINK_UNIX_MODE;
     }
 
     /**
@@ -239,12 +324,13 @@ public final class PluginSecurityChecker {
             if (dataStart + size > extra.length) {
                 return 0;
             }
-            if (tag == 0x000d && size >= 4) {
-                // ASi Unix: mode is the first 4 bytes little-endian.
-                return (extra[dataStart] & 0xFF)
-                        | ((extra[dataStart + 1] & 0xFF) << 8)
-                        | ((extra[dataStart + 2] & 0xFF) << 16)
-                        | ((extra[dataStart + 3] & 0xFF) << 24);
+            if (tag == 0x000d && size >= 9) {
+                // ASi Unix block: version (1 byte), uid (2 bytes), gid (2 bytes) precede the mode.
+                int modeStart = dataStart + 5;
+                return (extra[modeStart] & 0xFF)
+                        | ((extra[modeStart + 1] & 0xFF) << 8)
+                        | ((extra[modeStart + 2] & 0xFF) << 16)
+                        | ((extra[modeStart + 3] & 0xFF) << 24);
             }
             offset = dataStart + size;
         }

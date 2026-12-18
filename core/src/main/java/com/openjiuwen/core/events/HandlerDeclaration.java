@@ -13,17 +13,35 @@ import java.util.Objects;
  * @param handler      the handler instance
  * @param matchPattern optional filter, {@code null} meaning "match everything"
  * @param level        priority tier at registration time
+ * @param shortCircuit whether a non-null output terminates the chain at a short-circuit-capable tier
  */
 public record HandlerDeclaration(
         String eventType,
         EventHandler<?, ?> handler,
         MatchPattern matchPattern,
-        HandlerLevel level) {
+        HandlerLevel level,
+        boolean shortCircuit) {
 
     public HandlerDeclaration {
         Objects.requireNonNull(eventType, "eventType");
         Objects.requireNonNull(handler, "handler");
         Objects.requireNonNull(level, "level");
+    }
+
+    /**
+     * Creates a declaration that may short-circuit the chain.
+     *
+     * @param eventType    one of the {@link EventTypes} constants
+     * @param handler      the handler instance
+     * @param matchPattern optional filter, {@code null} meaning "match everything"
+     * @param level        priority tier at registration time
+     */
+    public HandlerDeclaration(
+            String eventType,
+            EventHandler<?, ?> handler,
+            MatchPattern matchPattern,
+            HandlerLevel level) {
+        this(eventType, handler, matchPattern, level, true);
     }
 
     /**
@@ -64,6 +82,6 @@ public record HandlerDeclaration(
      * @return a new declaration
      */
     public HandlerDeclaration withPattern(MatchPattern pattern) {
-        return new HandlerDeclaration(eventType, handler, pattern, level);
+        return new HandlerDeclaration(eventType, handler, pattern, level, shortCircuit);
     }
 }

@@ -59,8 +59,10 @@ public final class DrainCoordinator {
     /**
      * Waits for a plugin's in-flight calls to finish.
      *
-     * <p>The gate is closed first so no new call can slip in while waiting, then removed once drained.
-     * On timeout the gate is kept so a later retry can still observe the stragglers.</p>
+     * <p>The gate is closed first so no new call can slip in while waiting. On success the gate is
+     * kept in its closed state so a call arriving between "drained" and the caller finishing its
+     * teardown is still refused; the caller releases it with {@link #forget(String)} once teardown
+     * is complete. On timeout the gate is likewise kept so a later retry can observe the stragglers.</p>
      *
      * @param pluginId the plugin to drain
      * @param timeout  maximum time to wait
@@ -81,7 +83,6 @@ public final class DrainCoordinator {
             int remaining = gate.awaitIdle(timeout);
             Duration waited = Duration.ofNanos(System.nanoTime() - startedAt);
             if (remaining == 0) {
-                gates.remove(pluginId);
                 return DrainResult.success(pluginId, 0, waited);
             }
             LOG.warn("drain of {} timed out with {} call(s) still running", pluginId, remaining);
@@ -90,6 +91,55 @@ public final class DrainCoordinator {
             Thread.currentThread().interrupt();
             Duration waited = Duration.ofNanos(System.nanoTime() - startedAt);
             return DrainResult.timeout(pluginId, gate.inflightCount(), waited);
+        }
+    }
+
+    /**
+     * Waits for a plugin's in-flight calls to reach zero without closing the gate.
+     *
+     * <p>Used when retiring one generation during a hot update: the plugin stays in service, so
+     * closing the gate would reject calls to the newly published generation. The gate is neither
+     * closed nor removed.</p>
+     *
+     * @param pluginId the plugin to wait on
+     * @param timeout  maximum time to wait
+     * @return the drain outcome, {@code drained=true} when the count reached zero
+     */
+    public DrainResult awaitQuiescent(String pluginId, Duration timeout) {
+        Objects.requireNonNull(pluginId, "pluginId");
+        Objects.requireNonNull(timeout, "timeout");
+
+        DrainGate gate = gates.get(pluginId);
+        if (gate == null) {
+            return DrainResult.alreadyDrained(pluginId);
+        }
+
+        long startedAt = System.nanoTime();
+        try {
+            int remaining = gate.awaitIdle(timeout);
+            Duration waited = Duration.ofNanos(System.nanoTime() - startedAt);
+            if (remaining == 0) {
+                return DrainResult.success(pluginId, 0, waited);
+            }
+            return DrainResult.timeout(pluginId, remaining, waited);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            Duration waited = Duration.ofNanos(System.nanoTime() - startedAt);
+            return DrainResult.timeout(pluginId, gate.inflightCount(), waited);
+        }
+    }
+
+    /**
+     * Re-admits new calls for a plugin whose gate was left closed.
+     *
+     * <p>Does nothing when the plugin is untracked, since a fresh gate starts open.</p>
+     *
+     * @param pluginId the plugin to re-admit
+     */
+    public void reopen(String pluginId) {
+        DrainGate gate = pluginId == null ? null : gates.get(pluginId);
+        if (gate != null) {
+            gate.reopen();
         }
     }
 

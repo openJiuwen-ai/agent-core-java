@@ -110,11 +110,31 @@ class DrainCoordinatorTest {
         coordinator.endCall("p1");
         assertThat(coordinator.drain("p1", Duration.ofMillis(20)).drained()).isTrue();
 
-        // After a clean drain the plugin is forgotten, so it can be drained again later.
+        // The gate stays closed after a clean drain so calls arriving during teardown are refused;
+        // the caller releases it with forget() once teardown is complete.
+        assertThat(coordinator.trackedPlugins()).contains("p1");
+        assertThat(coordinator.isDraining("p1")).isTrue();
+        coordinator.forget("p1");
         assertThat(coordinator.trackedPlugins()).doesNotContain("p1");
 
         coordinator.beginCall("p1");
         assertThat(coordinator.getInflightCount("p1")).isEqualTo(1);
+        coordinator.endCall("p1");
+    }
+
+    @Test
+    @DisplayName("reopen re-admits calls after a closed gate while keeping in-flight counts")
+    void reopenReadmitsCalls() {
+        DrainCoordinator coordinator = new DrainCoordinator();
+        coordinator.beginCall("p1");
+        coordinator.drain("p1", Duration.ofMillis(10));
+
+        coordinator.reopen("p1");
+
+        assertThat(coordinator.isDraining("p1")).isFalse();
+        coordinator.beginCall("p1");
+        assertThat(coordinator.getInflightCount("p1")).isEqualTo(2);
+        coordinator.endCall("p1");
         coordinator.endCall("p1");
     }
 

@@ -355,4 +355,75 @@ class EventBusImplTest {
         assertThatThrownBy(() -> bus.dispatch(toolCallEvent("any"), java.time.Duration.ZERO))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    @DisplayName("registrations carry the owner id passed in, not a fixed platform owner")
+    void registrationsKeepOwnerId() {
+        EventBusImpl bus = new EventBusImpl();
+
+        bus.registerEventHandlers("com.example.owner",
+                List.of(new HandlerDeclaration(EventTypes.TOOL_CALL, (input, output) -> null)));
+
+        assertThat(bus.getHandlers("*")).hasSize(1);
+        assertThat(bus.getHandlers("*").get(0).pluginId()).isEqualTo("com.example.owner");
+    }
+
+    @Test
+    @DisplayName("dispatch starts from an output pre-seeded on the event")
+    void dispatchHonoursPreseededOutput() {
+        EventBusImpl bus = new EventBusImpl();
+        Event<ToolCallInput, ToolCallOutput> seeded = toolCallEvent("any")
+                .withOutput(ToolCallOutput.success("seed"));
+
+        // With no handlers the seeded output is the result rather than null.
+        assertThat(bus.dispatch(seeded).result()).isEqualTo("seed");
+    }
+
+    @Test
+    @DisplayName("a human handler registered with shortCircuit=false lets later tiers run")
+    void shortCircuitFalseLetsLaterTiersRun() {
+        EventBusImpl bus = new EventBusImpl();
+        AtomicInteger laterRuns = new AtomicInteger();
+
+        bus.registerEventHandlers("com.example.chain",
+                List.of(new HandlerDeclaration(EventTypes.TOOL_CALL,
+                        (input, output) -> ToolCallOutput.success("user-step"),
+                        null, HandlerLevel.USER, false)));
+        bus.registerEventHandler(EventTypes.TOOL_CALL,
+                (input, output) -> {
+                    laterRuns.incrementAndGet();
+                    return ToolCallOutput.success("builtin-step");
+                }, null, HandlerLevel.BUILTIN);
+
+        ToolCallOutput result = bus.dispatch(toolCallEvent("any"));
+
+        assertThat(laterRuns).hasValue(1);
+        assertThat(result.result()).isEqualTo("builtin-step");
+    }
+
+    @Test
+    @DisplayName("a plugin-scoped handler is skipped when the invocation gate refuses entry")
+    void refusedGateSkipsHandler() {
+        EventBusImpl bus = new EventBusImpl();
+        AtomicInteger handlerRuns = new AtomicInteger();
+        bus.setInvocationGate(new InvocationGate() {
+            @Override
+            public boolean enter(String ownerId) {
+                return false;
+            }
+
+            @Override
+            public void exit(String ownerId) {
+            }
+        });
+
+        bus.registerEventHandlers("com.example.gated",
+                List.of(new HandlerDeclaration(EventTypes.TOOL_CALL, (input, output) -> {
+                    handlerRuns.incrementAndGet();
+                    return ToolCallOutput.success("ran");
+                })));
+
+        assertThat(bus.dispatch(toolCallEvent("any"))).isNull();
+        assertThat(handlerRuns).hasValue(0);
+    }
 }

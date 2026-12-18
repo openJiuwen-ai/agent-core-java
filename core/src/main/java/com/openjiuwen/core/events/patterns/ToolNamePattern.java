@@ -3,6 +3,7 @@ package com.openjiuwen.core.events.patterns;
 import com.openjiuwen.core.events.Event;
 import com.openjiuwen.core.events.MatchPattern;
 import com.openjiuwen.core.events.dto.ToolCallInput;
+import com.openjiuwen.core.events.dto.ToolCheckInput;
 
 import java.util.Objects;
 
@@ -19,6 +20,13 @@ public record ToolNamePattern(String toolName) implements MatchPattern {
 
     @Override
     public boolean matches(Event<?, ?> event) {
-        return event.input() instanceof ToolCallInput input && toolName.equals(input.toolName());
+        Object input = event.input();
+        if (input instanceof ToolCallInput call) {
+            return toolName.equals(call.toolName());
+        }
+        if (input instanceof ToolCheckInput check) {
+            return toolName.equals(check.toolName());
+        }
+        return false;
     }
 }

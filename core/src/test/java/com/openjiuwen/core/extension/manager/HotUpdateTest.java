@@ -180,4 +180,29 @@ class HotUpdateTest {
         assertThat(oldDir).doesNotExist();
         assertThat(runtime.layout().pluginVersionDir("com.example.clean", "2.0.0")).exists();
     }
+
+    @Test
+    @DisplayName("hot update with the same version relocates the new generation without harming the live one")
+    void hotUpdateSameVersionKeepsRunningDir() throws Exception {
+        manager.install(new TestPluginBuilder("com.example.samever", "1.0.0").build(home));
+        manager.enable("com.example.samever");
+        Path originalDir = runtime.layout().pluginVersionDir("com.example.samever", "1.0.0");
+        assertThat(originalDir).exists();
+
+        // Re-deploying the same version must land in a fresh directory instead of extracting over
+        // the tree the live generation is still loading classes from.
+        Path sameVersion = new TestPluginBuilder("com.example.samever", "1.0.0").build(home);
+        UnloadResult result = manager.hotUpdate("com.example.samever", sameVersion);
+
+        assertThat(result.drained()).isTrue();
+        assertThat(manager.getState("com.example.samever")).isEqualTo(PluginState.ENABLED);
+        assertThat(runtime.eventBus().getHandlers(EventTypes.TOOL_CALL)).hasSize(1);
+        assertThat(runtime.eventBus().dispatch(com.openjiuwen.core.events.SimpleEvent.of(
+                EventTypes.TOOL_CALL,
+                new ToolCallInput("echo", java.util.Map.of(), "call-same"),
+                ToolCallInput.class,
+                ToolCallOutput.class))).isNotNull();
+        // The old tree is retired once its loader closes, so it is no longer the live artifact dir.
+        assertThat(originalDir).doesNotExist();
+    }
 }

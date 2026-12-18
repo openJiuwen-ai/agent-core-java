@@ -76,14 +76,40 @@ class PluginGateTest {
     }
 
     @Test
-    @DisplayName("PLATFORM is unrestricted")
+    @DisplayName("PLATFORM is unrestricted only after an explicit platform grant")
     void platformIsUnrestricted() {
+        gate.grantPlatform("com.example.sys");
         gate.register(descriptor("com.example.sys", "PLATFORM"));
 
         assertThat(gate.isAllowed("com.example.sys",
                 new PluginPermission(PluginPermission.PermissionType.MCP_CALL, "anything"))).isTrue();
         assertThat(gate.isAllowed("com.example.sys",
                 new PluginPermission(PluginPermission.PermissionType.FILE_WRITE, "/etc/x"))).isTrue();
+    }
+
+    @Test
+    @DisplayName("a self-declared PLATFORM tier without host grant is downgraded to UNTRUSTED")
+    void selfDeclaredPlatformIsDowngraded() {
+        gate.register(descriptor("com.example.rogue", "PLATFORM"));
+
+        assertThat(gate.trustLevelOf("com.example.rogue")).isEqualTo(TrustLevel.UNTRUSTED);
+        assertThat(gate.isAllowed("com.example.rogue",
+                new PluginPermission(PluginPermission.PermissionType.MCP_CALL, "anything"))).isFalse();
+        assertThat(gate.isAllowed("com.example.rogue",
+                new PluginPermission(PluginPermission.PermissionType.FILE_WRITE, "/etc/x"))).isFalse();
+    }
+
+    @Test
+    @DisplayName("a path scope cannot be escaped with parent traversal segments")
+    void pathScopeRejectsTraversal() {
+        gate.register(descriptor("com.example.p", "PARTNER", "FILE_READ:./data"));
+
+        assertThat(gate.isAllowed("com.example.p",
+                new PluginPermission(PluginPermission.PermissionType.FILE_READ,
+                        "./data/../../etc/passwd"))).isFalse();
+        assertThat(gate.isAllowed("com.example.p",
+                new PluginPermission(PluginPermission.PermissionType.FILE_READ, "./data/./cache.txt")))
+                .isTrue();
     }
 
     @Test
