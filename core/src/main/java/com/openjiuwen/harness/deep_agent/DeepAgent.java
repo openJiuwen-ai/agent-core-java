@@ -1938,10 +1938,15 @@ public class DeepAgent implements AutoCloseable {
             return;
         }
         String output = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-        session.writeStream(new OutputSchema("error", index, Map.of(
-                "output", output,
-                "result_type", "error"
-        )));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("output", output);
+        payload.put("result_type", "error");
+        if (error instanceof SessionBusyException) {
+            // Retryable concurrency conflict: keep a machine-readable signal on the stream
+            // error frame, mirroring the typed exception the invoke path surfaces.
+            payload.put("error_type", "session_busy");
+        }
+        session.writeStream(new OutputSchema("error", index, payload));
     }
 
     private void finishStreamSession(DeepAgentSession effectiveSession, AgentSessionApi session) {
