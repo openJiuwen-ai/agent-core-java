@@ -57,6 +57,10 @@ public final class SkillPromptRenderer {
      * @return prompt line, or an empty string when the Skill is invalid
      */
     public static String renderPromptLine(int index, Skill skill, boolean isOnDemandLoading) {
+        return renderPromptLine(index, skill, isOnDemandLoading, null);
+    }
+
+    static String renderPromptLine(int index, Skill skill, boolean isOnDemandLoading, String executionDirectory) {
         String metadata = renderMetadata(skill);
         if (metadata.isEmpty()) {
             return "";
@@ -85,7 +89,7 @@ public final class SkillPromptRenderer {
         }
         if (fields.containsKey("path")) {
             line.append(isOnDemandLoading ? "; Skill path: " : "; Skill directory: ")
-                    .append(fields.get("path"));
+                    .append(executionDirectory == null ? fields.get("path") : executionDirectory);
         }
         if (isOnDemandLoading) {
             line.append("; Loading: on-demand via skill_tool");

@@ -172,6 +172,18 @@ public class SkillUtil {
      * @since 0.1.19
      */
     public String getSkillPrompt(Collection<String> effectiveSkillNames) {
+        return getSkillPrompt(effectiveSkillNames, skill -> null);
+    }
+
+    /**
+     * Renders the selected skills with their active execution paths.
+     *
+     * @param effectiveSkillNames names visible to the agent, or null to include all skills
+     * @param executionDirectory returns a sandbox path when one is available
+     * @return rendered skill instructions
+     */
+    public String getSkillPrompt(Collection<String> effectiveSkillNames,
+            java.util.function.Function<Skill, String> executionDirectory) {
         String loadingInstruction;
         String templateContent;
         if (skillConfig.isOnDemandLoading()) {
@@ -196,7 +208,7 @@ public class SkillUtil {
                 continue;
             }
             skillsInfo.add(SkillPromptRenderer.renderPromptLine(
-                    skillsInfo.size(), skill, skillConfig.isOnDemandLoading()));
+                    skillsInfo.size(), skill, skillConfig.isOnDemandLoading(), executionDirectory.apply(skill)));
         }
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("skills", skillsInfo.stream().collect(Collectors.joining("\n")));

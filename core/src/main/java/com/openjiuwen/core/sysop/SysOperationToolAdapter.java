@@ -68,14 +68,36 @@ public final class SysOperationToolAdapter {
                 if (methods.isEmpty()) {
                     continue;
                 }
-                LocalFunction localFunction = new LocalFunction(
-                        newCard,
-                        inputs -> invokeMethod(subOperation, methods, inputs)
-                );
+                LocalFunction localFunction = new OperationTool(newCard, subOperation, methods, opType);
                 tools.add(new ToolBinding(toolId, localFunction));
             }
         }
         return tools;
+    }
+
+    /** Retains operation identity when an agent runs the tool in an authorized skill sandbox. */
+    public static final class OperationTool extends LocalFunction {
+        private final String operationType;
+
+        private OperationTool(ToolCard card, BaseOperation operation, List<Method> methods, String operationType) {
+            super(card, inputs -> invokeMethod(operation, methods, inputs));
+            this.operationType = operationType;
+        }
+
+        /**
+         * Binds this tool to an authorized sandbox operation.
+         *
+         * @param target sandbox that will execute the tool call
+         * @return function bound to that sandbox
+         */
+        public LocalFunction bind(SysOperation target) {
+            BaseOperation operation = target.getOperation(operationType);
+            if (operation == null || operation.getMode() != OperationMode.SANDBOX) {
+                throw new IllegalStateException("Sandbox operation unavailable: " + operationType);
+            }
+            var methods = resolveMethods(operation, getCard().getName());
+            return new LocalFunction(getCard(), inputs -> invokeMethod(operation, methods, inputs));
+        }
     }
 
     public static String getToolIdPrefix(String sysOperationId) {

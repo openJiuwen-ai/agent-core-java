@@ -102,6 +102,7 @@ import com.openjiuwen.core.singleagent.rail.ForceFinishRequest;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.Rails;
+import com.openjiuwen.core.singleagent.rail.UserMessageInputs;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetState;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.singleagent.skills.SkillUtil;
@@ -444,19 +445,59 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return;
         }
         warnMissingSkillReadFileTool();
+        if (usesSessionSkillTargets()) {
+            promptBuilder.addPersistentSection(new PromptSection(SKILLS_SECTION, Map.of(), SKILLS_SECTION_PRIORITY) {
+                @Override
+                public String render(String language) {
+                    var current = SessionContextHolder.getCurrentSession();
+                    var names = current instanceof AgentSessionApi api ? getEffectiveSkillNames(api) : null;
+                    return skillUtil.getSkillPrompt(names, skill -> executionDirectory(skill, current).orElse(null));
+                }
+            });
+            return;
+        }
         addPersistentPromptBuilderSection(
                 SKILLS_SECTION,
-                skillUtil.getSkillPrompt(session == null ? null : getEffectiveSkillNames(session)),
+                skillUtil.getSkillPrompt(session == null ? null : getEffectiveSkillNames(session),
+                        skill -> executionDirectory(skill, session).orElse(null)),
                 SKILLS_SECTION_PRIORITY);
     }
 
     public List<BaseMessage> buildPreviewMessages(ModelContext context) {
+        return previewMessages(context, promptBuilder.build());
+    }
+
+    /**
+     * Renders a preview using the supplied session's authorized Skill paths.
+     *
+     * @param context messages to preview
+     * @param session session whose skills are being rendered
+     * @return the preview messages
+     */
+    public List<BaseMessage> buildPreviewMessages(ModelContext context, AgentSessionApi session) {
+        return previewMessages(context, buildSystemPrompt(session));
+    }
+
+    private List<BaseMessage> previewMessages(ModelContext context, String previewSystemPrompt) {
         List<BaseMessage> previewMessages = new ArrayList<>(context.getMessages(null, true));
-        String previewSystemPrompt = promptBuilder.build();
         if (!previewSystemPrompt.isBlank()) {
             previewMessages.add(0, new SystemMessage(previewSystemPrompt));
         }
         return previewMessages;
+    }
+
+    private String buildSystemPrompt(AgentSessionApi session) {
+        // A DeepAgent rail can contribute session-scoped sections to this builder as well.
+        if (session == null && !usesSessionSkillTargets()) {
+            return promptBuilder.build();
+        }
+        Object previous = SessionContextHolder.getCurrentSession();
+        try {
+            SessionContextHolder.setCurrentSession(session);
+            return promptBuilder.build();
+        } finally {
+            SessionContextHolder.restoreCurrentSession(previous);
+        }
     }
 
     public Object callModel(AgentCallbackContext ctx, ModelContext context, List<ToolInfo> tools) {
@@ -562,7 +603,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (context == null) {
             context = ctx.getContext();
         }
-        String systemPrompt = promptBuilder.build();
+        String systemPrompt = buildSystemPrompt(ctx.getSession());
         List<BaseMessage> systemMessages = new ArrayList<>();
         if (!systemPrompt.isBlank()) {
             systemMessages.add(new SystemMessage(systemPrompt));
@@ -1738,6 +1779,40 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         return text.toString();
     }
 
+    /**
+     * Fires {@link AgentCallbackEvent#ON_USER_MESSAGE} and returns the user message to admit.
+     *
+     * <p>Mirrors Python's {@code _admit_user_message}: rails see the consumed inputs as
+     * {@link UserMessageInputs} before they are joined, and may edit the part list in
+     * place. The (possibly rewritten) joined text becomes the message body. A multimodal
+     * input keeps its built message even when a rail rewrote the text part, because the
+     * parts only carry the plain-text projection.</p>
+     *
+     * @param inputs    invoke inputs
+     * @param userInput raw user input
+     * @param ctx       callback context the event fires on
+     * @param source    {@code query} or {@code resume}
+     * @return the message to write into the conversation
+     * @since 0.1.19
+     */
+    private UserMessage admitUserMessage(Object inputs, Object userInput,
+                                         AgentCallbackContext ctx, String source) {
+        String text = extractUserText(userInput);
+        UserMessageInputs messageInputs = new UserMessageInputs(text, source);
+        Object previousInputs = ctx.getInputs();
+        ctx.setInputs(messageInputs);
+        try {
+            ctx.fire(AgentCallbackEvent.ON_USER_MESSAGE);
+        } finally {
+            ctx.setInputs(previousInputs);
+        }
+        String joined = String.join("\n", messageInputs.getParts());
+        if (joined.equals(text) || isMultimodalContentInput(inputs, userInput)) {
+            return buildEntryUserMessage(inputs, userInput);
+        }
+        return new UserMessage(joined);
+    }
+
     private UserMessage buildEntryUserMessage(Object inputs, Object userInput) {
         if (!isMultimodalContentInput(inputs, userInput)) {
             return new UserMessage(extractUserText(userInput));
@@ -2380,7 +2455,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     startIteration = popInt(ctx.getExtra(), InterruptConstants.RESUME_START_ITERATION_KEY, 0);
                 } else if (interruptionState instanceof InterruptionState workflowState) {
                     ctx.enterIteration(workflowState.getIteration());
-                    context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                    context.addMessages(admitUserMessage(inputs, userInput, ctx,
+                            UserMessageInputs.SOURCE_RESUME)).toCompletableFuture().join();
                     Object resumeResult = handleResume(interruptionState, userInput, ctx, context, session,
                             invokeInputs);
                     if (resumeResult == null) {
@@ -2388,7 +2464,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     }
                 }
             } else {
-                context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                context.addMessages(admitUserMessage(inputs, userInput, ctx,
+                        UserMessageInputs.SOURCE_QUERY)).toCompletableFuture().join();
             }
 
             if (invokeInputs.getResult() == null) {

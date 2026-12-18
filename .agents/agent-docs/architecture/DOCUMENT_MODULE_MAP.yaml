@@ -1,0 +1,44 @@
+# Source · openJiuwen contributors, GitCode, 2026 (code repositories)
+# https://gitcode.com/openJiuwen/agent-core-java/tree/ae528ab3a2e3eba3c9ad422a334bea7ee7025b69
+# https://gitcode.com/openJiuwen/agent-core/tree/68ffe58161ad0d38fdf4c3a1bcfda21d22ea551c/.agents
+version: 1
+repository: agent-core-java
+directories:
+  specs/core_runtime:
+    module: core-runtime
+    java_roots:
+    - core/src/main/java/com/openjiuwen/core
+  specs/agent_teams:
+    module: agent-teams
+    java_roots:
+    - core/src/main/java/com/openjiuwen/agentteams
+  specs/harness:
+    module: harness
+    java_roots:
+    - core/src/main/java/com/openjiuwen/harness
+    - core/src/main/java/com/openjiuwen/deepagents
+  specs/agent_evolving:
+    module: agent-evolving
+    java_roots:
+    - core/src/main/java/com/openjiuwen/agentevolving
+  specs/retrieval:
+    module: retrieval
+    java_roots:
+    - retrieval/src/main/java/com/openjiuwen/retrieval
+  specs/memory:
+    module: memory
+    java_roots:
+    - memory/src/main/java/com/openjiuwen/memory
+  specs/auto_harness:
+    module: auto-harness
+    java_roots:
+    - core/src/main/java/com/openjiuwen/auto_harness
+  specs/dev_tools:
+    module: dev-tools
+    java_roots:
+    - core/src/main/java/com/openjiuwen/dev_tools
+  specs/extensions:
+    module: extensions
+    java_roots:
+    - core/src/main/java/com/openjiuwen/extensions
+    - core/src/main/java/com/openjiuwen/spi/store
