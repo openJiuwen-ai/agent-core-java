@@ -120,6 +120,13 @@ class DeepAgentConcurrentSessionGuardTest {
         assertThat(enteredLoop)
                 .as("at most one thread should enter the task loop")
                 .isLessThanOrEqualTo(1);
+
+        long typedRejections = errors.stream()
+                .filter(DeepAgentConcurrentSessionGuardTest::isSessionBusyException)
+                .count();
+        assertThat(typedRejections)
+                .as("every concurrent session guard rejection should be typed as SessionBusyException")
+                .isEqualTo(rejected);
     }
 
     @Test
@@ -207,6 +214,17 @@ class DeepAgentConcurrentSessionGuardTest {
             if (current instanceof IllegalStateException
                     && current.getMessage() != null
                     && current.getMessage().contains("Task loop already active")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private static boolean isSessionBusyException(Throwable ex) {
+        Throwable current = ex;
+        while (current != null) {
+            if (current instanceof SessionBusyException) {
                 return true;
             }
             current = current.getCause();

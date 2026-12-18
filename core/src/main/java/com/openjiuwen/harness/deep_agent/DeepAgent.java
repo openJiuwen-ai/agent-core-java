@@ -2496,7 +2496,7 @@ public class DeepAgent implements AutoCloseable {
         }
         String sessionId = session.getSessionId();
         if (!activeTaskLoopSessions.add(sessionId)) {
-            throw new IllegalStateException("Task loop already active for session: " + sessionId);
+            throw new SessionBusyException(sessionId);
         }
         try {
             taskScheduler.getSessions().put(sessionId, session);
