@@ -112,6 +112,9 @@ public class AgentModeRail extends DeepAgentRail {
 
     @Override
     public void beforeToolCall(CallbackContext ctx) {
+        if (Boolean.TRUE.equals(ctx.get("_skip_tool"))) {
+            return;
+        }
         String toolName = String.valueOf(ctx.getValues().getOrDefault("tool_name", ""));
         if (toolName.isBlank()) {
             return;
@@ -126,9 +129,6 @@ public class AgentModeRail extends DeepAgentRail {
         }
         String mode = currentMode(ctx);
         if (!AgentMode.PLAN.value().equals(mode)) {
-            return;
-        }
-        if (Boolean.TRUE.equals(ctx.get("_skip_tool"))) {
             return;
         }
         if (HIDDEN_IN_PLAN.contains(toolName)) {
