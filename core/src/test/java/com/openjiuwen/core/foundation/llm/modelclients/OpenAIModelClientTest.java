@@ -1177,6 +1177,47 @@ class OpenAIModelClientTest {
     }
 
     @Test
+    void invokeKeepsAnswerAndValidCountsWhenOtherUsageFieldsAreInvalid() throws Exception {
+        String response = json(Map.of(
+                "choices", List.of(Map.of("message", Map.of("content", "answer"))),
+                "usage", Map.of("prompt_tokens", 0, "completion_tokens", "invalid", "total_tokens", "7",
+                        "prompt_tokens_details", Map.of("cached_tokens", -1))));
+        try (MockOpenAiServer server = new MockOpenAiServer(response)) {
+            AssistantMessage message = client(server.baseUrl()).invoke(List.of(new UserMessage("hello")),
+                    ModelInvokeOptions.builder().build()).toCompletableFuture().join();
+
+            assertThat(message.getContent()).isEqualTo("answer");
+            assertThat(message.getUsageMetadata().getInputTokensOrNull()).isZero();
+            assertThat(message.getUsageMetadata().getOutputTokensOrNull()).isNull();
+            assertThat(message.getUsageMetadata().getTotalTokensOrNull()).isEqualTo(7);
+            assertThat(message.getUsageMetadata().getCacheTokensOrNull()).isNull();
+        }
+    }
+
+    @Test
+    void streamKeepsAnswerWhenTrailingUsageFieldsAreInvalid() throws Exception {
+        String streamBody = String.join("\n",
+                "data: " + json(Map.of("choices", List.of(Map.of(
+                        "delta", Map.of("content", "answer"), "finish_reason", "stop")))),
+                "data: " + json(Map.of("choices", List.of(), "usage", Map.of(
+                        "prompt_tokens", 0, "completion_tokens", "invalid", "total_tokens", 2147483648L,
+                        "prompt_tokens_details", Map.of("cached_tokens", 1.5)))),
+                "data: [DONE]");
+        try (MockOpenAiServer server = new MockOpenAiServer(streamBody)) {
+            List<AssistantMessageChunk> chunks = iteratorToList(client(server.baseUrl()).stream(
+                    List.of(new UserMessage("hello")), ModelInvokeOptions.builder().build()));
+
+            assertThat(chunks).hasSize(2);
+            assertThat(chunks.get(0).getContent()).isEqualTo("answer");
+            var usage = chunks.get(1).getUsageMetadata();
+            assertThat(usage.getInputTokensOrNull()).isZero();
+            assertThat(usage.getOutputTokensOrNull()).isNull();
+            assertThat(usage.getTotalTokensOrNull()).isNull();
+            assertThat(usage.getCacheTokensOrNull()).isNull();
+        }
+    }
+
+    @Test
     void streamHonorsUsageOptOutWithoutInventingUsage() throws Exception {
         String streamBody = String.join("\n",
                 "data: " + json(Map.of(
