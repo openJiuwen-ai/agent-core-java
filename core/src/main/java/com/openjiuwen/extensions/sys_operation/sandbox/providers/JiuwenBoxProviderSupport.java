@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
+import com.openjiuwen.core.common.utils.IsolatedActions;
 import com.openjiuwen.core.sysop.config.PreDeployLauncherConfig;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
 import com.openjiuwen.core.sysop.config.SandboxLauncherConfig;
@@ -46,7 +47,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,9 +58,14 @@ import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -69,7 +74,13 @@ import java.util.regex.Pattern;
  */
 final class JiuwenBoxProviderSupport {
 
-    private static final Logger LOG = LoggerFactory.getLogger(JiuwenBoxProviderSupport.class);
+    static final String WAIT_BUDGET_MILLIS_PARAM = "_ojw_sandbox_wait_budget_ms";
+    static final String RECREATE_RETRY_DELAY_MILLIS_PARAM = "_ojw_recreate_retry_delay_ms";
+    static final String SCOPE_COORDINATOR_PARAM = "_ojw_sandbox_scope_coordinator";
+    static final String ENV_READER_PARAM = "_ojw_sandbox_env_reader";
+    static final JiuwenBoxScopeCoordinator DEFAULT_COORDINATOR = new JiuwenBoxScopeCoordinator();
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(JiuwenBoxProviderSupport.class);
 
     private static final ObjectMapper SORTED_JSON = new ObjectMapper()
             .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true)
@@ -81,13 +92,8 @@ final class JiuwenBoxProviderSupport {
     private static final int DEFAULT_PROVIDER_TIMEOUT_SECONDS = 30;
     private static final int DEFAULT_RECREATE_RETRIES = 3;
     private static final long RECREATE_RETRY_SLEEP_MILLIS = 1_000L;
-    private static final Object SHARED_LOCK = new Object();
-    private static final Object RECREATE_LOCK = new Object();
-    private static final Object IDLE_TIMEOUT_CACHE_LOCK = new Object();
     private static final java.util.concurrent.Executor LOCAL_PROCESS_IO_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("jiuwenbox-local-process-io", true);
-    private static final Map<String, String> SHARED_SANDBOX_IDS = new ConcurrentHashMap<>();
-    private static final Map<String, TimeoutConfig> IDLE_TIMEOUT_CACHE = new ConcurrentHashMap<>();
 
     private JiuwenBoxProviderSupport() {
     }
@@ -361,63 +367,8 @@ final class JiuwenBoxProviderSupport {
         uploadPreserveFilesSync(client, sandboxId, uploadEntries);
     }
 
-    static void registerSharedSandboxId(String sharedKey, String sandboxId) {
-        synchronized (SHARED_LOCK) {
-            SHARED_SANDBOX_IDS.put(sharedKey, sandboxId);
-        }
-    }
-
     static List<String> clearSharedSandbox(String baseUrl) {
-        String sharedKey = baseUrl == null ? "" : baseUrl.replaceAll("/+$", "");
-        List<String> removed = new ArrayList<>();
-        synchronized (SHARED_LOCK) {
-            List<String> keysToDelete = SHARED_SANDBOX_IDS.keySet().stream()
-                    .filter(key -> key.startsWith(sharedKey))
-                    .toList();
-            for (String key : keysToDelete) {
-                String sandboxId = SHARED_SANDBOX_IDS.remove(key);
-                if (sandboxId != null && !sandboxId.isBlank() && !removed.contains(sandboxId)) {
-                    removed.add(sandboxId);
-                }
-            }
-        }
-        return removed;
-    }
-
-    static String forceRecreateJiuwenBoxSandbox(
-            SandboxRecreationRequest request) throws Exception {
-        List<String> staleSandboxIds = new ArrayList<>();
-        synchronized (SHARED_LOCK) {
-            String cachedSandboxId = SHARED_SANDBOX_IDS.remove(request.sharedKey());
-            if (cachedSandboxId != null && !cachedSandboxId.isBlank()) {
-                staleSandboxIds.add(cachedSandboxId);
-            }
-        }
-        if (request.extraStaleSandboxIds() != null) {
-            for (String sandboxId : request.extraStaleSandboxIds()) {
-                if (sandboxId != null && !sandboxId.isBlank() && !staleSandboxIds.contains(sandboxId)) {
-                    staleSandboxIds.add(sandboxId);
-                }
-            }
-        }
-        try (JiuwenBoxClient client = new JiuwenBoxClient(request.baseUrl(), request.timeoutSeconds())) {
-            String sandboxId = client.createSandbox(request.createOptions());
-            if (request.preserveFilesUpload() != null) {
-                uploadPreserveFilesSync(client, sandboxId, request.preserveFilesUpload());
-            }
-            for (String oldId : staleSandboxIds) {
-                if (oldId == null || oldId.isBlank() || Objects.equals(oldId, sandboxId)) {
-                    continue;
-                }
-                try {
-                    client.deleteSandbox(oldId);
-                } catch (Exception ignored) {
-                    // Keep the new sandbox even if stale cleanup partially fails.
-                }
-            }
-            registerSharedSandboxId(request.sharedKey(), sandboxId);
-            return sandboxId;
-        }
+        return DEFAULT_COORDINATOR.clearDirectCacheByBaseUrl(baseUrl);
     }
 
     static String buildSharedScopeKey(String baseUrl, Map<String, Object> createOptions) {
@@ -432,16 +383,8 @@ final class JiuwenBoxProviderSupport {
         }
     }
 
-    static int resolveRecreateRetries() {
-        String raw = System.getenv("JIUWENBOX_SANDBOX_RECREATE_RETRIES");
-        if (raw == null || raw.isBlank()) {
-            return DEFAULT_RECREATE_RETRIES;
-        }
-        try {
-            return Math.max(Integer.parseInt(raw), 0);
-        } catch (NumberFormatException exception) {
-            return DEFAULT_RECREATE_RETRIES;
-        }
+    private static boolean isNonBlank(String value) {
+        return value != null && !value.isBlank();
     }
 
     private static String readStreamSafely(InputStream inputStream) {
@@ -531,15 +474,6 @@ final class JiuwenBoxProviderSupport {
     record TimeoutConfig(Integer idleTimeout, Integer idleCheckInterval) {
     }
 
-    record SandboxRecreationRequest(
-            String sharedKey,
-            String baseUrl,
-            Map<String, Object> createOptions,
-            double timeoutSeconds,
-            Object preserveFilesUpload,
-            List<String> extraStaleSandboxIds) {
-    }
-
     record LocalProcessResult(String stdout, String stderr, int exitCode) {
     }
 
@@ -560,34 +494,94 @@ final class JiuwenBoxProviderSupport {
         private final SandboxEndpoint endpoint;
         private final SandboxGatewayConfig config;
         private final int timeoutSeconds;
-        private JiuwenBoxClient client;
+        private final SandboxLifecycleProvider.ProviderGenerationContext managedContext;
+        private final JiuwenBoxScopeCoordinator coordinator;
+        private final Function<String, String> envReader;
+        private final String initialEndpointSandboxId;
+        private final long waitBudgetMillis;
+        private final long recreateRetryDelayMillis;
+        private final Object stateLock = new Object();
+        private volatile JiuwenBoxClient client;
         private volatile String sandboxId;
+        private volatile boolean isResolved;
 
+        @SuppressWarnings("unchecked")
         ProviderState(SandboxEndpoint endpoint, SandboxGatewayConfig config) {
             this.endpoint = Objects.requireNonNull(endpoint, "endpoint");
             this.config = config;
             this.timeoutSeconds = resolveProviderTimeoutSeconds(config);
+            this.managedContext = param(config, SandboxLifecycleProvider.MANAGED_COORDINATOR_PARAM)
+                    .filter(SandboxLifecycleProvider.ProviderGenerationContext.class::isInstance)
+                    .map(SandboxLifecycleProvider.ProviderGenerationContext.class::cast)
+                    .orElse(null);
+            this.coordinator = param(config, SCOPE_COORDINATOR_PARAM)
+                    .filter(JiuwenBoxScopeCoordinator.class::isInstance)
+                    .map(JiuwenBoxScopeCoordinator.class::cast)
+                    .orElse(DEFAULT_COORDINATOR);
+            this.envReader = param(config, ENV_READER_PARAM)
+                    .filter(Function.class::isInstance)
+                    .map(value -> (Function<String, String>) value)
+                    .orElse(System::getenv);
+            this.initialEndpointSandboxId = endpoint.sandboxId();
             this.sandboxId = endpoint.sandboxId();
+            long defaultWaitBudgetMillis =
+                    2L * Math.max(this.timeoutSeconds, DEFAULT_PROVIDER_TIMEOUT_SECONDS) * 1_000L;
+            this.waitBudgetMillis = param(config, WAIT_BUDGET_MILLIS_PARAM)
+                    .filter(Number.class::isInstance)
+                    .map(Number.class::cast)
+                    .map(Number::longValue)
+                    .filter(value -> value > 0L)
+                    .orElse(defaultWaitBudgetMillis);
+            this.recreateRetryDelayMillis = param(config, RECREATE_RETRY_DELAY_MILLIS_PARAM)
+                    .filter(Number.class::isInstance)
+                    .map(Number.class::cast)
+                    .map(Number::longValue)
+                    .filter(value -> value >= 0L)
+                    .orElse(RECREATE_RETRY_SLEEP_MILLIS);
+        }
+
+        private static Optional<Object> param(SandboxGatewayConfig config, String key) {
+            if (config == null || config.getParams() == null) {
+                return Optional.empty();
+            }
+            return Optional.ofNullable(config.getParams().get(key));
         }
 
         JiuwenBoxClient getClient() {
-            if (client == null) {
-                String baseUrl = baseUrl();
-                if (baseUrl == null || baseUrl.isBlank()) {
-                    throw new IllegalArgumentException("jiuwenbox provider requires endpoint.base_url");
-                }
-                client = new JiuwenBoxClient(baseUrl, timeoutSeconds, resolveInjectedHttpClient(),
-                        resolveAuthHeaders(config));
+            JiuwenBoxClient current = client;
+            if (current != null) {
+                return current;
             }
-            return client;
+            synchronized (stateLock) {
+                if (client == null) {
+                    String baseUrl = baseUrl();
+                    if (!isNonBlank(baseUrl)) {
+                        throw new IllegalArgumentException("jiuwenbox provider requires endpoint.base_url");
+                    }
+                    client = new JiuwenBoxClient(
+                            baseUrl,
+                            timeoutSeconds,
+                            resolveInjectedHttpClient().orElse(null),
+                            resolveAuthHeaders());
+                }
+                return client;
+            }
         }
 
-        private java.net.http.HttpClient resolveInjectedHttpClient() {
-            if (config == null || config.getParams() == null) {
-                return null;
-            }
-            Object injected = config.getParams().get("_ojw_http_client");
-            return injected instanceof java.net.http.HttpClient httpClient ? httpClient : null;
+        private Optional<HttpClient> resolveInjectedHttpClient() {
+            return param(config, "_ojw_http_client")
+                    .filter(HttpClient.class::isInstance)
+                    .map(HttpClient.class::cast);
+        }
+
+        @SuppressWarnings("unchecked")
+        private Map<String, String> resolveAuthHeaders() {
+            Map<String, String> headers = new LinkedHashMap<>(param(config, "_ojw_auth_headers")
+                    .filter(Map.class::isInstance)
+                    .map(value -> (Map<String, String>) value)
+                    .orElse(Map.of()));
+            headers.putAll(JiuwenBoxProviderSupport.resolveAuthHeaders(config));
+            return headers;
         }
 
         Map<String, Object> launcherExtraParams() {
@@ -622,8 +616,8 @@ final class JiuwenBoxProviderSupport {
                 options.put("sandbox_runtime", normalizeRuntime(runtimeText));
             }
 
-            // The create body always mirrors extra_params.sandbox_id; whether a create
-            // happens at all is decided by resolveReusableSandboxId().
+            // The create body always mirrors extra_params.sandbox_id; cold acquisition decides
+            // whether it is a requested create target or an explicit pin to reuse.
             copyString(extraParams, options, "sandbox_id");
 
             validateRedirectPath(options, "stdout");
@@ -700,7 +694,11 @@ final class JiuwenBoxProviderSupport {
         }
 
         String sharedScopeKey() {
-            String sharedKey = buildSharedScopeKey(baseUrl(), sandboxCreateOptionsFromLauncherExtraParams());
+            Map<String, Object> scopeOptions = new LinkedHashMap<>(sandboxCreateOptionsFromLauncherExtraParams());
+            if (managedContext != null) {
+                scopeOptions.remove("sandbox_id");
+            }
+            String sharedKey = buildSharedScopeKey(baseUrl(), scopeOptions);
             Object isolationKey = config == null || config.getParams() == null
                     ? null
                     : config.getParams().get(SandboxLifecycleProvider.ISOLATION_KEY_PARAM);
@@ -712,6 +710,8 @@ final class JiuwenBoxProviderSupport {
         }
 
         String currentSandboxId() {
+            // Lifecycle getters must remain non-blocking: release calls them while holding the
+            // generation monitor that a leader may need for its atomic publish/cleanup section.
             return sandboxId;
         }
 
@@ -726,54 +726,17 @@ final class JiuwenBoxProviderSupport {
             try {
                 getClient().deleteSandbox(physicalSandboxId);
             } catch (InterruptedException exception) {
-                // End this asynchronous operation and propagate interruption through its future.
+                // G.CON.10: surface interruption via CompletionException without self-interrupt.
                 throw new CompletionException("Interrupted while deleting JiuwenBox sandbox", exception);
             } catch (IOException exception) {
                 throw new CompletionException("Failed to delete JiuwenBox sandbox", exception);
             }
-            synchronized (SHARED_LOCK) {
-                SHARED_SANDBOX_IDS.remove(sharedScopeKey(), physicalSandboxId);
-            }
+            coordinator.invalidateDirectCacheIfMatch(sharedScopeKey(), physicalSandboxId);
         }
 
         String sandboxIdFromLauncherExtraParams() {
             Object value = launcherExtraParams().get("sandbox_id");
             return value instanceof String text && !text.isBlank() ? text : null;
-        }
-
-        /**
-         * Resolves the sandbox id that should be reused, or {@code null} when a new sandbox
-         * must be created.
-         *
-         * <p>Precedence: {@code JIUWENBOX_SANDBOX_ID} env var &gt; resolved field (seeded from
-         * {@code endpoint.sandbox_id} at construction) &gt; {@code extra_params.sandbox_id} &gt;
-         * {@code endpoint.sandbox_id}. An endpoint id therefore always wins over the create
-         * switch: the gateway already pinned a physical sandbox, so creating another one would
-         * leave an orphan behind.
-         *
-         * <p>When {@code create_with_sandbox_id} is enabled, {@code extra_params.sandbox_id} is
-         * the target of the create call instead of a reuse target, so neither it nor the
-         * endpoint fallback may be consumed here.
-         *
-         * @return the reusable sandbox id, or {@code null} when a new sandbox must be created
-         */
-        private String resolveReusableSandboxId() {
-            String envSandboxId = System.getenv("JIUWENBOX_SANDBOX_ID");
-            if (!isBlank(envSandboxId)) {
-                return envSandboxId;
-            }
-            if (!isBlank(sandboxId)) {
-                return sandboxId;
-            }
-            if (Boolean.TRUE.equals(launcherExtraParams().get("create_with_sandbox_id"))) {
-                return null;
-            }
-            String extraSandboxId = sandboxIdFromLauncherExtraParams();
-            return extraSandboxId != null ? extraSandboxId : endpoint.sandboxId();
-        }
-
-        private static boolean isBlank(String value) {
-            return value == null || value.isBlank();
         }
 
         TimeoutConfig idleTimeoutFromLauncher() {
@@ -791,61 +754,134 @@ final class JiuwenBoxProviderSupport {
             if (timeoutConfig.idleTimeout() == null && timeoutConfig.idleCheckInterval() == null) {
                 return;
             }
-            String cacheKey = baseUrl().replaceAll("/+$", "");
-            synchronized (IDLE_TIMEOUT_CACHE_LOCK) {
-                if (Objects.equals(IDLE_TIMEOUT_CACHE.get(cacheKey), timeoutConfig)) {
-                    return;
-                }
-            }
-            try {
-                getClient().setIdleTimeout(timeoutConfig.idleTimeout(), timeoutConfig.idleCheckInterval());
-                synchronized (IDLE_TIMEOUT_CACHE_LOCK) {
-                    IDLE_TIMEOUT_CACHE.put(cacheKey, timeoutConfig);
-                }
-            } catch (Exception ignored) {
-                // Idle-timeout propagation is hygiene, not a hard blocker.
-            }
+            coordinator.ensureServerIdleTimeout(
+                    baseUrl(),
+                    timeoutConfig,
+                    () -> getClient().setIdleTimeout(timeoutConfig.idleTimeout(), timeoutConfig.idleCheckInterval()));
         }
 
         String getSandboxId() throws Exception {
-            String reusableSandboxId = resolveReusableSandboxId();
-            if (!isBlank(reusableSandboxId)) {
-                sandboxId = reusableSandboxId;
+            if (managedContext != null) {
+                return resolveManagedSandboxId();
             }
-            SandboxInfo created = null;
-            if (isBlank(sandboxId)) {
-                synchronized (SHARED_LOCK) {
-                    sandboxId = SHARED_SANDBOX_IDS.get(sharedScopeKey());
-                    if (isBlank(sandboxId)) {
-                        configureServerIdleTimeout();
-                        created = getClient().createSandboxRef(
-                                sandboxCreateOptionsFromLauncherExtraParams());
-                        if (created.id() == null || created.id().isBlank()) {
-                            throw new IllegalStateException("jiuwenbox create response missing sandbox id");
-                        }
-                        sandboxId = created.id();
-                    }
-                    SHARED_SANDBOX_IDS.put(sharedScopeKey(), sandboxId);
-                }
-                if (created != null) {
-                    // Polling must happen outside the shared lock, otherwise one slow
-                    // provisioning sandbox blocks creation for every other isolation key.
-                    // A create response that is already ready needs no extra status polling.
-                    if (!created.ready()) {
-                        awaitReady(created);
-                    }
-                    uploadPreserveFilesBestEffort(
-                            getClient(),
-                            sandboxId,
-                            launcherExtraParams().get("preserve_files_upload"));
-                }
-            } else {
-                synchronized (SHARED_LOCK) {
-                    SHARED_SANDBOX_IDS.put(sharedScopeKey(), sandboxId);
-                }
+            return resolveDirectSandboxId();
+        }
+
+        private String resolveManagedSandboxId() throws Exception {
+            SandboxLifecycleProvider.GenerationScope scope = managedContext.generationScope();
+            if (scope.isInvalidated()) {
+                throw new IOException("Sandbox generation is no longer active");
             }
-            publishSandboxId();
-            return sandboxId;
+            Optional<String> existingId = resolveExistingManagedSandboxId(scope);
+            if (existingId.isPresent()) {
+                return existingId.get();
+            }
+            String envPin = envReader.apply("JIUWENBOX_SANDBOX_ID");
+            if (isNonBlank(envPin)) {
+                return acquireManaged(scope, null,
+                        () -> new JiuwenBoxScopeCoordinator.CreateCandidate(envPin, false), null, true);
+            }
+            if (isNonBlank(initialEndpointSandboxId)) {
+                synchronized (stateLock) {
+                    if (!isResolved) {
+                        this.sandboxId = initialEndpointSandboxId;
+                    }
+                }
+                return initialEndpointSandboxId;
+            }
+            String launcherPin = sandboxIdFromLauncherExtraParams();
+            boolean isCreateTarget = Boolean.TRUE.equals(launcherExtraParams().get("create_with_sandbox_id"));
+            if (isNonBlank(launcherPin) && !isCreateTarget) {
+                return acquireManaged(scope, null,
+                        () -> new JiuwenBoxScopeCoordinator.CreateCandidate(launcherPin, false), null, true);
+            }
+            return acquireManaged(scope, null,
+                    this::reuseKeptOrCreateColdManagedSandbox, this::compensateDeleteDynamicSandbox, false);
+        }
+
+        private Optional<String> resolveExistingManagedSandboxId(
+                SandboxLifecycleProvider.GenerationScope scope) throws Exception {
+            Optional<String> awaited = coordinator.awaitInFlightIfPresent(
+                    scope, waitBudgetMillis, scope::authoritativeSandboxId);
+            if (awaited.isPresent()) {
+                return Optional.of(adoptAndPublish(awaited.get()));
+            }
+            String authoritative = scope.authoritativeSandboxId();
+            if (isNonBlank(authoritative)) {
+                return Optional.of(adoptAndPublish(authoritative));
+            }
+            if (isResolved && isNonBlank(sandboxId)) {
+                publishSandboxId();
+                return Optional.of(sandboxId);
+            }
+            return Optional.empty();
+        }
+
+        private String acquireManaged(
+                SandboxLifecycleProvider.GenerationScope scope,
+                String staleSandboxId,
+                JiuwenBoxScopeCoordinator.CheckedSupplier creator,
+                Consumer<String> compensator,
+                boolean isExplicitPinLeader) throws Exception {
+            JiuwenBoxScopeCoordinator.AcquireRequest request = new JiuwenBoxScopeCoordinator.AcquireRequest(
+                    scope,
+                    scope,
+                    staleSandboxId,
+                    waitBudgetMillis,
+                    () -> !scope.isInvalidated(),
+                    scope::authoritativeSandboxId,
+                    creator,
+                    this::publishManagedCandidate,
+                    compensator,
+                    this::deleteStaleSandboxBestEffort);
+            String resolvedId = isExplicitPinLeader
+                    ? coordinator.acquireExplicitPinOrCreate(request)
+                    : coordinator.acquireOrCreate(request);
+            return adoptAndPublish(resolvedId);
+        }
+
+        private String acquireDirect(
+                String sharedKey,
+                String staleSandboxId,
+                JiuwenBoxScopeCoordinator.CheckedSupplier creator) throws Exception {
+            String resolvedId = coordinator.acquireOrCreate(new JiuwenBoxScopeCoordinator.AcquireRequest(
+                    sharedKey,
+                    null,
+                    staleSandboxId,
+                    waitBudgetMillis,
+                    null,
+                    () -> coordinator.getDirectSandboxId(sharedKey),
+                    creator,
+                    candidate -> publishDirectCandidate(sharedKey, candidate),
+                    this::compensateDeleteDynamicSandbox,
+                    this::deleteStaleSandboxBestEffort));
+            return adoptAndPublish(resolvedId);
+        }
+
+        private JiuwenBoxScopeCoordinator.CreateCandidate reuseKeptOrCreateColdManagedSandbox() throws Exception {
+            String keptId = coordinator.getDirectSandboxId(sharedScopeKey());
+            if (isNonBlank(keptId)) {
+                return new JiuwenBoxScopeCoordinator.CreateCandidate(keptId, false);
+            }
+            return createAndUploadNewSandbox(null);
+        }
+
+        private String resolveDirectSandboxId() throws Exception {
+            if (isResolved && isNonBlank(sandboxId)) {
+                publishSandboxId();
+                return sandboxId;
+            }
+            String envPin = envReader.apply("JIUWENBOX_SANDBOX_ID");
+            String pinId = isNonBlank(envPin) ? envPin : initialEndpointSandboxId;
+            boolean isCreateTarget = Boolean.TRUE.equals(launcherExtraParams().get("create_with_sandbox_id"));
+            if (!isNonBlank(pinId) && !isCreateTarget) {
+                pinId = sandboxIdFromLauncherExtraParams();
+            }
+            if (isNonBlank(pinId)) {
+                coordinator.seedDirectSandboxIdIfAbsent(sharedScopeKey(), pinId);
+                return adoptAndPublish(pinId);
+            }
+            return acquireDirect(sharedScopeKey(), null, () -> createAndUploadNewSandbox(null));
         }
 
         SandboxInfo describe(String sandboxId) throws IOException, InterruptedException {
@@ -861,31 +897,82 @@ final class JiuwenBoxProviderSupport {
         }
 
         SandboxInfo awaitReady(String sandboxId, Duration timeout, Duration interval) throws Exception {
+            return awaitReady(sandboxId, timeout, interval, false, null);
+        }
+
+        private SandboxInfo awaitReady(
+                String sandboxId,
+                Duration timeout,
+                Duration interval,
+                boolean isNewDynamicCandidate,
+                DynamicCreationCleanupGuard cleanupGuard) throws Exception {
+            boolean isManagedExisting = managedContext != null && !isNewDynamicCandidate;
             long deadline = System.nanoTime() + timeout.toNanos();
             while (System.nanoTime() < deadline) {
-                SandboxInfo info = describe(sandboxId);
+                SandboxInfo info = describeExistingGeneration(sandboxId, isManagedExisting);
                 switch (info.phase()) {
                     case READY:
                         return info;
                     case ERROR:
+                        if (isNewDynamicCandidate) {
+                            compensateNewCandidateOnError(sandboxId, cleanupGuard);
+                        }
                         throw new IllegalStateException(
                                 "Sandbox " + sandboxId + " entered error: " + info.errorMessage());
                     default:
                         Thread.sleep(Math.max(interval.toMillis(), 50L));
                 }
             }
-            bestEffortDelete(sandboxId);
+            if (isManagedExisting) {
+                bestEffortDeleteManagedExisting(sandboxId);
+            } else if (cleanupGuard != null && cleanupGuard.isEligible) {
+                cleanupGuard.compensate();
+            } else {
+                bestEffortDelete(sandboxId);
+            }
             throw new TimeoutException(
                     "Sandbox " + sandboxId + " not ready within " + timeout.toSeconds() + "s");
         }
 
-        private void awaitReady(SandboxInfo created) throws Exception {
+        private void compensateNewCandidateOnError(
+                String sandboxId, DynamicCreationCleanupGuard cleanupGuard) {
+            if (cleanupGuard == null || !cleanupGuard.isEligible) {
+                bestEffortDelete(sandboxId);
+                return;
+            }
+            cleanupGuard.compensate();
+        }
+
+        private SandboxInfo describeExistingGeneration(String sandboxId, boolean shouldCheckGeneration)
+                throws IOException, InterruptedException {
+            if (!shouldCheckGeneration) {
+                return describe(sandboxId);
+            }
+            requireManagedGenerationActive();
+            SandboxInfo info;
+            try {
+                info = describe(sandboxId);
+            } catch (JiuwenBoxHttpException exception) {
+                requireManagedGenerationActive();
+                throw exception;
+            }
+            requireManagedGenerationActive();
+            return info;
+        }
+
+        private void requireManagedGenerationActive() throws IOException {
+            if (managedContext != null && !managedContext.coordinator().isGenerationActive(managedContext)) {
+                throw new IOException("Sandbox generation is no longer active");
+            }
+        }
+
+        private void awaitReady(SandboxInfo created, DynamicCreationCleanupGuard cleanupGuard) throws Exception {
             if (created.phase() == SandboxPhase.ERROR) {
-                bestEffortDelete(created.id());
+                compensateNewCandidateOnError(created.id(), cleanupGuard);
                 throw new IllegalStateException(
                         "Sandbox " + created.id() + " entered error: " + created.errorMessage());
             }
-            awaitReady(created.id());
+            awaitReady(created.id(), provisioningTimeout(), provisioningPollInterval(), true, cleanupGuard);
         }
 
         void ensureReady(String sandboxId) throws Exception {
@@ -910,13 +997,42 @@ final class JiuwenBoxProviderSupport {
         }
 
         SandboxInfo startAndAwait(String sandboxId) throws Exception {
-            getClient().startSandbox(sandboxId);
+            JiuwenBoxClient activeClient = getClient();
+            if (managedContext != null) {
+                synchronized (managedContext.generationScope()) {
+                    requireManagedGenerationActive();
+                    activeClient.startSandbox(sandboxId);
+                }
+            } else {
+                activeClient.startSandbox(sandboxId);
+            }
             return awaitReady(sandboxId);
         }
 
         SandboxInfo restartAndAwait(String sandboxId) throws Exception {
-            getClient().restartSandbox(sandboxId);
+            JiuwenBoxClient activeClient = getClient();
+            if (managedContext != null) {
+                synchronized (managedContext.generationScope()) {
+                    requireManagedGenerationActive();
+                    activeClient.restartSandbox(sandboxId);
+                }
+            } else {
+                activeClient.restartSandbox(sandboxId);
+            }
             return awaitReady(sandboxId);
+        }
+
+        private void bestEffortDeleteManagedExisting(String sandboxId) {
+            try {
+                JiuwenBoxClient activeClient = getClient();
+                synchronized (managedContext.generationScope()) {
+                    if (managedContext.coordinator().isGenerationActive(managedContext)) {
+                        activeClient.deleteSandbox(sandboxId);
+                    }
+                }
+            } catch (InterruptedException | IOException ignored) {
+                // Cleanup failure or generation rejection must not mask the readiness timeout.
+            }
         }
 
         private void bestEffortDelete(String sandboxId) {
@@ -931,7 +1047,7 @@ final class JiuwenBoxProviderSupport {
             long deadline = System.nanoTime() + provisioningTimeout().toNanos();
             while (System.nanoTime() < deadline) {
                 try {
-                    SandboxInfo info = describe(sandboxId);
+                    SandboxInfo info = describeExistingGeneration(sandboxId, managedContext != null);
                     if (info.phase() != SandboxPhase.DELETING) {
                         return;
                     }
@@ -957,6 +1073,18 @@ final class JiuwenBoxProviderSupport {
             return millis > 0 ? Duration.ofMillis(millis) : Duration.ofMillis(200);
         }
 
+        int resolveRecreateRetries() {
+            String raw = envReader.apply("JIUWENBOX_SANDBOX_RECREATE_RETRIES");
+            if (raw == null || raw.isBlank()) {
+                return DEFAULT_RECREATE_RETRIES;
+            }
+            try {
+                return Math.max(Integer.parseInt(raw), 0);
+            } catch (NumberFormatException exception) {
+                return DEFAULT_RECREATE_RETRIES;
+            }
+        }
+
         <T> T executeWithSandboxRetry(CheckedFunction<String, T> operation) throws Exception {
             int maxRetries = resolveRecreateRetries();
             String current = getSandboxId();
@@ -976,9 +1104,12 @@ final class JiuwenBoxProviderSupport {
                         throw exception;
                     }
                     current = recreateSandboxAfterLoss(current);
-                    awaitReady(current);
+                    // Dynamic recreation is ready/uploaded before publication; the next attempt
+                    // revalidates an adopted pin without a second generation-fenced poll here.
                 }
-                Thread.sleep(RECREATE_RETRY_SLEEP_MILLIS);
+                if (recreateRetryDelayMillis > 0L) {
+                    Thread.sleep(recreateRetryDelayMillis);
+                }
             }
             throw last == null ? new IllegalStateException("sandbox retry failed") : last;
         }
@@ -1036,47 +1167,201 @@ final class JiuwenBoxProviderSupport {
         }
 
         String recreateSandboxAfterLoss(String staleSandboxId) throws Exception {
-            String baseUrl = baseUrl();
-            if (baseUrl == null || baseUrl.isBlank()) {
+            if (!isNonBlank(baseUrl())) {
                 throw new IllegalArgumentException("jiuwenbox provider requires endpoint.base_url");
             }
-            Map<String, Object> createOptions = sandboxCreateOptionsFromLauncherExtraParams();
-            Object preserveFilesUpload = launcherExtraParams().get("preserve_files_upload");
-            synchronized (RECREATE_LOCK) {
-                String current = sandboxIdFromLauncherExtraParams();
-                String cached;
-                synchronized (SHARED_LOCK) {
-                    cached = SHARED_SANDBOX_IDS.get(sharedScopeKey());
+            String sharedKey = sharedScopeKey();
+            if (managedContext != null) {
+                String launcherPin = sandboxIdFromLauncherExtraParams();
+                boolean isExplicitPinLeader = isNonBlank(launcherPin) && !Objects.equals(launcherPin, staleSandboxId);
+                return acquireManaged(
+                        managedContext.generationScope(),
+                        staleSandboxId,
+                        () -> {
+                            coordinator.invalidateDirectCacheIfMatch(sharedKey, staleSandboxId);
+                            return resolveOrCreateForRecreate(staleSandboxId);
+                        },
+                        this::compensateDeleteDynamicSandbox,
+                        isExplicitPinLeader);
+            }
+            return acquireDirect(sharedKey, staleSandboxId, () -> {
+                coordinator.invalidateDirectCacheIfMatch(sharedKey, staleSandboxId);
+                return resolveOrCreateForRecreate(staleSandboxId);
+            });
+        }
+
+        private JiuwenBoxScopeCoordinator.CreateCandidate resolveOrCreateForRecreate(String staleSandboxId)
+                throws Exception {
+            String launcherPin = sandboxIdFromLauncherExtraParams();
+            if (isNonBlank(launcherPin) && !Objects.equals(launcherPin, staleSandboxId)) {
+                return new JiuwenBoxScopeCoordinator.CreateCandidate(launcherPin, false);
+            }
+            return createAndUploadNewSandbox(staleSandboxId);
+        }
+
+        private static final class DynamicCreationCleanupGuard {
+            private final JiuwenBoxClient client;
+            private final String sandboxId;
+            private final boolean isEligible;
+            private boolean isCandidateHandedOff;
+            private boolean isCompensationComplete;
+
+            private DynamicCreationCleanupGuard(
+                    JiuwenBoxClient client, String sandboxId, boolean isEligible) {
+                this.client = client;
+                this.sandboxId = sandboxId;
+                this.isEligible = isEligible;
+            }
+
+            private void markCandidateHandedOff() {
+                isCandidateHandedOff = true;
+            }
+
+            private void compensate() {
+                if (!isEligible || isCandidateHandedOff || isCompensationComplete) {
+                    return;
                 }
-                for (String candidate : Arrays.asList(current, cached)) {
-                    if (candidate != null && !candidate.isBlank() && !Objects.equals(candidate, staleSandboxId)) {
-                        sandboxId = candidate;
-                        publishSandboxId();
-                        return candidate;
+                Optional<Throwable> cleanupFailure = IsolatedActions.runIsolated(() -> {
+                    client.deleteSandbox(sandboxId);
+                    return null;
+                });
+                if (cleanupFailure.isEmpty()) {
+                    isCompensationComplete = true;
+                    return;
+                }
+                LOGGER.warn("Best-effort pre-candidate delete failed for dynamic sandbox {}",
+                        sandboxId, cleanupFailure.get());
+            }
+        }
+
+        private JiuwenBoxScopeCoordinator.CreateCandidate createAndUploadNewSandbox(String staleSandboxId)
+                throws Exception {
+            configureServerIdleTimeout();
+            JiuwenBoxClient activeClient = getClient();
+            Map<String, Object> createOptions = sandboxCreateOptionsFromLauncherExtraParams();
+            SandboxInfo created = activeClient.createSandboxRef(createOptions);
+            String newId = created.id();
+            if (!isNonBlank(newId) || Objects.equals(newId, staleSandboxId)) {
+                throw new IOException("JiuwenBox createSandbox returned invalid or stale id: " + newId);
+            }
+            DynamicCreationCleanupGuard cleanupGuard = new DynamicCreationCleanupGuard(
+                    activeClient, newId, !hasCreationMeaningfulSandboxId(createOptions));
+            try {
+                if (!created.ready()) {
+                    awaitReady(created, cleanupGuard);
+                }
+                uploadPreserveFilesBestEffort(
+                        activeClient, newId, launcherExtraParams().get("preserve_files_upload"));
+                JiuwenBoxScopeCoordinator.CreateCandidate candidate =
+                        new JiuwenBoxScopeCoordinator.CreateCandidate(newId, true);
+                cleanupGuard.markCandidateHandedOff();
+                return candidate;
+            } finally {
+                cleanupGuard.compensate();
+            }
+        }
+
+        private static boolean hasCreationMeaningfulSandboxId(Map<String, Object> createOptions) {
+            return createOptions.get("sandbox_id") instanceof String sandboxId && !sandboxId.isBlank();
+        }
+
+        private SandboxLifecycleProvider.PublishOutcome publishManagedCandidate(
+                JiuwenBoxScopeCoordinator.CreateCandidate candidate) {
+            String sharedKey = sharedScopeKey();
+            String candidateId = candidate.sandboxId();
+            JiuwenBoxScopeCoordinator scopeCoordinator = coordinator;
+            return managedContext.coordinator().publish(
+                    managedContext,
+                    candidateId,
+                    candidate.isNewlyCreatedDynamicId(),
+                    () -> {
+                        synchronized (stateLock) {
+                            this.sandboxId = candidateId;
+                            this.isResolved = true;
+                        }
+                        scopeCoordinator.putDirectSandboxId(sharedKey, candidateId);
+                        managedContext.coordinator().registerEvictionCleanup(
+                                managedContext,
+                                () -> scopeCoordinator.invalidateDirectCacheIfMatch(sharedKey, candidateId));
+                    });
+        }
+
+        private SandboxLifecycleProvider.PublishOutcome publishDirectCandidate(
+                String sharedKey,
+                JiuwenBoxScopeCoordinator.CreateCandidate candidate) {
+            coordinator.putDirectSandboxId(sharedKey, candidate.sandboxId());
+            synchronized (stateLock) {
+                this.sandboxId = candidate.sandboxId();
+                this.isResolved = true;
+            }
+            return SandboxLifecycleProvider.PublishOutcome.COMMITTED;
+        }
+
+        private void compensateDeleteDynamicSandbox(String dynamicSandboxId) {
+            deleteBestEffort(dynamicSandboxId, "orphan", true);
+        }
+
+        private void deleteStaleSandboxBestEffort(String staleSandboxId) {
+            deleteBestEffort(staleSandboxId, "stale", false);
+        }
+
+        private void deleteBestEffort(String targetSandboxId, String label, boolean shouldWarnOnFailure) {
+            if (!isNonBlank(targetSandboxId)) {
+                return;
+            }
+            try {
+                getClient().deleteSandbox(targetSandboxId);
+            } catch (InterruptedException interrupted) {
+                // G.CON.10: best-effort cleanup exits cooperatively without self-interrupt.
+                if (shouldWarnOnFailure) {
+                    LOGGER.warn("Interrupted while deleting {} sandbox {}", label, targetSandboxId);
+                } else {
+                    LOGGER.debug("Interrupted while deleting {} sandbox {}", label, targetSandboxId);
+                }
+            } catch (IOException ex) {
+                if (shouldWarnOnFailure) {
+                    LOGGER.warn("Best-effort delete failed for {} sandbox {}: {}",
+                            label, targetSandboxId, ex.getMessage());
+                } else {
+                    LOGGER.debug("Best-effort delete failed for {} sandbox {}: {}",
+                            label, targetSandboxId, ex.getMessage());
+                }
+            }
+        }
+
+        private String adoptAndPublish(String candidateId) {
+            adoptLocalResolvedId(candidateId);
+            publishSandboxId();
+            return currentSandboxId();
+        }
+
+        private void adoptLocalResolvedId(String candidateId) {
+            if (!isNonBlank(candidateId)) {
+                return;
+            }
+            synchronized (stateLock) {
+                if (managedContext != null) {
+                    String authoritative = managedContext.generationScope().authoritativeSandboxId();
+                    if (isNonBlank(authoritative) && !Objects.equals(authoritative, candidateId)) {
+                        this.sandboxId = authoritative;
+                        this.isResolved = true;
+                        return;
                     }
                 }
-                SandboxRecreationRequest recreationRequest = new SandboxRecreationRequest(
-                        sharedScopeKey(),
-                        baseUrl,
-                        createOptions,
-                        timeoutSeconds,
-                        preserveFilesUpload,
-                        List.of(staleSandboxId));
-                String newId = forceRecreateJiuwenBoxSandbox(recreationRequest);
-                sandboxId = newId;
-                publishSandboxId();
-                return newId;
+                this.sandboxId = candidateId;
+                this.isResolved = true;
             }
         }
 
         @SuppressWarnings("unchecked")
         private void publishSandboxId() {
-            if (config == null || config.getParams() == null || sandboxId == null || sandboxId.isBlank()) {
+            String currentId = sandboxId;
+            if (config == null || config.getParams() == null || !isNonBlank(currentId)) {
                 return;
             }
             Object callback = config.getParams().get(SandboxLifecycleProvider.SANDBOX_ID_CALLBACK_PARAM);
             if (callback instanceof Consumer<?> consumer) {
-                ((Consumer<String>) consumer).accept(sandboxId);
+                ((Consumer<String>) consumer).accept(currentId);
             }
         }
 
@@ -1952,6 +2237,575 @@ final class JiuwenBoxProviderSupport {
 
         String getDetail() {
             return detail;
+        }
+    }
+
+    /**
+     * Coordinates per-scope single-flight sandbox creation/recreation, direct-mode shared ID caching,
+     * and per-backend {@code PUT /api/v1/timeout} deduplication without global blocking locks.
+     */
+    static final class JiuwenBoxScopeCoordinator {
+        private final SlotTable<CreateFlight> createSlots = new SlotTable<>();
+        private final SlotTable<TimeoutFlight> timeoutSlots = new SlotTable<>();
+        private final ConcurrentHashMap<String, String> directSharedSandboxIds = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<String, TimeoutConfig> appliedTimeouts = new ConcurrentHashMap<>();
+
+        record CreateCandidate(String sandboxId, boolean isNewlyCreatedDynamicId) {
+        }
+
+        record AcquireRequest(
+                Object flightKey,
+                SandboxLifecycleProvider.GenerationScope publicationMonitor,
+                String staleSandboxId,
+                long waitBudgetMillis,
+                BooleanSupplier scopeStillValid,
+                Supplier<String> currentCacheReader,
+                CheckedSupplier creatorAndUploader,
+                CheckedFunction<CreateCandidate, SandboxLifecycleProvider.PublishOutcome> publisher,
+                Consumer<String> lateCompensator,
+                Consumer<String> staleCleaner) {
+            AcquireRequest {
+                if (publicationMonitor != null) {
+                    Objects.requireNonNull(scopeStillValid,
+                            "scopeStillValid is required when publicationMonitor is present");
+                }
+            }
+        }
+
+        private record AcquireAttempt(Optional<String> resolvedId, Optional<CreateFlight> flightToWait) {
+            private static AcquireAttempt completed(String resolvedId) {
+                return new AcquireAttempt(Optional.of(resolvedId), Optional.empty());
+            }
+
+            private static AcquireAttempt follower(CreateFlight flightToWait) {
+                return new AcquireAttempt(Optional.empty(), Optional.of(flightToWait));
+            }
+        }
+
+        @FunctionalInterface
+        interface CheckedSupplier {
+            /**
+             * Creates or resolves a sandbox candidate for publication.
+             *
+             * @return resolved or newly created sandbox candidate
+             * @throws Exception if sandbox creation or upload fails
+             */
+            CreateCandidate get() throws Exception;
+        }
+
+        @FunctionalInterface
+        interface CheckedRunnable {
+            /**
+             * Executes a fallible action within coordinator deduplication.
+             *
+             * @throws Exception if execution fails
+             */
+            void run() throws Exception;
+        }
+
+        String acquireOrCreate(AcquireRequest request) throws Exception {
+            return acquireOrCreate(request, false);
+        }
+
+        String acquireExplicitPinOrCreate(AcquireRequest request) throws Exception {
+            return acquireOrCreate(request, true);
+        }
+
+        private String acquireOrCreate(AcquireRequest request, boolean isExplicitPinLeader) throws Exception {
+            Objects.requireNonNull(request, "request");
+            Object flightKey = Objects.requireNonNull(request.flightKey(), "flightKey");
+            long effectiveBudgetMillis = Math.max(request.waitBudgetMillis(), 1L);
+            while (true) {
+                checkScopeStillValid(request);
+                RefSlot<CreateFlight> slot = createSlots.acquire(flightKey);
+                try {
+                    CreateFlight toWait;
+                    synchronized (slot) {
+                        toWait = slot.inFlight;
+                    }
+                    if (toWait == null) {
+                        AcquireAttempt attempt = isExplicitPinLeader
+                                ? admitExplicitPinLeader(request, slot)
+                                : admitDynamicLeader(request, slot);
+                        if (attempt.resolvedId().isPresent()) {
+                            return attempt.resolvedId().get();
+                        }
+                        toWait = attempt.flightToWait().orElseThrow();
+                    }
+                    Optional<String> awaited = awaitFollower(request, toWait, effectiveBudgetMillis);
+                    if (awaited.isPresent()) {
+                        return awaited.get();
+                    }
+                } finally {
+                    createSlots.release(flightKey, slot);
+                }
+            }
+        }
+
+        private AcquireAttempt admitExplicitPinLeader(AcquireRequest request, RefSlot<CreateFlight> slot)
+                throws Exception {
+            Optional<SandboxLifecycleProvider.GenerationScope> scope = scopeMonitor(request);
+            if (scope.isEmpty()) {
+                return admitDynamicLeader(request, slot);
+            }
+            synchronized (scope.get()) {
+                CreateFlight myFlight = null;
+                CreateFlight toWait;
+                synchronized (slot) {
+                    toWait = slot.inFlight;
+                    if (toWait == null) {
+                        checkScopeStillValid(request);
+                        String cached = request.currentCacheReader().get();
+                        if (isUsableCandidate(cached, request.staleSandboxId())) {
+                            return AcquireAttempt.completed(cached);
+                        }
+                        myFlight = new CreateFlight(new CompletableFuture<>());
+                        slot.inFlight = myFlight;
+                    }
+                }
+                if (myFlight != null) {
+                    return AcquireAttempt.completed(executeAsLeader(request, slot, myFlight));
+                }
+                return AcquireAttempt.follower(toWait);
+            }
+        }
+
+        private AcquireAttempt admitDynamicLeader(AcquireRequest request, RefSlot<CreateFlight> slot) throws Exception {
+            CreateFlight myFlight = null;
+            CreateFlight toWait;
+            synchronized (slot) {
+                toWait = slot.inFlight;
+                if (toWait == null) {
+                    String cached = request.currentCacheReader().get();
+                    if (isUsableCandidate(cached, request.staleSandboxId())) {
+                        return AcquireAttempt.completed(cached);
+                    }
+                    myFlight = new CreateFlight(new CompletableFuture<>());
+                    slot.inFlight = myFlight;
+                }
+            }
+            if (myFlight != null) {
+                return AcquireAttempt.completed(executeAsLeader(request, slot, myFlight));
+            }
+            return AcquireAttempt.follower(toWait);
+        }
+
+        private Optional<String> awaitFollower(
+                AcquireRequest request, CreateFlight toWait, long effectiveBudgetMillis) throws Exception {
+            String publishedId = awaitAttempt(toWait.future(), effectiveBudgetMillis);
+            if (request.scopeStillValid() != null && !request.scopeStillValid().getAsBoolean()) {
+                throw new IOException("Sandbox generation was invalidated while waiting for creation");
+            }
+            String latest = request.currentCacheReader().get();
+            if (isUsableCandidate(latest, request.staleSandboxId())) {
+                return Optional.of(latest);
+            }
+            LOGGER.debug("In-flight sandbox {} disappeared before waiter wakeup; re-entering", publishedId);
+            return Optional.empty();
+        }
+
+        private static void checkScopeStillValid(AcquireRequest request) throws IOException {
+            if (request.scopeStillValid() != null && !request.scopeStillValid().getAsBoolean()) {
+                throw new IOException("Sandbox generation is no longer active");
+            }
+        }
+
+        private static Optional<SandboxLifecycleProvider.GenerationScope> scopeMonitor(AcquireRequest request) {
+            return Optional.ofNullable(request.publicationMonitor());
+        }
+
+        Optional<String> awaitInFlightIfPresent(
+                Object flightKey,
+                long waitBudgetMillis,
+                Supplier<String> currentCacheReader) throws Exception {
+            Objects.requireNonNull(flightKey, "flightKey");
+            Optional<RefSlot<CreateFlight>> slotOpt = createSlots.find(flightKey);
+            if (slotOpt.isEmpty()) {
+                return Optional.empty();
+            }
+            RefSlot<CreateFlight> slot = slotOpt.get();
+            CreateFlight toWait;
+            synchronized (slot) {
+                if (slot.isRemoved || slot.inFlight == null) {
+                    return Optional.empty();
+                }
+                slot.refCount++;
+                toWait = slot.inFlight;
+            }
+            try {
+                awaitAttempt(toWait.future(), Math.max(waitBudgetMillis, 1L));
+                String latest = currentCacheReader.get();
+                if (!isNonBlank(latest)) {
+                    throw new IOException("Awaited sandbox was removed before use");
+                }
+                return Optional.of(latest);
+            } finally {
+                createSlots.release(flightKey, slot);
+            }
+        }
+
+        private String executeAsLeader(
+                AcquireRequest request,
+                RefSlot<CreateFlight> slot,
+                CreateFlight myFlight) throws Exception {
+            IsolatedActions.IsolatedOutcome<CreateCandidate> creation =
+                    IsolatedActions.callIsolated(() -> createCandidate(request));
+            Optional<SandboxLifecycleProvider.GenerationScope> scope = scopeMonitor(request);
+            if (scope.isEmpty()) {
+                return publishAndSettleLeader(request, slot, myFlight, creation);
+            }
+            synchronized (scope.get()) {
+                return publishAndSettleLeader(request, slot, myFlight, creation);
+            }
+        }
+
+        private String publishAndSettleLeader(
+                AcquireRequest request,
+                RefSlot<CreateFlight> slot,
+                CreateFlight myFlight,
+                IsolatedActions.IsolatedOutcome<CreateCandidate> creation) throws Exception {
+            LeaderResult result = null;
+            Throwable failure = creation.failure();
+            String publishedId = null;
+            try {
+                if (failure == null) {
+                    IsolatedActions.IsolatedOutcome<LeaderResult> execution =
+                            IsolatedActions.callIsolated(() -> publishLeaderCandidate(request, creation.value()));
+                    result = execution.value();
+                    failure = execution.hasFailure() ? execution.failure() : result.failure();
+                    publishedId = failure == null ? result.publishedId() : null;
+                }
+                if (failure == null) {
+                    return publishedId;
+                }
+                throw rethrow(failure);
+            } finally {
+                try {
+                    runPostFlightCleanups(request, result);
+                } finally {
+                    // Clear slot by attempt identity BEFORE completing future (SC-08 / SC-09).
+                    synchronized (slot) {
+                        if (slot.inFlight == myFlight) {
+                            slot.inFlight = null;
+                        }
+                    }
+                    if (failure == null) {
+                        myFlight.future().complete(publishedId);
+                    } else {
+                        myFlight.future().completeExceptionally(failure);
+                    }
+                }
+            }
+        }
+
+        private void runPostFlightCleanups(AcquireRequest request, LeaderResult result) {
+            if (result == null) {
+                return;
+            }
+            if (result.candidateToCompensate() != null && request.lateCompensator() != null) {
+                runBestEffortCleanup(result.candidateToCompensate(), request.lateCompensator(), "compensation");
+            }
+            if (result.staleIdToDelete() != null && request.staleCleaner() != null) {
+                runBestEffortCleanup(result.staleIdToDelete(), request.staleCleaner(), "stale");
+            }
+        }
+
+        private CreateCandidate createCandidate(AcquireRequest request) throws Exception {
+            CreateCandidate candidate = request.creatorAndUploader().get();
+            if (candidate == null || !isUsableCandidate(candidate.sandboxId(), request.staleSandboxId())) {
+                throw new IOException("Sandbox provider returned invalid or stale sandbox id: "
+                        + (candidate == null ? "null" : candidate.sandboxId()));
+            }
+            return candidate;
+        }
+
+        private LeaderResult publishLeaderCandidate(
+                AcquireRequest request, CreateCandidate candidate) throws Exception {
+            SandboxLifecycleProvider.PublishOutcome outcome = request.publisher().apply(candidate);
+            if (outcome == SandboxLifecycleProvider.PublishOutcome.COMMITTED) {
+                String staleToDelete = isNonBlank(request.staleSandboxId())
+                        && !Objects.equals(request.staleSandboxId(), candidate.sandboxId())
+                        ? request.staleSandboxId() : null;
+                return new LeaderResult(candidate.sandboxId(), null, staleToDelete, null);
+            }
+            String compensateId = candidate.isNewlyCreatedDynamicId()
+                    && (outcome == SandboxLifecycleProvider.PublishOutcome.REJECTED
+                    || outcome == SandboxLifecycleProvider.PublishOutcome.FAILED_NOT_COMMITTED)
+                    ? candidate.sandboxId() : null;
+            return new LeaderResult(null, compensateId, null, buildPublishFailure(outcome, candidate.sandboxId()));
+        }
+
+        private void runBestEffortCleanup(String targetId, Consumer<String> cleaner, String label) {
+            Optional<Throwable> failure = IsolatedActions.runIsolated(() -> cleaner.accept(targetId));
+            if (failure.isEmpty()) {
+                return;
+            }
+            Throwable error = failure.get();
+            if (error instanceof Error fatal) {
+                throw fatal;
+            }
+            LOGGER.warn("Best-effort {} delete failed for sandbox {}", label, targetId, error);
+        }
+
+        void ensureServerIdleTimeout(String baseUrl, TimeoutConfig desiredConfig, CheckedRunnable putAction) {
+            if (!isNonBlank(baseUrl) || desiredConfig == null
+                    || (desiredConfig.idleTimeout() == null && desiredConfig.idleCheckInterval() == null)) {
+                return;
+            }
+            String canonicalUrl = normalizeBaseUrl(baseUrl);
+            while (true) {
+                if (!timeoutSlots.containsKey(canonicalUrl)
+                        && Objects.equals(appliedTimeouts.get(canonicalUrl), desiredConfig)) {
+                    return;
+                }
+                RefSlot<TimeoutFlight> slot = timeoutSlots.acquire(canonicalUrl);
+                TimeoutFlight existing = null;
+                TimeoutFlight myFlight = null;
+                try {
+                    synchronized (slot) {
+                        if (slot.inFlight != null) {
+                            existing = slot.inFlight;
+                        } else {
+                            if (Objects.equals(appliedTimeouts.get(canonicalUrl), desiredConfig)) {
+                                return;
+                            }
+                            myFlight = new TimeoutFlight(desiredConfig, new CompletableFuture<>());
+                            slot.inFlight = myFlight;
+                        }
+                    }
+                    if (existing != null) {
+                        if (awaitTimeoutFlight(existing, desiredConfig)) {
+                            return;
+                        }
+                        continue;
+                    }
+                    executeTimeoutPut(canonicalUrl, myFlight, putAction, slot);
+                    return;
+                } finally {
+                    timeoutSlots.release(canonicalUrl, slot);
+                }
+            }
+        }
+
+        private boolean awaitTimeoutFlight(TimeoutFlight existing, TimeoutConfig desiredConfig) {
+            try {
+                existing.future().get();
+            } catch (InterruptedException interrupted) {
+                // G.CON.10: abort best-effort timeout wait cooperatively without self-interrupt.
+                LOGGER.debug("Interrupted while waiting for in-flight PUT /api/v1/timeout: {}",
+                        interrupted.getMessage());
+                return true;
+            } catch (ExecutionException execution) {
+                LOGGER.debug("Best-effort PUT /api/v1/timeout waiter observed failure: {}", execution.getMessage());
+            }
+            return Objects.equals(existing.config(), desiredConfig);
+        }
+
+        private void executeTimeoutPut(
+                String canonicalUrl,
+                TimeoutFlight myFlight,
+                CheckedRunnable putAction,
+                RefSlot<TimeoutFlight> slot) {
+            try {
+                Optional<Throwable> outcome = IsolatedActions.runIsolated(() -> {
+                    putAction.run();
+                    return Boolean.TRUE;
+                });
+                if (outcome.isEmpty()) {
+                    appliedTimeouts.put(canonicalUrl, myFlight.config());
+                } else {
+                    Throwable failure = outcome.get();
+                    if (failure instanceof Error error) {
+                        throw error;
+                    }
+                    LOGGER.debug("Best-effort PUT /api/v1/timeout failed for {}: {}",
+                            canonicalUrl, failure.getMessage());
+                }
+            } finally {
+                synchronized (slot) {
+                    if (slot.inFlight == myFlight) {
+                        slot.inFlight = null;
+                    }
+                }
+                myFlight.future().complete(null);
+            }
+        }
+
+        private static String awaitAttempt(CompletableFuture<String> future, long waitBudgetMillis) throws Exception {
+            try {
+                return future.get(waitBudgetMillis, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                // G.CON.10: propagate InterruptedException directly without self-interrupt.
+                throw interrupted;
+            } catch (TimeoutException timeout) {
+                throw new IOException(
+                        "Timed out waiting for in-flight sandbox creation after " + waitBudgetMillis + " ms",
+                        timeout);
+            } catch (ExecutionException execution) {
+                throw rethrow(execution.getCause());
+            }
+        }
+
+        private static IOException buildPublishFailure(
+                SandboxLifecycleProvider.PublishOutcome outcome, String sandboxId) {
+            return switch (outcome) {
+                case REJECTED -> new IOException(
+                        "Sandbox publish rejected by gateway generation fence: " + sandboxId);
+                case FAILED_NOT_COMMITTED -> new IOException(
+                        "Sandbox store write failed before commit: " + sandboxId);
+                case FAILED_UNKNOWN -> new IOException(
+                        "Sandbox store write outcome unknown after error: " + sandboxId);
+                case COMMITTED -> new IOException("Unexpected committed failure state: " + sandboxId);
+            };
+        }
+
+        private static boolean isUsableCandidate(String candidateId, String staleSandboxId) {
+            return isNonBlank(candidateId) && !Objects.equals(candidateId, staleSandboxId);
+        }
+
+        private static Exception rethrow(Throwable throwable) throws Exception {
+            if (throwable instanceof Exception exception) {
+                return exception;
+            }
+            if (throwable instanceof Error error) {
+                throw error;
+            }
+            return new IOException("Sandbox creation failed", throwable);
+        }
+
+        String getDirectSandboxId(String sharedScopeKey) {
+            return directSharedSandboxIds.get(sharedScopeKey);
+        }
+
+        void putDirectSandboxId(String sharedScopeKey, String sandboxId) {
+            if (sharedScopeKey != null && isNonBlank(sandboxId)) {
+                directSharedSandboxIds.put(sharedScopeKey, sandboxId);
+            }
+        }
+
+        void seedDirectSandboxIdIfAbsent(String sharedScopeKey, String sandboxId) {
+            if (sharedScopeKey != null && isNonBlank(sandboxId)) {
+                directSharedSandboxIds.putIfAbsent(sharedScopeKey, sandboxId);
+            }
+        }
+
+        boolean invalidateDirectCacheIfMatch(String sharedScopeKey, String physicalSandboxId) {
+            return sharedScopeKey != null && isNonBlank(physicalSandboxId)
+                    && directSharedSandboxIds.remove(sharedScopeKey, physicalSandboxId);
+        }
+
+        List<String> clearDirectCacheByBaseUrl(String baseUrl) {
+            String prefix = normalizeBaseUrl(baseUrl);
+            List<String> removed = new ArrayList<>();
+            for (String key : List.copyOf(directSharedSandboxIds.keySet())) {
+                if (key.startsWith(prefix)) {
+                    String id = directSharedSandboxIds.remove(key);
+                    if (isNonBlank(id) && !removed.contains(id)) {
+                        removed.add(id);
+                    }
+                }
+            }
+            return removed;
+        }
+
+        int activeSlotCount() {
+            return createSlots.size();
+        }
+
+        int slotRefCount(Object flightKey) {
+            return createSlots.refCount(flightKey);
+        }
+
+        int activeTimeoutInFlightCount() {
+            return timeoutSlots.size();
+        }
+
+        int timeoutSlotRefCount(String baseUrl) {
+            return timeoutSlots.refCount(normalizeBaseUrl(baseUrl));
+        }
+
+        boolean hasTimeoutInFlight(String baseUrl) {
+            return timeoutSlots.containsKey(normalizeBaseUrl(baseUrl));
+        }
+
+        int appliedTimeoutCacheSize() {
+            return appliedTimeouts.size();
+        }
+
+        static String normalizeBaseUrl(String baseUrl) {
+            return baseUrl == null ? "" : baseUrl.replaceAll("/+$", "");
+        }
+
+        private sealed interface FlightState permits CreateFlight, TimeoutFlight {
+        }
+
+        private record CreateFlight(CompletableFuture<String> future) implements FlightState {
+        }
+
+        private record LeaderResult(
+                String publishedId, String candidateToCompensate, String staleIdToDelete, Throwable failure) {
+        }
+
+        private record TimeoutFlight(TimeoutConfig config, CompletableFuture<Void> future) implements FlightState {
+        }
+
+        private static final class RefSlot<T extends FlightState> {
+            int refCount;
+            T inFlight;
+            boolean isRemoved;
+        }
+
+        private static final class SlotTable<T extends FlightState> {
+            private final ConcurrentHashMap<Object, RefSlot<T>> map = new ConcurrentHashMap<>();
+
+            RefSlot<T> acquire(Object key) {
+                while (true) {
+                    RefSlot<T> candidate = map.computeIfAbsent(key, ignored -> new RefSlot<>());
+                    synchronized (candidate) {
+                        if (candidate.isRemoved) {
+                            continue;
+                        }
+                        candidate.refCount++;
+                        return candidate;
+                    }
+                }
+            }
+
+            void release(Object key, RefSlot<T> slot) {
+                boolean shouldRemove = false;
+                synchronized (slot) {
+                    slot.refCount--;
+                    if (slot.refCount == 0 && slot.inFlight == null) {
+                        slot.isRemoved = true;
+                        shouldRemove = true;
+                    }
+                }
+                if (shouldRemove) {
+                    map.remove(key, slot);
+                }
+            }
+
+            Optional<RefSlot<T>> find(Object key) {
+                return Optional.ofNullable(map.get(key));
+            }
+
+            boolean containsKey(Object key) {
+                return map.containsKey(key);
+            }
+
+            int size() {
+                return map.size();
+            }
+
+            int refCount(Object key) {
+                RefSlot<T> slot = map.get(key);
+                if (slot == null) {
+                    return 0;
+                }
+                synchronized (slot) {
+                    return slot.refCount;
+                }
+            }
         }
     }
 }
