@@ -114,6 +114,24 @@ class JiuwenBoxGatewayLifecycleTest {
     }
 
     @Test
+    void apiTokenIsForwardedToJiuwenBoxRequests() throws IOException, InterruptedException {
+        List<HttpRequest> requests = new ArrayList<>();
+        AtomicInteger createCalls = new AtomicInteger();
+        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, createCalls));
+        config.setApiToken("gateway-test");
+
+        GatewayResponse response = gateway.handleRequest(config, shellRequest("session:api-token")).join();
+
+        assertEquals(StatusCode.SUCCESS.getCode(), response.code());
+        List<HttpRequest> execRequests = requests.stream()
+                .filter(request -> "POST".equals(request.method()) && request.uri().getPath().endsWith("/exec"))
+                .toList();
+        assertEquals(1, execRequests.size());
+        assertEquals("Bearer gateway-test",
+                execRequests.get(0).headers().firstValue("Authorization").orElse(""));
+    }
+
+    @Test
     void interruptedDeleteReportsFailureAndCanBeRetried() throws IOException, InterruptedException {
         List<HttpRequest> requests = new ArrayList<>();
         AtomicInteger createCalls = new AtomicInteger();

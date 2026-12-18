@@ -384,6 +384,7 @@ public class SandboxGateway {
                 .authHeaders(config.getAuthHeaders())
                 .authQueryParams(config.getAuthQueryParams())
                 .gatewayUrl(config.getGatewayUrl())
+                .apiToken(config.getApiToken())
                 .params(params)
                 .build();
     }
