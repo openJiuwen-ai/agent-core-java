@@ -233,6 +233,13 @@ public class SandboxGateway {
 
     public CompletableFuture<Void> pauseSandbox(SandboxRecord record) {
         String sandboxId = record.getSandboxId();
+        if (sandboxId != null && !sandboxId.isBlank()) {
+            Optional<SandboxLifecycleProvider> provider =
+                    findLifecycleProvider(sandboxId, record.getBaseUrl());
+            if (provider.isPresent()) {
+                return provider.get().stopSandbox(sandboxId).thenApply(ignored -> null);
+            }
+        }
         SandboxLauncher launcher = SandboxRegistry.createLauncher(record.getLauncherType());
         return launcher.pause(sandboxId);
     }

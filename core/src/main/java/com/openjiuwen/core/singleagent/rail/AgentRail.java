@@ -43,6 +43,7 @@ public abstract class AgentRail {
         EVENT_METHOD_MAP.put(AgentCallbackEvent.ON_TOOL_EXCEPTION, "onToolException");
         EVENT_METHOD_MAP.put(AgentCallbackEvent.BEFORE_TASK_ITERATION, "beforeTaskIteration");
         EVENT_METHOD_MAP.put(AgentCallbackEvent.AFTER_TASK_ITERATION, "afterTaskIteration");
+        EVENT_METHOD_MAP.put(AgentCallbackEvent.ON_USER_MESSAGE, "onUserMessage");
     }
 
     /** Execution priority; a higher value runs before lower-priority callbacks. */
@@ -203,6 +204,19 @@ public abstract class AgentRail {
      * @param context callback context
      */
     public void afterTaskIteration(AgentCallbackContext context) {
+    }
+
+    /**
+     * Called before one consumed input is written into the conversation.
+     *
+     * <p>Mirrors Python's {@code on_user_message}. {@code context.getInputs()} carries a
+     * {@link UserMessageInputs} whose part list rails edit in place; whatever survives is
+     * joined into the user message body.</p>
+     *
+     * @param context callback context
+     * @since 0.1.19
+     */
+    public void onUserMessage(AgentCallbackContext context) {
     }
 
     /**

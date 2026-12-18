@@ -178,7 +178,10 @@ class JiuwenBoxGatewayLifecycleTest {
             if ("POST".equals(request.method()) && "/api/v1/sandboxes".equals(path)) {
                 int sandboxNumber = createCalls.incrementAndGet();
                 statusCode = 201;
-                body = "{\"id\":\"physical-" + sandboxNumber + "\"}";
+                body = "{\"id\":\"physical-" + sandboxNumber + "\",\"phase\":\"ready\",\"runtime\":\"process\"}";
+            } else if ("GET".equals(request.method()) && path.matches("/api/v1/sandboxes/[^/]+")) {
+                String sandboxId = path.substring(path.lastIndexOf('/') + 1);
+                body = "{\"id\":\"" + sandboxId + "\",\"phase\":\"ready\",\"runtime\":\"process\"}";
             } else if ("POST".equals(request.method()) && path.endsWith("/exec")) {
                 body = "{\"stdout\":\"ok\\n\",\"stderr\":\"\",\"exit_code\":0}";
             } else if ("DELETE".equals(request.method())) {

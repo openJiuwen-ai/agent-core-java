@@ -18,6 +18,8 @@ import com.openjiuwen.core.sysop.config.SandboxLauncherConfig;
 import com.openjiuwen.core.sysop.sandbox.SandboxRegistry;
 import com.openjiuwen.core.sysop.sandbox.launchers.LaunchedSandbox;
 import com.openjiuwen.core.sysop.sandbox.launchers.SandboxLauncher;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxPhase;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -437,6 +439,32 @@ class SandboxGatewayTest {
         public CompletableFuture<Void> deleteSandbox(String physicalSandboxId) {
             deletedSandboxId = physicalSandboxId;
             return deleteResult;
+        }
+
+        @Override
+        public CompletableFuture<SandboxInfo> describeSandbox(String physicalSandboxId) {
+            return CompletableFuture.completedFuture(info(physicalSandboxId, SandboxPhase.READY));
+        }
+
+        @Override
+        public CompletableFuture<SandboxInfo> startSandbox(String physicalSandboxId) {
+            return CompletableFuture.completedFuture(info(physicalSandboxId, SandboxPhase.READY));
+        }
+
+        @Override
+        public CompletableFuture<SandboxInfo> stopSandbox(String physicalSandboxId) {
+            return CompletableFuture.completedFuture(info(physicalSandboxId, SandboxPhase.STOPPED));
+        }
+
+        @Override
+        public CompletableFuture<SandboxInfo> restartSandbox(String physicalSandboxId) {
+            return CompletableFuture.completedFuture(info(physicalSandboxId, SandboxPhase.READY));
+        }
+
+        private static SandboxInfo info(String physicalSandboxId, SandboxPhase phase) {
+            return new SandboxInfo(
+                    physicalSandboxId, phase, "process", null, null, null, null, null,
+                    java.util.Map.of(), null, null, null);
         }
     }
 }
