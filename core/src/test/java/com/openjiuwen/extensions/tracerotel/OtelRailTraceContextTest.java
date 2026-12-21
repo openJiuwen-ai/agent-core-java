@@ -24,10 +24,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * Outbound model requests carry the W3C trace context of the current LLM span.
+ * Outbound model requests carry the W3C trace context of the current LLM span through the advisory
+ * header channel of the model call inputs.
  *
  * @since 0.1.19
  */
@@ -60,17 +62,17 @@ class OtelRailTraceContextTest {
         String traceparent;
         try (Scope scope = span.makeCurrent()) {
             OtelRail.injectModelTraceHeaders(ctx);
-            SpanContext current = Span.current().getSpanContext();
-            traceparent = "00-" + current.getTraceId() + "-" + current.getSpanId() + "-01";
+            traceparent = traceParentOf(Span.current().getSpanContext());
         } finally {
             span.end();
         }
 
-        assertThat(inputs.getRequestHeaders()).containsEntry("traceparent", traceparent);
+        assertThat(inputs.getOptionalRequestHeaders()).containsEntry("traceparent", traceparent);
+        assertThat(inputs.getRequestHeaders()).isEmpty();
     }
 
     @Test
-    void injectModelTraceHeaders_callerHeaderPresent_keepsCallerValue() {
+    void injectModelTraceHeaders_explicitHeadersStayUntouched() {
         AgentCallbackContext ctx = new AgentCallbackContext();
         ModelCallInputs inputs = new ModelCallInputs();
         ctx.setInputs(inputs);
@@ -83,7 +85,8 @@ class OtelRailTraceContextTest {
             span.end();
         }
 
-        assertThat(inputs.getRequestHeaders()).hasSize(1).containsEntry("TraceParent", "caller-supplied");
+        assertThat(inputs.getRequestHeaders()).containsExactly(Map.entry("TraceParent", "caller-supplied"));
+        assertThat(inputs.getOptionalRequestHeaders()).containsKey("traceparent");
     }
 
     @Test
@@ -94,23 +97,24 @@ class OtelRailTraceContextTest {
 
         OtelRail.injectModelTraceHeaders(ctx);
 
-        assertThat(inputs.getRequestHeaders()).isEmpty();
+        assertThat(inputs.getOptionalRequestHeaders()).isEmpty();
     }
 
     @Test
-    void traceContextHeaders_unsampledSpanWithState_writesZeroFlagsAndTracestate() {
-        SpanContext spanContext = SpanContext.create(TRACE_ID, SPAN_ID, TraceFlags.getDefault(),
-                TraceState.builder().put("vendor", "value").build());
+    void injectModelTraceHeaders_unsampledSpanWithState_writesZeroFlagsAndTracestate() {
+        AgentCallbackContext ctx = new AgentCallbackContext();
+        ModelCallInputs inputs = new ModelCallInputs();
+        ctx.setInputs(inputs);
+        Span span = Span.wrap(SpanContext.create(TRACE_ID, SPAN_ID, TraceFlags.getDefault(),
+                TraceState.builder().put("vendor", "value").build()));
 
-        Map<String, String> headers = OtelRail.traceContextHeaders(spanContext);
+        try (Scope scope = span.makeCurrent()) {
+            OtelRail.injectModelTraceHeaders(ctx);
+        }
 
-        assertThat(headers).containsEntry("traceparent", "00-" + TRACE_ID + "-" + SPAN_ID + "-00")
+        assertThat(inputs.getOptionalRequestHeaders())
+                .containsEntry("traceparent", "00-" + TRACE_ID + "-" + SPAN_ID + "-00")
                 .containsEntry("tracestate", "vendor=value");
-    }
-
-    @Test
-    void traceContextHeaders_invalidContext_returnsEmpty() {
-        assertThat(OtelRail.traceContextHeaders(SpanContext.getInvalid())).isEmpty();
     }
 
     @Test
@@ -126,14 +130,19 @@ class OtelRailTraceContextTest {
 
         rail.beforeModelCall(ctx);
         SpanContext current = Span.current().getSpanContext();
-        String traceparent = inputs.getRequestHeaders().get("traceparent");
+        String traceparent = inputs.getOptionalRequestHeaders().get("traceparent");
         rail.afterModelCall(ctx);
 
         List<SpanData> exported = ConftestOtel.EXPORTER.getFinishedSpanItems();
         assertThat(current.isValid()).isTrue();
-        assertThat(traceparent).isEqualTo("00-" + current.getTraceId() + "-" + current.getSpanId() + "-01");
+        assertThat(traceparent).isEqualTo(traceParentOf(current));
         assertThat(exported).isNotEmpty();
         assertThat(exported.get(0).getTraceId()).isEqualTo(current.getTraceId());
         assertThat(exported.get(0).getSpanId()).isEqualTo(current.getSpanId());
+    }
+
+    private static String traceParentOf(SpanContext spanContext) {
+        return String.format(Locale.ROOT, "00-%s-%s-%02x", spanContext.getTraceId(), spanContext.getSpanId(),
+                spanContext.getTraceFlags().asByte());
     }
 }

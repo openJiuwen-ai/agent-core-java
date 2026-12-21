@@ -140,6 +140,7 @@ public final class Rails {
                 && context != null
                 && context.getInputs() instanceof ModelCallInputs modelCallInputs) {
             modelCallInputs.consumeRequestHeaders();
+            modelCallInputs.consumeOptionalRequestHeaders();
         }
     }
 

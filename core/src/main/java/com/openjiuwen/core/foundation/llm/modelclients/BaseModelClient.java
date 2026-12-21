@@ -79,6 +79,20 @@ public abstract class BaseModelClient implements Model.ModelClient {
     }
 
     /**
+     * Whether this client applies request-level headers to the outbound request.
+     *
+     * <p>Clients that override {@link #invocationExtraFields(ModelInvokeOptions)} to carry
+     * {@code requestHeaders} return {@code true}; the default {@code false} lets callers drop
+     * advisory headers (for example automatic trace propagation) instead of failing the call.</p>
+     *
+     * @return true when request-level headers are supported
+     * @since 0.1.19
+     */
+    public boolean supportsRequestHeaders() {
+        return false;
+    }
+
+    /**
      * Java equivalent of Python subclass registration. Java has no
      * {@code __init_subclass__} hook, so subclasses call this from static
      * initializers when they need registry parity.

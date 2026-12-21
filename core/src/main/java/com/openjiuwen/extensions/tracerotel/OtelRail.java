@@ -25,19 +25,16 @@ import com.openjiuwen.harness.deep_agent.DeepAgentSession;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.SpanContext;
-import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 /**
  * Rail that manages agent root span and LLM child span lifecycles.
@@ -72,21 +69,6 @@ public class OtelRail extends AgentRail {
 
     /** Extra-map key for storing the in-flight tool child span per context. */
     private static final String OTEL_TOOL_SPAN_KEY = "_otel_tool_span";
-
-    /** W3C trace context header carrying the trace id, span id and sampling flags. */
-    private static final String TRACEPARENT_HEADER = "traceparent";
-
-    /** W3C trace state header, propagated only when the span carries vendor state. */
-    private static final String TRACESTATE_HEADER = "tracestate";
-
-    /** Trace context version emitted in the traceparent header. */
-    private static final String TRACEPARENT_VERSION = "00";
-
-    /** Trace flags value for a sampled span. */
-    private static final String FLAGS_SAMPLED = "01";
-
-    /** Trace flags value for a span that is not sampled. */
-    private static final String FLAGS_NOT_SAMPLED = "00";
 
     /**
      * Construct an OtelRail with lowest priority.
@@ -246,12 +228,13 @@ public class OtelRail extends AgentRail {
     // ------------------------------------------------------------------
 
     /**
-     * Injects the W3C trace context of the current LLM span into the outbound model request headers.
+     * Injects the W3C trace context of the current LLM span into the outbound model request.
      *
      * <p>Runs right after {@code on_llm_start}, while the LLM span is current on this thread, so the
-     * propagated ids belong to this model call and not to the inbound root span. Headers already
-     * present on the model call inputs — supplied by the caller or written by another rail — are
-     * never overridden, and nothing is injected without a valid current span.</p>
+     * propagated ids belong to this model call and not to the inbound root span. The headers go into
+     * the advisory channel of {@link ModelCallInputs}: the agent drops them when the model client
+     * does not support request-level headers or when the caller already provided a colliding header,
+     * so tracing never breaks a model call. Without a valid current span nothing is injected.</p>
      *
      * @param ctx the agent callback context carrying the model call inputs
      * @since 0.1.19
@@ -260,51 +243,11 @@ public class OtelRail extends AgentRail {
         if (!(ctx.getInputs() instanceof ModelCallInputs inputs)) {
             return;
         }
-        Map<String, String> headers = traceContextHeaders(Span.current().getSpanContext());
-        if (headers.isEmpty()) {
-            return;
+        Map<String, String> carrier = new LinkedHashMap<>();
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), carrier, Map::put);
+        if (!carrier.isEmpty()) {
+            inputs.mergeOptionalRequestHeaders(carrier);
         }
-        Map<String, String> existing = inputs.getRequestHeaders();
-        headers.keySet().removeIf(name -> hasHeader(existing, name));
-        if (!headers.isEmpty()) {
-            inputs.mergeRequestHeaders(headers);
-        }
-    }
-
-    /**
-     * Builds the W3C trace context headers for one span context.
-     *
-     * @param spanContext the span context to propagate
-     * @return headers keyed by lowercase W3C names; empty when the context is invalid
-     * @since 0.1.19
-     */
-    static Map<String, String> traceContextHeaders(SpanContext spanContext) {
-        Map<String, String> headers = new LinkedHashMap<>();
-        if (spanContext == null || !spanContext.isValid()) {
-            return headers;
-        }
-        String flags = spanContext.isSampled() ? FLAGS_SAMPLED : FLAGS_NOT_SAMPLED;
-        headers.put(TRACEPARENT_HEADER, String.format(Locale.ROOT, "%s-%s-%s-%s",
-                TRACEPARENT_VERSION, spanContext.getTraceId(), spanContext.getSpanId(), flags));
-        String traceState = traceStateHeader(spanContext.getTraceState());
-        if (!traceState.isEmpty()) {
-            headers.put(TRACESTATE_HEADER, traceState);
-        }
-        return headers;
-    }
-
-    private static String traceStateHeader(TraceState traceState) {
-        if (traceState == null || traceState.isEmpty()) {
-            return "";
-        }
-        return traceState.asMap().entrySet().stream()
-                .map(entry -> entry.getKey() + "=" + entry.getValue())
-                .collect(Collectors.joining(","));
-    }
-
-    private static boolean hasHeader(Map<String, String> headers, String name) {
-        return headers.keySet().stream()
-                .anyMatch(existing -> existing != null && existing.equalsIgnoreCase(name));
     }
 
     // ------------------------------------------------------------------
