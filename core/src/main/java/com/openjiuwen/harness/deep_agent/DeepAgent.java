@@ -4,9 +4,6 @@
 
 package com.openjiuwen.harness.deep_agent;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.exception.ErrorHelper;
@@ -160,21 +157,9 @@ public class DeepAgent implements AutoCloseable {
     private static final ExecutorService INVOKE_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("deep-agent-invoke", true);
 
-    /** Serialized result size above which the inner trajectory is degraded out of the result. */
-    private static final int RESULT_SIZE_LIMIT = 65_536;
-
-    /** Result keys carrying the inner stream trajectory. */
+    /** Result keys carrying the inner stream trajectory, a copy of data the round already forwards. */
     private static final List<String> TRAJECTORY_CHUNK_KEYS =
             List.of("stream_chunks", "streamChunks", "chunks", "inner_stream");
-
-    /** Result keys carrying the inner message and tool-call trajectory. */
-    private static final List<String> TRAJECTORY_MESSAGE_KEYS = List.of("messages", "tool_calls");
-
-    /** Trajectory entries kept when the message trajectory has to be truncated. */
-    private static final int TRAJECTORY_KEEP_ENTRIES = 5;
-
-    /** Shared mapper for measuring the serialized result size. */
-    private static final ObjectMapper RESULT_MAPPER = new ObjectMapper();
 
     private final AgentCard card;
     private final DeepAgentConfig config;
@@ -1627,7 +1612,9 @@ public class DeepAgent implements AutoCloseable {
         if (raw != null) {
             result.putAll(raw);
         }
-        enforceResultSizeLimit(result);
+        if (isSlimResultRequested(normalized)) {
+            applySlimResult(result);
+        }
         return result;
     }
 
@@ -1781,8 +1768,7 @@ public class DeepAgent implements AutoCloseable {
         normalized.putIfAbsent("query", "");
         boolean resumeInput = isResumeInput(normalized);
         if (config.isEnableTaskLoop() && !resumeInput) {
-            // Default to collecting the inner stream; an explicit caller value (including false) is kept.
-            normalized.putIfAbsent("_collect_inner_stream", Boolean.TRUE);
+            normalized.put("_collect_inner_stream", true);
         }
         bindExecutionScope(normalized, session);
         DeepAgentSession effectiveSession = newEffectiveSession(normalized, session, streamModes);
@@ -1939,7 +1925,8 @@ public class DeepAgent implements AutoCloseable {
         // Resume bypasses the task loop, so bind the loop steering queue explicitly: steer()
         // enqueues there and the resumed round must drain the same queue.
         effective.putIfAbsent("_steering_queue", loopController().getInteractionQueues().steering());
-        Map<String, Object> raw = unwrapInvokeResult(invokeInnerRoundStreaming(effective, effectiveSession));
+        Map<String, Object> raw = unwrapInvokeResult(invokeInnerRoundStreaming(effective, effectiveSession,
+                !isTrajectorySavingDisabled(normalized)));
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("type", "deep_agent_result");
         result.put("agent_name", card.getName());
@@ -1951,7 +1938,9 @@ public class DeepAgent implements AutoCloseable {
         if (raw != null) {
             result.putAll(raw);
         }
-        enforceResultSizeLimit(result);
+        if (isSlimResultRequested(normalized)) {
+            applySlimResult(result);
+        }
         return result;
     }
 
@@ -2517,76 +2506,67 @@ public class DeepAgent implements AutoCloseable {
             copyIfPresent(finalRound, result, "token_usage");
             copyIfPresent(finalRound, result, "total_tokens");
         }
-        enforceResultSizeLimit(result);
+        if (isSlimResultRequested(normalized)) {
+            applySlimResult(result);
+        }
         return result;
     }
 
     /**
-     * Degrades the inner trajectory when the serialized result package exceeds the size limit.
+     * Whether the caller asked for a slim result package through {@code _slim_result}.
      *
-     * <p>Caller-facing fields ({@code output}, {@code result_type}, {@code failure}, {@code state},
-     * {@code interrupt_ids} and the usage fields) are never touched. The inner stream trajectory is
-     * dropped first; when the package is still over the limit the message and tool-call trajectory
-     * is truncated to its most recent entries. Both steps apply to the result itself, every round
-     * and the final round reference.</p>
-     *
-     * @param result assembled {@code deep_agent_result} package
+     * @param inputs outer invoke or stream inputs; may be null
+     * @return true when the assembled package must drop its redundant copies
+     * @since 0.1.19
      */
-    static void enforceResultSizeLimit(Map<String, Object> result) {
-        int size = serializedLength(result);
-        if (size <= RESULT_SIZE_LIMIT) {
-            return;
-        }
-        List<Object> containers = trajectoryContainers(result);
-        containers.forEach(container -> removeKeys(container, TRAJECTORY_CHUNK_KEYS));
-        size = serializedLength(result);
-        if (size > RESULT_SIZE_LIMIT) {
-            containers.forEach(container -> truncateKeys(container, TRAJECTORY_MESSAGE_KEYS));
-            size = serializedLength(result);
-        }
-        LOGGER.log(Level.WARNING, "deep agent result exceeded {0} chars; trajectory degraded to {1} chars",
-                new Object[] {RESULT_SIZE_LIMIT, size});
+    private static boolean isSlimResultRequested(Map<String, Object> inputs) {
+        return inputs != null && Boolean.TRUE.equals(inputs.get("_slim_result"));
     }
 
-    private static List<Object> trajectoryContainers(Map<String, Object> result) {
+    /**
+     * Whether the caller opted out of saving the inner stream trajectory through
+     * {@code _collect_inner_trajectory}.
+     *
+     * <p>This switch only controls what is kept in the result; the inner round keeps streaming and
+     * keeps forwarding its events.</p>
+     *
+     * @param inputs outer invoke or stream inputs; may be null
+     * @return true when the inner stream trajectory must not be saved
+     * @since 0.1.19
+     */
+    private static boolean isTrajectorySavingDisabled(Map<String, Object> inputs) {
+        return inputs != null && Boolean.FALSE.equals(inputs.get("_collect_inner_trajectory"));
+    }
+
+    /**
+     * Drops the redundant copies of an assembled result package.
+     *
+     * <p>Removes the {@code input} alias of {@code inputs}, the {@code final_result} alias of the
+     * last round and the inner stream trajectory keys, which duplicate data the round already
+     * forwarded on the stream. Caller-facing fields ({@code output}, {@code result_type},
+     * {@code failure}, {@code state}, {@code interrupt_ids}, the usage fields) and the message and
+     * tool-call trajectory are never touched.</p>
+     *
+     * @param result assembled {@code deep_agent_result} package
+     * @since 0.1.19
+     */
+    static void applySlimResult(Map<String, Object> result) {
+        if (result == null) {
+            return;
+        }
+        result.remove("input");
+        result.remove("final_result");
         List<Object> containers = new ArrayList<>();
         containers.add(result);
         if (result.get("rounds") instanceof List<?> rounds) {
             containers.addAll(rounds);
         }
-        Object finalResult = result.get("final_result");
-        if (finalResult != null) {
-            containers.add(finalResult);
-        }
-        return containers;
+        containers.forEach(container -> removeKeys(container, TRAJECTORY_CHUNK_KEYS));
     }
 
     private static void removeKeys(Object container, List<String> keys) {
         if (container instanceof Map<?, ?> map) {
             keys.forEach(map::remove);
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void truncateKeys(Object container, List<String> keys) {
-        if (!(container instanceof Map<?, ?> rawMap)) {
-            return;
-        }
-        Map<String, Object> map = (Map<String, Object>) rawMap;
-        for (String key : keys) {
-            if (map.get(key) instanceof List<?> list && list.size() > TRAJECTORY_KEEP_ENTRIES) {
-                map.put(key, new ArrayList<>(list.subList(list.size() - TRAJECTORY_KEEP_ENTRIES, list.size())));
-            }
-        }
-    }
-
-    private static int serializedLength(Map<String, Object> result) {
-        try {
-            return RESULT_MAPPER.writeValueAsString(result).length();
-        } catch (JsonProcessingException ex) {
-            LOGGER.log(Level.WARNING, "deep agent result size check skipped: {0}",
-                    new Object[] {ex.getMessage()});
-            return 0;
         }
     }
 
@@ -2707,6 +2687,7 @@ public class DeepAgent implements AutoCloseable {
         if (isCollectInnerStream) {
             metadata.put("collect_inner_stream", true);
         }
+        metadata.put("collect_inner_trajectory", !isTrajectorySavingDisabled(outerInputs));
         copyModelSelectionKeys(outerInputs, metadata);
         // Forward top-level invoke extras (e.g. model_id, llm_id) to ReActAgent's ctx.getExtra()
         Map<String, Object> invokeExtras = new LinkedHashMap<>();
@@ -2714,7 +2695,9 @@ public class DeepAgent implements AutoCloseable {
             for (Map.Entry<String, Object> entry : outerInputs.entrySet()) {
                 String key = entry.getKey();
                 if (!"query".equals(key) && !"conversation_id".equals(key)
-                        && !"_collect_inner_stream".equals(key) && entry.getValue() != null) {
+                        && !"_collect_inner_stream".equals(key)
+                        && !"_collect_inner_trajectory".equals(key)
+                        && !"_slim_result".equals(key) && entry.getValue() != null) {
                     invokeExtras.put(key, entry.getValue());
                 }
             }
@@ -2796,8 +2779,9 @@ public class DeepAgent implements AutoCloseable {
                 : card.getName() + "_session");
 
         boolean isCollectInnerStream = Boolean.TRUE.equals(effectiveInputs.get("collect_inner_stream"));
+        boolean saveTrajectory = !Boolean.FALSE.equals(effectiveInputs.get("collect_inner_trajectory"));
         Map<String, Object> rawResult = isCollectInnerStream
-                ? invokeInnerRoundStreaming(effectiveInputs, session)
+                ? invokeInnerRoundStreaming(effectiveInputs, session, saveTrajectory)
                 : invokeInnerRoundOnce(effectiveInputs, session);
         return normalizeInnerRoundResult(rawResult, effectiveInputs);
     }
@@ -2852,7 +2836,8 @@ public class DeepAgent implements AutoCloseable {
 
     private Map<String, Object> invokeInnerRoundStreaming(
             Map<String, Object> effectiveInputs,
-            AgentSessionApi session
+            AgentSessionApi session,
+            boolean saveTrajectory
     ) {
         DeepAgentSession innerSession = new DeepAgentSession(
                 String.valueOf(effectiveInputs.get("conversation_id")),
@@ -2870,41 +2855,62 @@ public class DeepAgent implements AutoCloseable {
             TenantContextHolder.setCurrentTenant(ctx);
             try {
                 bindTenantWorkspace(ctx);
-                return collectStreamToResult(effectiveInputs, innerSession, session);
+                return collectStreamToResult(effectiveInputs, innerSession, session, saveTrajectory);
             } finally {
                 TenantContextHolder.clearCurrentTenant();
                 unbindTenantWorkspace();
             }
         }
-        return collectStreamToResult(effectiveInputs, innerSession, session);
+        return collectStreamToResult(effectiveInputs, innerSession, session, saveTrajectory);
     }
 
     private Map<String, Object> collectStreamToResult(
             Map<String, Object> effectiveInputs,
             AgentSessionApi innerSession,
-            AgentSessionApi session
+            AgentSessionApi session,
+            boolean saveTrajectory
     ) {
         String sessionId = innerSession.getSessionId();
         activeInnerStreamingSessions.put(sessionId, innerSession);
         try {
             java.util.Iterator<Object> stream = agent.stream(effectiveInputs, innerSession, List.of(StreamMode.OUTPUT));
             cancelInnerStreamIfAborted(innerSession);
-            List<Object> streamItems = new ArrayList<>();
-            stream.forEachRemaining(chunk -> {
-                streamItems.add(chunk);
-                if (chunk instanceof OutputSchema outputSchema) {
-                    session.writeStream(outputSchema);
+            Map<String, Object> result;
+            if (saveTrajectory) {
+                List<Object> streamItems = new ArrayList<>();
+                stream.forEachRemaining(chunk -> {
+                    streamItems.add(chunk);
+                    forwardInnerChunk(chunk, session);
+                });
+                result = extractFinalStreamResult(streamItems);
+                List<Object> normalizedChunks = normalizeStreamChunks(streamItems);
+                if (!normalizedChunks.isEmpty()) {
+                    result.put("stream_chunks", normalizedChunks);
                 }
-            });
-            replaceSessionState(innerSession, session);
-            Map<String, Object> result = extractFinalStreamResult(streamItems);
-            List<Object> normalizedChunks = normalizeStreamChunks(streamItems);
-            if (!normalizedChunks.isEmpty()) {
-                result.put("stream_chunks", normalizedChunks);
+            } else {
+                // Trajectory saving is off: forward every chunk and keep only the chunk that
+                // carries the round result, so a long inner stream is never retained in memory.
+                Object finalCandidate = null;
+                java.util.Iterator<Object> chunks = stream;
+                while (chunks.hasNext()) {
+                    Object chunk = chunks.next();
+                    if (isFinalResultCandidate(chunk)) {
+                        finalCandidate = chunk;
+                    }
+                    forwardInnerChunk(chunk, session);
+                }
+                result = finalCandidate == null ? emptyStreamResult() : finalResultOf(finalCandidate);
             }
+            replaceSessionState(innerSession, session);
             return result;
         } finally {
             activeInnerStreamingSessions.remove(sessionId, innerSession);
+        }
+    }
+
+    private static void forwardInnerChunk(Object chunk, AgentSessionApi session) {
+        if (chunk instanceof OutputSchema outputSchema) {
+            session.writeStream(outputSchema);
         }
     }
 
@@ -3107,31 +3113,56 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private Map<String, Object> extractFinalStreamResult(List<Object> streamItems) {
+        for (int i = streamItems.size() - 1; i >= 0; i--) {
+            Object item = streamItems.get(i);
+            if (isFinalResultCandidate(item)) {
+                return finalResultOf(item);
+            }
+        }
+        return emptyStreamResult();
+    }
+
+    private static boolean isInteractionSchema(OutputSchema outputSchema) {
+        return "__interaction__".equals(outputSchema.getType())
+                || InterruptConstants.INTERACTION.equals(outputSchema.getType());
+    }
+
+    /**
+     * Whether a stream item can carry the round result: an interaction chunk or a chunk with a
+     * map payload. The last such item of a round is the round result.
+     *
+     * @param item one inner stream item
+     * @return true when the item is a round-result candidate
+     * @since 0.1.19
+     */
+    private static boolean isFinalResultCandidate(Object item) {
+        if (!(item instanceof OutputSchema outputSchema)) {
+            return false;
+        }
+        return isInteractionSchema(outputSchema) || outputSchema.getPayload() instanceof Map<?, ?>;
+    }
+
+    private static Map<String, Object> finalResultOf(Object item) {
+        OutputSchema outputSchema = (OutputSchema) item;
+        if (isInteractionSchema(outputSchema)) {
+            Map<String, Object> interrupt = new LinkedHashMap<>();
+            interrupt.put("output", "");
+            interrupt.put("result_type", "interrupt");
+            interrupt.put("state", List.of(outputSchema));
+            return interrupt;
+        }
+        Map<String, Object> normalized = castMap((Map<?, ?>) outputSchema.getPayload());
+        Object output = normalized.get("output");
+        if (output instanceof Map<?, ?> nestedMap) {
+            return castMap(nestedMap);
+        }
+        return normalized;
+    }
+
+    private static Map<String, Object> emptyStreamResult() {
         Map<String, Object> fallback = new LinkedHashMap<>();
         fallback.put("output", "");
         fallback.put("result_type", "answer");
-        for (int i = streamItems.size() - 1; i >= 0; i--) {
-            Object item = streamItems.get(i);
-            if (item instanceof OutputSchema outputSchema) {
-                if ("__interaction__".equals(outputSchema.getType())
-                        || InterruptConstants.INTERACTION.equals(outputSchema.getType())) {
-                    Map<String, Object> interrupt = new LinkedHashMap<>();
-                    interrupt.put("output", "");
-                    interrupt.put("result_type", "interrupt");
-                    interrupt.put("state", List.of(outputSchema));
-                    return interrupt;
-                }
-                Object payload = outputSchema.getPayload();
-                if (payload instanceof Map<?, ?> payloadMap) {
-                    Map<String, Object> normalized = castMap(payloadMap);
-                    Object output = normalized.get("output");
-                    if (output instanceof Map<?, ?> nestedMap) {
-                        return castMap(nestedMap);
-                    }
-                    return normalized;
-                }
-            }
-        }
         return fallback;
     }
 
@@ -3139,8 +3170,7 @@ public class DeepAgent implements AutoCloseable {
         List<Object> normalized = new ArrayList<>();
         for (Object item : streamItems) {
             if (item instanceof OutputSchema outputSchema) {
-                if ("__interaction__".equals(outputSchema.getType())
-                        || InterruptConstants.INTERACTION.equals(outputSchema.getType())) {
+                if (isInteractionSchema(outputSchema)) {
                     normalized.add(outputSchema);
                     continue;
                 }
