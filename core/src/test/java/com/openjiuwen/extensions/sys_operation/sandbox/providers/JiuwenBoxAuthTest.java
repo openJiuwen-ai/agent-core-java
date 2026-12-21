@@ -177,6 +177,31 @@ class JiuwenBoxAuthTest {
     }
 
     @Test
+    void toString_masksAuthorizationHeaders() {
+        Map<String, String> authHeaders = new LinkedHashMap<>();
+        authHeaders.put("Authorization", "Bearer top-secret");
+        Map<String, String> authQueryParams = new LinkedHashMap<>();
+        authQueryParams.put("api_key", "query-secret");
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put(JiuwenBoxProviderSupport.PARAM_AUTH_HEADERS,
+                Map.of("Authorization", "Bearer nested-secret"));
+        params.put("root_path", "/workspace");
+        SandboxGatewayConfig config = SandboxGatewayConfig.builder()
+                .authHeaders(authHeaders)
+                .authQueryParams(authQueryParams)
+                .params(params)
+                .build();
+
+        String text = config.toString();
+
+        assertThat(text).doesNotContain("top-secret", "query-secret", "nested-secret");
+        assertThat(text).contains("authHeaders={Authorization=***}");
+        assertThat(text).contains("authQueryParams={api_key=***}");
+        assertThat(text).contains("_ojw_auth_headers={Authorization=***}");
+        assertThat(text).contains("root_path=/workspace");
+    }
+
+    @Test
     void unauthorized401_noRetry() {
         mock.execStatus = 401;
         SandboxGatewayConfig config = config(Map.of(),
