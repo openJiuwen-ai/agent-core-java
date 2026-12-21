@@ -31,12 +31,14 @@ class AgentModeRailRejectionTest {
     void rejectedCallReturnsMatchingToolMessageWithoutResolvingTool(String mode, String name) {
         ToolCall call = ToolCall.builder().id("spec1").name(name).arguments("{}").build();
 
-        ToolMessage message = execute(call, mode).toolMessage();
+        ExecutionResult result = execute(call, mode);
+        ToolMessage message = result.toolMessage();
 
         assertThat(message).isNotNull();
         assertThat(message.getToolCallId()).isEqualTo(call.getId());
         assertThat(message.getName()).isEqualTo(call.getName());
-        assertThat(message.getContentAsString()).containsIgnoringCase("denied");
+        assertThat(message.getContentAsString()).contains(name);
+        assertThat(result.result()).isEqualTo(Map.of("error", message.getContentAsString()));
     }
 
     @ParameterizedTest
@@ -86,18 +88,19 @@ class AgentModeRailRejectionTest {
         assertThat(result.toolMessage()).isNull();
     }
 
-    @Test
-    void rejectionKeepsCommandDetailsOutOfModelFeedback() {
-        String command = "git add internal-file.txt";
-        ToolCall call = ToolCall.builder().id("git1").name("bash").build();
+    @ParameterizedTest
+    @CsvSource({"bash,command,git add example.txt,Git write operations are blocked",
+            "write_file,file_path,other.md,can only target the plan file"})
+    void rejectionReturnsTheOriginalModeReason(String name, String arg, String value, String reason) {
+        ToolCall call = ToolCall.builder().id("write1").name(name).build();
         CallbackContext context = new CallbackContext(null, Map.of("mode", "plan", "tool_call", call,
-                "tool_name", call.getName(), "tool_args", Map.of("command", command)));
+                "tool_name", name, "tool_args", Map.of(arg, value), "plan_file_path", "plan.md"));
 
         new AgentModeRail().beforeToolCall(context);
 
-        assertThat(context.getRejectionMessage()).contains(command);
+        assertThat(context.getRejectionMessage()).contains(reason);
         assertThat(context.get("tool_msg")).isInstanceOfSatisfying(ToolMessage.class,
-                message -> assertThat(message.getContentAsString()).doesNotContain("internal-file.txt"));
+                message -> assertThat(message.getContentAsString()).isEqualTo(context.getRejectionMessage()));
     }
 
     private static ExecutionResult execute(ToolCall call, String mode, AgentRail... earlierRails) {

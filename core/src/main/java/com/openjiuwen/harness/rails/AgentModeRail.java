@@ -230,10 +230,8 @@ public class AgentModeRail extends DeepAgentRail {
     private void rejectTool(CallbackContext ctx, String message) {
         ctx.put("_skip_tool", true);
         ctx.put("tool_result", Map.of("error", message));
-        // Detailed errors can include local paths or shell commands. Only expose the policy decision.
         if (ctx.get("tool_msg") == null && ctx.get("tool_call") instanceof ToolCall call) {
-            ctx.put("tool_msg", new ToolMessage("Tool execution denied by the current agent mode.",
-                    call.getId(), call.getName()));
+            ctx.put("tool_msg", new ToolMessage(message, call.getId(), call.getName()));
         }
         ctx.reject(message);
     }
