@@ -1435,16 +1435,11 @@ final class JiuwenBoxProviderSupport {
         private static Map<String, String> mergeAuthHeaders(
                 String apiToken, Map<String, String> authHeaders) {
             Map<String, String> merged = new LinkedHashMap<>();
-            String authorization = mergeInjectedHeaders(merged, authHeaders);
-            if (authorization == null) {
-                Optional<String> token = resolveApiToken(apiToken);
-                if (token.isPresent()) {
-                    authorization = "Bearer " + token.get();
-                }
+            Optional<String> authorization = mergeInjectedHeaders(merged, authHeaders);
+            if (authorization.isEmpty()) {
+                authorization = resolveApiToken(apiToken).map(token -> "Bearer " + token);
             }
-            if (authorization != null) {
-                merged.put(HEADER_AUTHORIZATION, authorization);
-            }
+            authorization.ifPresent(value -> merged.put(HEADER_AUTHORIZATION, value));
             return Map.copyOf(merged);
         }
 
@@ -1453,14 +1448,14 @@ final class JiuwenBoxProviderSupport {
          *
          * @param merged destination map receiving non-authorization headers
          * @param authHeaders runtime-injected headers, may be {@code null}
-         * @return trimmed {@code Authorization} value, or {@code null} when absent or blank
+         * @return trimmed {@code Authorization} value, empty when absent or blank
          */
-        private static String mergeInjectedHeaders(
+        private static Optional<String> mergeInjectedHeaders(
                 Map<String, String> merged, Map<String, String> authHeaders) {
-            String authorization = null;
             if (authHeaders == null) {
-                return null;
+                return Optional.empty();
             }
+            Optional<String> authorization = Optional.empty();
             for (Map.Entry<String, String> entry : authHeaders.entrySet()) {
                 String name = entry.getKey();
                 String value = entry.getValue();
@@ -1473,7 +1468,7 @@ final class JiuwenBoxProviderSupport {
                 }
                 String trimmed = value.trim();
                 if (!trimmed.isEmpty()) {
-                    authorization = trimmed;
+                    authorization = Optional.of(trimmed);
                 }
             }
             return authorization;
