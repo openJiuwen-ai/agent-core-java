@@ -6,6 +6,7 @@ package com.openjiuwen.core.sysop.sandbox.gateway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -26,12 +27,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -46,6 +51,7 @@ class SandboxGatewayTest {
         TestLauncher.pauseResult = CompletableFuture.completedFuture(null);
         TestLauncher.pausedSandboxIds.clear();
         TestDynamicProvider.deleteResult = CompletableFuture.completedFuture(null);
+        TestDynamicProvider.stoppedSandboxId = null;
         SandboxRegistry.unregisterLauncher("gateway-test-launcher");
         SandboxRegistry.unregisterProvider("gateway-test-sandbox", "shell");
         SandboxRegistry.unregisterProvider("gateway-dynamic-sandbox", "shell");
@@ -305,9 +311,83 @@ class SandboxGatewayTest {
                 .build()).join();
 
         assertEquals(StatusCode.SUCCESS.getCode(), paused.code());
-        assertEquals("physical-sandbox-id", TestLauncher.lastPausedSandboxId);
+        assertEquals("physical-sandbox-id", TestDynamicProvider.stoppedSandboxId);
+        assertEquals(null, TestLauncher.lastPausedSandboxId,
+                "Provider-backed release pause must not fall back to the launcher after detach");
         assertEquals("physical-sandbox-id", TestLauncher.lastResumedSandboxId);
         assertEquals("physical-sandbox-id", requireSandboxEndpoint(resumed.data()).sandboxId());
+    }
+
+    @Test
+    void b1ThreeArgPublishDelegatesFalseToFourArgOperation() {
+        AtomicBoolean observedDynamic = new AtomicBoolean(true);
+        SandboxLifecycleProvider.GenerationScope scope = new SandboxLifecycleProvider.GenerationScope();
+        SandboxLifecycleProvider.ManagedSandboxCoordinator coordinator = recordingCoordinator(observedDynamic);
+        SandboxLifecycleProvider.ProviderGenerationContext ctx =
+                new SandboxLifecycleProvider.ProviderGenerationContext("b1-default-false", scope, coordinator);
+
+        SandboxLifecycleProvider.PublishOutcome outcome = coordinator.publish(ctx, "pinned-A", () -> { });
+
+        assertEquals(SandboxLifecycleProvider.PublishOutcome.FAILED_UNKNOWN, outcome);
+        assertFalse(observedDynamic.get(), "The compatibility overload must delegate exactly false");
+    }
+
+    @Test
+    void b1FourArgPublishPreservesDynamicTrueWithoutLegacyDelegation() {
+        AtomicBoolean observedDynamic = new AtomicBoolean();
+        SandboxLifecycleProvider.GenerationScope scope = new SandboxLifecycleProvider.GenerationScope();
+        SandboxLifecycleProvider.ManagedSandboxCoordinator coordinator = recordingCoordinator(observedDynamic);
+        SandboxLifecycleProvider.ProviderGenerationContext ctx =
+                new SandboxLifecycleProvider.ProviderGenerationContext("b1-dynamic-true", scope, coordinator);
+
+        SandboxLifecycleProvider.PublishOutcome outcome = coordinator.publish(ctx, "dynamic-B", true, () -> { });
+
+        assertEquals(SandboxLifecycleProvider.PublishOutcome.FAILED_UNKNOWN, outcome);
+        assertTrue(observedDynamic.get(), "The four-argument operation must preserve dynamic=true");
+    }
+
+    private static SandboxLifecycleProvider.ManagedSandboxCoordinator recordingCoordinator(
+            AtomicBoolean observedDynamic) {
+        return new SandboxLifecycleProvider.ManagedSandboxCoordinator() {
+            @Override
+            public SandboxLifecycleProvider.PublishOutcome publish(
+                    SandboxLifecycleProvider.ProviderGenerationContext ctx,
+                    String newSandboxId,
+                    boolean isNewlyCreatedDynamic,
+                    Runnable localMemoryCommit) {
+                observedDynamic.set(isNewlyCreatedDynamic);
+                return SandboxLifecycleProvider.PublishOutcome.FAILED_UNKNOWN;
+            }
+
+            @Override
+            public boolean isGenerationActive(SandboxLifecycleProvider.ProviderGenerationContext ctx) {
+                return ctx != null && ctx.generationScope() != null && !ctx.generationScope().isInvalidated();
+            }
+        };
+    }
+
+    @Test
+    void b1CoordinatorHasTwoAbstractOperationsAndScopeSettersAreNotPublic() throws Exception {
+        Class<SandboxLifecycleProvider.ManagedSandboxCoordinator> type =
+                SandboxLifecycleProvider.ManagedSandboxCoordinator.class;
+        Method publish = type.getDeclaredMethod("publish",
+                SandboxLifecycleProvider.ProviderGenerationContext.class, String.class,
+                boolean.class, Runnable.class);
+        Method activity = type.getDeclaredMethod("isGenerationActive",
+                SandboxLifecycleProvider.ProviderGenerationContext.class);
+        Method authoritativeSetter = SandboxLifecycleProvider.GenerationScope.class
+                .getDeclaredMethod("setAuthoritativeSandboxId", String.class);
+        Method cleanupSetter = SandboxLifecycleProvider.GenerationScope.class
+                .getDeclaredMethod("setEvictionCleanup", Runnable.class);
+
+        assertAll(
+                () -> assertTrue(Modifier.isAbstract(publish.getModifiers())),
+                () -> assertTrue(Modifier.isAbstract(activity.getModifiers())),
+                () -> assertEquals(2, Arrays.stream(type.getDeclaredMethods())
+                        .filter(method -> Modifier.isAbstract(method.getModifiers())).count()),
+                () -> assertFalse(type.isAnnotationPresent(FunctionalInterface.class)),
+                () -> assertFalse(Modifier.isPublic(authoritativeSetter.getModifiers())),
+                () -> assertFalse(Modifier.isPublic(cleanupSetter.getModifiers())));
     }
 
     private static SandboxEndpoint requireSandboxEndpoint(Object endpoint) {
@@ -406,6 +486,7 @@ class SandboxGatewayTest {
      */
     public static final class TestDynamicProvider implements SandboxLifecycleProvider {
         private static volatile String deletedSandboxId;
+        private static volatile String stoppedSandboxId;
         private static CompletableFuture<Void> deleteResult = CompletableFuture.completedFuture(null);
 
         private volatile String sandboxId;
@@ -453,6 +534,8 @@ class SandboxGatewayTest {
 
         @Override
         public CompletableFuture<SandboxInfo> stopSandbox(String physicalSandboxId) {
+            stoppedSandboxId = physicalSandboxId;
+            TestLauncher.pausedSandboxIds.add(physicalSandboxId);
             return CompletableFuture.completedFuture(info(physicalSandboxId, SandboxPhase.STOPPED));
         }
 
