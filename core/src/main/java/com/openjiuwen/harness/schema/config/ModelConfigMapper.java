@@ -70,6 +70,8 @@ public final class ModelConfigMapper {
         renameIfMissing(fields, "retryOnTemporary", "retry_on_temporary");
         renameIfMissing(fields, "verifySsl", "verify_ssl");
         renameIfMissing(fields, "sslCert", "ssl_cert");
+        renameIfMissing(fields, "excludeHistoryReasoningContent", "exclude_history_reasoning_content");
+        renameIfMissing(fields, "includeHistoryReasoningContent", "include_history_reasoning_content");
         renameIfMissing(fields, "headers", "custom_headers");
         return fields;
     }
