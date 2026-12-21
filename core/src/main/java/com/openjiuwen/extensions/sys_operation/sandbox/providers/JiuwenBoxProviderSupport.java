@@ -69,6 +69,9 @@ import java.util.regex.Pattern;
  */
 final class JiuwenBoxProviderSupport {
 
+    /** Gateway {@code params} key carrying runtime-injected outbound auth headers. */
+    static final String PARAM_AUTH_HEADERS = "_ojw_auth_headers";
+
     private static final Logger LOG = LoggerFactory.getLogger(JiuwenBoxProviderSupport.class);
 
     private static final ObjectMapper SORTED_JSON = new ObjectMapper()
@@ -77,9 +80,6 @@ final class JiuwenBoxProviderSupport {
 
     private static final Pattern SANDBOX_NOT_FOUND_RE =
             Pattern.compile("^\\s*Sandbox\\b.*\\bnot found\\b", Pattern.CASE_INSENSITIVE);
-
-    /** Gateway {@code params} key carrying runtime-injected outbound auth headers. */
-    static final String PARAM_AUTH_HEADERS = "_ojw_auth_headers";
 
     private static final String HEADER_AUTHORIZATION = "Authorization";
     private static final String ENV_API_TOKEN = "JIUWENBOX_API_TOKEN";
@@ -1148,35 +1148,56 @@ final class JiuwenBoxProviderSupport {
          * explicit constructor token is used; otherwise {@code JIUWENBOX_API_TOKEN}. Non-auth
          * headers from the injected map are always preserved. Merging into one map keeps a single
          * {@code Authorization} header on the wire.</p>
+         *
+         * @param apiToken explicit constructor token, may be {@code null}
+         * @param authHeaders runtime-injected headers, may be {@code null}
+         * @return immutable merged headers containing at most one {@code Authorization} entry
          */
         private static Map<String, String> mergeAuthHeaders(
                 String apiToken, Map<String, String> authHeaders) {
             Map<String, String> merged = new LinkedHashMap<>();
-            String authorization = null;
-            if (authHeaders != null) {
-                for (Map.Entry<String, String> entry : authHeaders.entrySet()) {
-                    String name = entry.getKey();
-                    String value = entry.getValue();
-                    if (name == null || value == null) {
-                        continue;
-                    }
-                    if (HEADER_AUTHORIZATION.equalsIgnoreCase(name)) {
-                        String trimmed = value.trim();
-                        if (!trimmed.isEmpty()) {
-                            authorization = trimmed;
-                        }
-                    } else {
-                        merged.put(name, value);
-                    }
+            String authorization = mergeInjectedHeaders(merged, authHeaders);
+            if (authorization == null) {
+                Optional<String> token = resolveApiToken(apiToken);
+                if (token.isPresent()) {
+                    authorization = "Bearer " + token.get();
                 }
             }
             if (authorization != null) {
                 merged.put(HEADER_AUTHORIZATION, authorization);
-            } else {
-                resolveApiToken(apiToken)
-                        .ifPresent(token -> merged.put(HEADER_AUTHORIZATION, "Bearer " + token));
             }
             return Map.copyOf(merged);
+        }
+
+        /**
+         * Copies non-authorization headers and extracts the last non-blank {@code Authorization}.
+         *
+         * @param merged destination map receiving non-authorization headers
+         * @param authHeaders runtime-injected headers, may be {@code null}
+         * @return trimmed {@code Authorization} value, or {@code null} when absent or blank
+         */
+        private static String mergeInjectedHeaders(
+                Map<String, String> merged, Map<String, String> authHeaders) {
+            String authorization = null;
+            if (authHeaders == null) {
+                return null;
+            }
+            for (Map.Entry<String, String> entry : authHeaders.entrySet()) {
+                String name = entry.getKey();
+                String value = entry.getValue();
+                if (name == null || value == null) {
+                    continue;
+                }
+                if (!HEADER_AUTHORIZATION.equalsIgnoreCase(name)) {
+                    merged.put(name, value);
+                    continue;
+                }
+                String trimmed = value.trim();
+                if (!trimmed.isEmpty()) {
+                    authorization = trimmed;
+                }
+            }
+            return authorization;
         }
 
         private HttpRequest.Builder applyAuth(HttpRequest.Builder builder) {
