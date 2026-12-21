@@ -4,6 +4,9 @@
 
 package com.openjiuwen.harness.deep_agent;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.exception.ErrorHelper;
@@ -156,6 +159,22 @@ public class DeepAgent implements AutoCloseable {
     /** Bounded pool so invoke returns a Future while steer/followUp can run concurrently. */
     private static final ExecutorService INVOKE_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("deep-agent-invoke", true);
+
+    /** Serialized result size above which the inner trajectory is degraded out of the result. */
+    private static final int RESULT_SIZE_LIMIT = 65_536;
+
+    /** Result keys carrying the inner stream trajectory. */
+    private static final List<String> TRAJECTORY_CHUNK_KEYS =
+            List.of("stream_chunks", "streamChunks", "chunks", "inner_stream");
+
+    /** Result keys carrying the inner message and tool-call trajectory. */
+    private static final List<String> TRAJECTORY_MESSAGE_KEYS = List.of("messages", "tool_calls");
+
+    /** Trajectory entries kept when the message trajectory has to be truncated. */
+    private static final int TRAJECTORY_KEEP_ENTRIES = 5;
+
+    /** Shared mapper for measuring the serialized result size. */
+    private static final ObjectMapper RESULT_MAPPER = new ObjectMapper();
 
     private final AgentCard card;
     private final DeepAgentConfig config;
@@ -1608,6 +1627,7 @@ public class DeepAgent implements AutoCloseable {
         if (raw != null) {
             result.putAll(raw);
         }
+        enforceResultSizeLimit(result);
         return result;
     }
 
@@ -1761,7 +1781,8 @@ public class DeepAgent implements AutoCloseable {
         normalized.putIfAbsent("query", "");
         boolean resumeInput = isResumeInput(normalized);
         if (config.isEnableTaskLoop() && !resumeInput) {
-            normalized.put("_collect_inner_stream", true);
+            // Default to collecting the inner stream; an explicit caller value (including false) is kept.
+            normalized.putIfAbsent("_collect_inner_stream", Boolean.TRUE);
         }
         bindExecutionScope(normalized, session);
         DeepAgentSession effectiveSession = newEffectiveSession(normalized, session, streamModes);
@@ -1930,6 +1951,7 @@ public class DeepAgent implements AutoCloseable {
         if (raw != null) {
             result.putAll(raw);
         }
+        enforceResultSizeLimit(result);
         return result;
     }
 
@@ -2495,7 +2517,77 @@ public class DeepAgent implements AutoCloseable {
             copyIfPresent(finalRound, result, "token_usage");
             copyIfPresent(finalRound, result, "total_tokens");
         }
+        enforceResultSizeLimit(result);
         return result;
+    }
+
+    /**
+     * Degrades the inner trajectory when the serialized result package exceeds the size limit.
+     *
+     * <p>Caller-facing fields ({@code output}, {@code result_type}, {@code failure}, {@code state},
+     * {@code interrupt_ids} and the usage fields) are never touched. The inner stream trajectory is
+     * dropped first; when the package is still over the limit the message and tool-call trajectory
+     * is truncated to its most recent entries. Both steps apply to the result itself, every round
+     * and the final round reference.</p>
+     *
+     * @param result assembled {@code deep_agent_result} package
+     */
+    static void enforceResultSizeLimit(Map<String, Object> result) {
+        int size = serializedLength(result);
+        if (size <= RESULT_SIZE_LIMIT) {
+            return;
+        }
+        List<Object> containers = trajectoryContainers(result);
+        containers.forEach(container -> removeKeys(container, TRAJECTORY_CHUNK_KEYS));
+        size = serializedLength(result);
+        if (size > RESULT_SIZE_LIMIT) {
+            containers.forEach(container -> truncateKeys(container, TRAJECTORY_MESSAGE_KEYS));
+            size = serializedLength(result);
+        }
+        LOGGER.log(Level.WARNING, "deep agent result exceeded {0} chars; trajectory degraded to {1} chars",
+                new Object[] {RESULT_SIZE_LIMIT, size});
+    }
+
+    private static List<Object> trajectoryContainers(Map<String, Object> result) {
+        List<Object> containers = new ArrayList<>();
+        containers.add(result);
+        if (result.get("rounds") instanceof List<?> rounds) {
+            containers.addAll(rounds);
+        }
+        Object finalResult = result.get("final_result");
+        if (finalResult != null) {
+            containers.add(finalResult);
+        }
+        return containers;
+    }
+
+    private static void removeKeys(Object container, List<String> keys) {
+        if (container instanceof Map<?, ?> map) {
+            keys.forEach(map::remove);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void truncateKeys(Object container, List<String> keys) {
+        if (!(container instanceof Map<?, ?> rawMap)) {
+            return;
+        }
+        Map<String, Object> map = (Map<String, Object>) rawMap;
+        for (String key : keys) {
+            if (map.get(key) instanceof List<?> list && list.size() > TRAJECTORY_KEEP_ENTRIES) {
+                map.put(key, new ArrayList<>(list.subList(list.size() - TRAJECTORY_KEEP_ENTRIES, list.size())));
+            }
+        }
+    }
+
+    private static int serializedLength(Map<String, Object> result) {
+        try {
+            return RESULT_MAPPER.writeValueAsString(result).length();
+        } catch (JsonProcessingException ex) {
+            LOGGER.log(Level.WARNING, "deep agent result size check skipped: {0}",
+                    new Object[] {ex.getMessage()});
+            return 0;
+        }
     }
 
     private void startTaskLoopRuntime(AgentSessionApi session) {
