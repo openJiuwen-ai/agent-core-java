@@ -78,6 +78,12 @@ final class JiuwenBoxProviderSupport {
     private static final Pattern SANDBOX_NOT_FOUND_RE =
             Pattern.compile("^\\s*Sandbox\\b.*\\bnot found\\b", Pattern.CASE_INSENSITIVE);
 
+    /** Gateway {@code params} key carrying runtime-injected outbound auth headers. */
+    static final String PARAM_AUTH_HEADERS = "_ojw_auth_headers";
+
+    private static final String HEADER_AUTHORIZATION = "Authorization";
+    private static final String ENV_API_TOKEN = "JIUWENBOX_API_TOKEN";
+
     private static final int DEFAULT_PROVIDER_TIMEOUT_SECONDS = 30;
     private static final int DEFAULT_RECREATE_RETRIES = 3;
     private static final long RECREATE_RETRY_SLEEP_MILLIS = 1_000L;
@@ -111,7 +117,7 @@ final class JiuwenBoxProviderSupport {
      * @since 0.1.19
      */
     static Optional<String> resolveApiToken(String apiToken) {
-        String raw = apiToken != null ? apiToken : System.getenv("JIUWENBOX_API_TOKEN");
+        String raw = apiToken != null ? apiToken : System.getenv(ENV_API_TOKEN);
         if (raw == null) {
             return Optional.empty();
         }
@@ -120,19 +126,32 @@ final class JiuwenBoxProviderSupport {
     }
 
     /**
-     * Resolves the outbound auth headers for a jiuwenbox client.
+     * Reads runtime-injected outbound auth headers from {@code params["_ojw_auth_headers"]}.
      *
-     * <p>Only the configured {@code api_token} is used (falling back to
-     * {@code JIUWENBOX_API_TOKEN}), mirroring Python's jiuwenbox provider.</p>
+     * <p>This restores the Issue #25 outbound injection contract: the runtime (or any caller)
+     * places a header map in the gateway params and every jiuwenbox request carries it. The
+     * bearer token fallback is resolved later by {@link JiuwenBoxClient}, so a non-Authorization
+     * header set never suppresses the token.</p>
      *
-     * @param config gateway config carrying the token
-     * @return immutable auth headers, possibly empty
+     * @param config gateway config carrying the params, may be {@code null}
+     * @return immutable header map, possibly empty
      * @since 0.1.19
      */
     static Map<String, String> resolveAuthHeaders(SandboxGatewayConfig config) {
-        return resolveApiToken(config == null ? null : config.getApiToken())
-                .map(token -> Map.of("Authorization", "Bearer " + token))
-                .orElse(Map.of());
+        if (config == null || config.getParams() == null) {
+            return Map.of();
+        }
+        Object raw = config.getParams().get(PARAM_AUTH_HEADERS);
+        if (!(raw instanceof Map<?, ?> headers) || headers.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> resolved = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : headers.entrySet()) {
+            if (entry.getKey() instanceof String name && entry.getValue() instanceof String value) {
+                resolved.put(name, value);
+            }
+        }
+        return Map.copyOf(resolved);
     }
 
     static <R> R buildFsErrorResult(String execution, String errorMessage, Class<R> resultClass) {
@@ -1105,16 +1124,59 @@ final class JiuwenBoxProviderSupport {
         private final JiuwenBoxTransport transport;
 
         JiuwenBoxClient(String baseUrl, double timeoutSeconds) {
-            this(baseUrl, timeoutSeconds, null, Map.of());
+            this(baseUrl, timeoutSeconds, null, null, Map.of());
         }
 
         JiuwenBoxClient(String baseUrl, double timeoutSeconds, HttpClient injectedClient,
             Map<String, String> authHeaders) {
+            this(baseUrl, timeoutSeconds, injectedClient, null, authHeaders);
+        }
+
+        JiuwenBoxClient(String baseUrl, double timeoutSeconds, HttpClient injectedClient,
+            String apiToken, Map<String, String> authHeaders) {
             this.baseUrl = Objects.requireNonNull(baseUrl, "baseUrl").replaceAll("/+$", "");
             this.timeoutSeconds = timeoutSeconds <= 0 ? 30.0d : timeoutSeconds;
             this.injectedClient = injectedClient;
-            this.authHeaders = authHeaders != null ? Map.copyOf(authHeaders) : Map.of();
+            this.authHeaders = mergeAuthHeaders(apiToken, authHeaders);
             this.transport = createTransport(this.baseUrl, injectedClient);
+        }
+
+        /**
+         * Merges the runtime-injected headers with the Bearer token fallback.
+         *
+         * <p>Priority: {@code Authorization} from {@code _ojw_auth_headers} wins; otherwise the
+         * explicit constructor token is used; otherwise {@code JIUWENBOX_API_TOKEN}. Non-auth
+         * headers from the injected map are always preserved. Merging into one map keeps a single
+         * {@code Authorization} header on the wire.</p>
+         */
+        private static Map<String, String> mergeAuthHeaders(
+                String apiToken, Map<String, String> authHeaders) {
+            Map<String, String> merged = new LinkedHashMap<>();
+            String authorization = null;
+            if (authHeaders != null) {
+                for (Map.Entry<String, String> entry : authHeaders.entrySet()) {
+                    String name = entry.getKey();
+                    String value = entry.getValue();
+                    if (name == null || value == null) {
+                        continue;
+                    }
+                    if (HEADER_AUTHORIZATION.equalsIgnoreCase(name)) {
+                        String trimmed = value.trim();
+                        if (!trimmed.isEmpty()) {
+                            authorization = trimmed;
+                        }
+                    } else {
+                        merged.put(name, value);
+                    }
+                }
+            }
+            if (authorization != null) {
+                merged.put(HEADER_AUTHORIZATION, authorization);
+            } else {
+                resolveApiToken(apiToken)
+                        .ifPresent(token -> merged.put(HEADER_AUTHORIZATION, "Bearer " + token));
+            }
+            return Map.copyOf(merged);
         }
 
         private HttpRequest.Builder applyAuth(HttpRequest.Builder builder) {

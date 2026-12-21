@@ -50,26 +50,8 @@ public class SandboxGatewayConfig {
     @JsonProperty("gateway_url")
     private String gatewayUrl = "";
 
-    /**
-     * Bearer token handed to the jiuwenbox client at construction time. It mirrors Python's
-     * {@code build_jiuwenbox_http_client(api_token=...)} argument: a blank value (the default)
-     * means "not configured" and lets the client use {@code JIUWENBOX_API_TOKEN}, while a
-     * non-blank value wins over the environment.
-     */
-    @Builder.Default
-    @JsonProperty("api_token")
-    private String apiToken = "";
-
     /** Legacy compatibility: free-form params (root_path, shell_allowlist, etc.). */
     @Builder.Default
     @JsonProperty("params")
     private Map<String, Object> params = new LinkedHashMap<>();
-
-    @Override
-    public String toString() {
-        return "SandboxGatewayConfig(apiToken="
-                + (apiToken == null || apiToken.isBlank() ? "<empty>" : "***")
-                + ", launcherConfig=" + launcherConfig
-                + ", timeoutSeconds=" + timeoutSeconds + ")";
-    }
 }
