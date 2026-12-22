@@ -4,6 +4,8 @@
 
 package com.openjiuwen.core.sysop.result;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -27,4 +29,15 @@ public class ExecuteCmdBackgroundData {
     private Integer pid;
 
     private String shellType;
+
+    private String jobId;
+
+    @JsonProperty("started")
+    private Boolean isStarted;
+
+    @JsonProperty("stdoutRedirected")
+    private Boolean isStdoutRedirected;
+
+    @JsonProperty("stderrRedirected")
+    private Boolean isStderrRedirected;
 }

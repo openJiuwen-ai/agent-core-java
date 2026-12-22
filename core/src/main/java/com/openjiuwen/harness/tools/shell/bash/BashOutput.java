@@ -5,6 +5,8 @@
 package com.openjiuwen.harness.tools.shell.bash;
 
 import com.openjiuwen.core.common.utils.TextTruncate;
+import com.openjiuwen.core.sysop.BaseFsOperation;
+import com.openjiuwen.core.sysop.OperationMode;
 import com.openjiuwen.core.sysop.SysOperation;
 import com.openjiuwen.harness.tools.shell.ShellOutputDirectory;
 
@@ -63,24 +65,39 @@ public final class BashOutput {
     }
 
     public static PersistResult persistLargeOutput(String stdout, String stderr) {
-        return persistLargeOutput(stdout, stderr, OUTPUT_DIR);
+        return persistLargeOutput(stdout, stderr, null);
     }
 
-    private static PersistResult persistLargeOutput(String stdout, String stderr, Path outputDir) {
+    private static PersistResult persistLargeOutput(String stdout, String stderr, SysOperation operation) {
         String combined = stdout == null ? "" : stdout;
         if (stderr != null && !stderr.isEmpty()) {
             combined += "\n--- stderr ---\n" + stderr;
         }
 
         byte[] contentBytes = combined.getBytes(StandardCharsets.UTF_8);
-        String digest = sha256Digest(contentBytes).substring(0, 12);
 
+        if (operation != null && operation.getMode() == OperationMode.SANDBOX) {
+            var fs = operation.fs();
+            if (fs == null || fs.getMode() != OperationMode.SANDBOX) {
+                throw new IllegalStateException("Sandbox output filesystem is unavailable");
+            }
+            String path = ".openjiuwen/bash_outputs/bash_" + java.util.UUID.randomUUID() + ".txt";
+            var result = fs.writeFile(path, contentBytes, BaseFsOperation.FileMode.BYTES, false, false, false,
+                    true, "600", null, null).join();
+            if (result == null || result.getCode() != 0) {
+                throw new IllegalStateException("Cannot persist sandbox output: " + path);
+            }
+            return new PersistResult(path, contentBytes.length);
+        }
+
+        Path outputDir = ShellOutputDirectory.resolve(operation, OUTPUT_DIR);
         try {
             Files.createDirectories(outputDir);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to create output directory: " + outputDir, e);
         }
 
+        String digest = sha256Digest(contentBytes).substring(0, 12);
         Path filePath = outputDir.resolve("bash_" + digest + ".txt");
         if (!Files.exists(filePath)) {
             try {
@@ -120,12 +137,14 @@ public final class BashOutput {
                 : stripTrailingWhitespace(LEADING_BLANK_LINES.matcher(merged).replaceFirst(""));
         if (output.maxOutputChars() > 0 && merged.length() > output.maxOutputChars()) {
             try {
-                PersistResult persisted = persistLargeOutput(output.stdout(), output.stderr(),
-                        ShellOutputDirectory.resolve(operation, OUTPUT_DIR));
+                PersistResult persisted = persistLargeOutput(output.stdout(), output.stderr(), operation);
                 Preview preview = generatePreview(processed, PREVIEW_SIZE_BYTES);
                 processed = buildPersistedMessage(
                         persisted.path(), persisted.byteCount(), preview.content(), preview.hasMore());
             } catch (UncheckedIOException | IllegalStateException exception) {
+                if (operation != null && operation.getMode() == OperationMode.SANDBOX) {
+                    throw exception;
+                }
                 processed = truncateOutput(processed, output.maxOutputChars());
             }
         }

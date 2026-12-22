@@ -88,6 +88,7 @@ import com.openjiuwen.core.singleagent.external.ExternalToolPendingState;
 import com.openjiuwen.core.singleagent.external.ExternalToolResult;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.interrupt.ResumeContext;
+import com.openjiuwen.core.singleagent.interrupt.ToolExecutionState;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptException;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptHandler;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptionState;
@@ -101,6 +102,7 @@ import com.openjiuwen.core.singleagent.rail.ForceFinishRequest;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.Rails;
+import com.openjiuwen.core.singleagent.rail.UserMessageInputs;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetState;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.singleagent.skills.SkillUtil;
@@ -443,19 +445,59 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return;
         }
         warnMissingSkillReadFileTool();
+        if (usesSessionSkillTargets()) {
+            promptBuilder.addPersistentSection(new PromptSection(SKILLS_SECTION, Map.of(), SKILLS_SECTION_PRIORITY) {
+                @Override
+                public String render(String language) {
+                    var current = SessionContextHolder.getCurrentSession();
+                    var names = current instanceof AgentSessionApi api ? getEffectiveSkillNames(api) : null;
+                    return skillUtil.getSkillPrompt(names, skill -> executionDirectory(skill, current).orElse(null));
+                }
+            });
+            return;
+        }
         addPersistentPromptBuilderSection(
                 SKILLS_SECTION,
-                skillUtil.getSkillPrompt(session == null ? null : getEffectiveSkillNames(session)),
+                skillUtil.getSkillPrompt(session == null ? null : getEffectiveSkillNames(session),
+                        skill -> executionDirectory(skill, session).orElse(null)),
                 SKILLS_SECTION_PRIORITY);
     }
 
     public List<BaseMessage> buildPreviewMessages(ModelContext context) {
+        return previewMessages(context, promptBuilder.build());
+    }
+
+    /**
+     * Renders a preview using the supplied session's authorized Skill paths.
+     *
+     * @param context messages to preview
+     * @param session session whose skills are being rendered
+     * @return the preview messages
+     */
+    public List<BaseMessage> buildPreviewMessages(ModelContext context, AgentSessionApi session) {
+        return previewMessages(context, buildSystemPrompt(session));
+    }
+
+    private List<BaseMessage> previewMessages(ModelContext context, String previewSystemPrompt) {
         List<BaseMessage> previewMessages = new ArrayList<>(context.getMessages(null, true));
-        String previewSystemPrompt = promptBuilder.build();
         if (!previewSystemPrompt.isBlank()) {
             previewMessages.add(0, new SystemMessage(previewSystemPrompt));
         }
         return previewMessages;
+    }
+
+    private String buildSystemPrompt(AgentSessionApi session) {
+        // A DeepAgent rail can contribute session-scoped sections to this builder as well.
+        if (session == null && !usesSessionSkillTargets()) {
+            return promptBuilder.build();
+        }
+        Object previous = SessionContextHolder.getCurrentSession();
+        try {
+            SessionContextHolder.setCurrentSession(session);
+            return promptBuilder.build();
+        } finally {
+            SessionContextHolder.restoreCurrentSession(previous);
+        }
     }
 
     public Object callModel(AgentCallbackContext ctx, ModelContext context, List<ToolInfo> tools) {
@@ -561,7 +603,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (context == null) {
             context = ctx.getContext();
         }
-        String systemPrompt = promptBuilder.build();
+        String systemPrompt = buildSystemPrompt(ctx.getSession());
         List<BaseMessage> systemMessages = new ArrayList<>();
         if (!systemPrompt.isBlank()) {
             systemMessages.add(new SystemMessage(systemPrompt));
@@ -570,6 +612,9 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 null, null, Map.of())
                 .toCompletableFuture().join();
         List<BaseMessage> messages = window.getMessages();
+        if (ctx.getSession() != null && ctx.getSession().executionScope().isPresent()) {
+            messages = ExecutionScopedMessageHistory.projectForModel(messages);
+        }
         previous.setMessages(new ArrayList<>(messages));
         previous.setTools(new ArrayList<>(window.getTools()));
         previous.setModelContext(context);
@@ -848,6 +893,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             ToolCall toolCall = toolCalls.get(i);
             AbilityManager.ExecutionResult result = i < results.size() ? results.get(i) : null;
             if (result != null && result.toolMessage() != null) {
+                markHitlResumeToolOutput(ctx, result.toolMessage());
                 context.addMessages(result.toolMessage()).toCompletableFuture().join();
             }
             List<AbilityManager.ExecutionResult> perToolResults =
@@ -858,6 +904,20 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         }
         maybeForceFinishOnToolError(ctx, toolCalls, results);
         return results;
+    }
+
+    /**
+     * Marks rail-supplied tool results collected during a HITL resume
+     * re-execution as real tool output so the guard pipeline processes them;
+     * the resume-window key only exists while re-executing interrupted calls.
+     *
+     * @param ctx callback context carrying the resume-window state
+     * @param message tool message about to enter the context
+     */
+    private static void markHitlResumeToolOutput(AgentCallbackContext ctx, ToolMessage message) {
+        if (ctx != null && ctx.getExtra().containsKey(InterruptConstants.RESUME_USER_INPUT_KEY)) {
+            message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+        }
     }
 
     /**
@@ -1252,25 +1312,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     public void saveInterruptionState(InterruptionState state, AgentSessionApi session) {
-        if (session != null) {
-            session.updateState(Map.of(InterruptConstants.INTERRUPTION_KEY, state));
-        }
+        ToolExecutionState.save(session, InterruptConstants.INTERRUPTION_KEY, state);
     }
 
     public InterruptionState loadInterruptionState(AgentSessionApi session) {
-        if (session == null) {
-            return null;
-        }
-        Object state = session.getState(InterruptConstants.INTERRUPTION_KEY);
+        Object state = ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY).orElse(null);
         return state instanceof InterruptionState interruptionState ? interruptionState : null;
     }
 
     public void clearInterruptionState(AgentSessionApi session) {
-        if (session != null) {
-            Map<String, Object> update = new LinkedHashMap<>();
-            update.put(InterruptConstants.INTERRUPTION_KEY, null);
-            session.updateState(update);
-        }
+        ToolExecutionState.clear(session, InterruptConstants.INTERRUPTION_KEY);
     }
 
     public Map<String, Object> buildInterruptResult(InterruptionState state) {
@@ -1292,25 +1343,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private void saveExternalToolPendingState(ExternalToolPendingState state, AgentSessionApi session) {
-        if (session != null) {
-            session.updateState(Map.of(EXTERNAL_TOOL_PENDING_KEY, state));
-        }
+        ToolExecutionState.save(session, EXTERNAL_TOOL_PENDING_KEY, state);
     }
 
     private ExternalToolPendingState loadExternalToolPendingState(AgentSessionApi session) {
-        if (session == null) {
-            return null;
-        }
-        Object state = session.getState(EXTERNAL_TOOL_PENDING_KEY);
+        Object state = ToolExecutionState.load(session, EXTERNAL_TOOL_PENDING_KEY).orElse(null);
         return state instanceof ExternalToolPendingState pendingState ? pendingState : null;
     }
 
     private void clearExternalToolPendingState(AgentSessionApi session) {
-        if (session != null) {
-            Map<String, Object> update = new LinkedHashMap<>();
-            update.put(EXTERNAL_TOOL_PENDING_KEY, null);
-            session.updateState(update);
-        }
+        ToolExecutionState.clear(session, EXTERNAL_TOOL_PENDING_KEY);
     }
 
     private Object handleExternalToolResume(ExternalToolPendingState state, Object inputs, AgentCallbackContext ctx,
@@ -1380,6 +1422,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 Object value = externalToolMessageValue(externalResult);
                 ToolMessage message = new ToolMessage(AbilityManager.buildToolMessageContent(value),
                         toolCall.getId(), toolCall.getName());
+                message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
                 context.addMessages(message).toCompletableFuture().join();
                 results.add(new AbilityManager.ExecutionResult(value, message));
                 continue;
@@ -1736,6 +1779,40 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         return text.toString();
     }
 
+    /**
+     * Fires {@link AgentCallbackEvent#ON_USER_MESSAGE} and returns the user message to admit.
+     *
+     * <p>Mirrors Python's {@code _admit_user_message}: rails see the consumed inputs as
+     * {@link UserMessageInputs} before they are joined, and may edit the part list in
+     * place. The (possibly rewritten) joined text becomes the message body. A multimodal
+     * input keeps its built message even when a rail rewrote the text part, because the
+     * parts only carry the plain-text projection.</p>
+     *
+     * @param inputs    invoke inputs
+     * @param userInput raw user input
+     * @param ctx       callback context the event fires on
+     * @param source    {@code query} or {@code resume}
+     * @return the message to write into the conversation
+     * @since 0.1.19
+     */
+    private UserMessage admitUserMessage(Object inputs, Object userInput,
+                                         AgentCallbackContext ctx, String source) {
+        String text = extractUserText(userInput);
+        UserMessageInputs messageInputs = new UserMessageInputs(text, source);
+        Object previousInputs = ctx.getInputs();
+        ctx.setInputs(messageInputs);
+        try {
+            ctx.fire(AgentCallbackEvent.ON_USER_MESSAGE);
+        } finally {
+            ctx.setInputs(previousInputs);
+        }
+        String joined = String.join("\n", messageInputs.getParts());
+        if (joined.equals(text) || isMultimodalContentInput(inputs, userInput)) {
+            return buildEntryUserMessage(inputs, userInput);
+        }
+        return new UserMessage(joined);
+    }
+
     private UserMessage buildEntryUserMessage(Object inputs, Object userInput) {
         if (!isMultimodalContentInput(inputs, userInput)) {
             return new UserMessage(extractUserText(userInput));
@@ -2044,13 +2121,17 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
      * structured message with {@code content}, or a {@link BaseMessage}), a
      * plain string, a multimodal content block list, or a {@link BaseMessage}
      * instance. Structured shapes share one dispatch point with the streaming
-     * entry because {@code stream} delegates here.</p>
+     * entry because {@code stream} delegates here. Map inputs may carry an
+     * optional non-blank string {@code execution_id}, which selects that
+     * execution's pending state; omitting it clears a reused session binding.
+     * Non-Map inputs retain that binding only while the execution has pending
+     * tool state to resume; otherwise they use the original unscoped behavior.
      *
      * @param inputs agent input; see the accepted shapes above
      * @param session target session; {@code null} creates a temporary one
      * @param kwargs extra invoke options such as {@code _streaming}
      * @return invocation result map, never {@code null}
-     * @throws IllegalArgumentException when the input shape is not accepted
+     * @throws IllegalArgumentException when the input shape or execution identity is not accepted
      * @throws com.openjiuwen.core.common.exception.BaseError with
      *         {@code details.reason} such as {@code CONTENT_INVALID} or
      *         {@code SOURCE_UNRESOLVED} when structured input violates the
@@ -2086,14 +2167,55 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             activeSession.preRun(inputs instanceof Map<?, ?> ? Map.of("inputs", inputs) : Map.of());
             needCleanup = true;
         }
-        return innerInvoke(
-                activeSession,
-                inputs,
-                query,
-                needCleanup,
-                conversationId,
-                kwargs
-        );
+        if (!(inputs instanceof Map) && !hasPendingToolState(activeSession)) {
+            activeSession.withExecutionScope(null);
+        }
+        if (inputs instanceof Map<?, ?> map) {
+            activeSession.withExecutionScope(executionId(map));
+        }
+        try {
+            return innerInvoke(
+                    activeSession,
+                    inputs,
+                    query,
+                    needCleanup,
+                    conversationId,
+                    kwargs
+            );
+        } finally {
+            if (!(inputs instanceof Map) && !hasPendingToolState(activeSession)) {
+                activeSession.withExecutionScope(null);
+            }
+        }
+    }
+
+    /**
+     * Keep non-Map resumptions attached only while their execution has real pending tool state.
+     *
+     * @param session invocation session
+     * @return whether this execution still has tool state to resume
+     */
+    private static boolean hasPendingToolState(AgentSessionApi session) {
+        return ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY).isPresent()
+                || ToolExecutionState.load(session, EXTERNAL_TOOL_PENDING_KEY).isPresent();
+    }
+
+    /**
+     * Resolve the optional execution identity at the public invocation boundary.
+     *
+     * @param inputs invoke input map
+     * @return execution identity, or {@code null} when absent so a reused session is unscoped
+     * @throws IllegalArgumentException when the supplied identity is null, blank, or not a string
+     */
+    private static String executionId(Map<?, ?> inputs) {
+        if (!inputs.containsKey("execution_id")) {
+            return null;
+        }
+        Object value = inputs.get("execution_id");
+        if (!(value instanceof String executionId) || executionId.isBlank()) {
+            throw new IllegalArgumentException("execution_id must be a non-blank string");
+        }
+        return executionId;
     }
 
     /**
@@ -2333,7 +2455,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     startIteration = popInt(ctx.getExtra(), InterruptConstants.RESUME_START_ITERATION_KEY, 0);
                 } else if (interruptionState instanceof InterruptionState workflowState) {
                     ctx.enterIteration(workflowState.getIteration());
-                    context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                    context.addMessages(admitUserMessage(inputs, userInput, ctx,
+                            UserMessageInputs.SOURCE_RESUME)).toCompletableFuture().join();
                     Object resumeResult = handleResume(interruptionState, userInput, ctx, context, session,
                             invokeInputs);
                     if (resumeResult == null) {
@@ -2341,7 +2464,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     }
                 }
             } else {
-                context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                context.addMessages(admitUserMessage(inputs, userInput, ctx,
+                        UserMessageInputs.SOURCE_QUERY)).toCompletableFuture().join();
             }
 
             if (invokeInputs.getResult() == null) {

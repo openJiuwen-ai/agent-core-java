@@ -12,75 +12,128 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 /**
- * Three-state trusted declaration on {@link ToolCard}.
+ * Trusted declaration on {@link ToolCard}: the card-side verdict
+ * {@code getTrusted()} plus the JSON boundary rules.
  *
- * <p>Verifies the null/TRUE/FALSE states, JSON round-trip compatibility with
- * legacy cards that carry no trusted field, and equals/hashCode coverage of
- * the new field.</p>
+ * <p>Card-side verdict: undeclared or declared TRUE → no veto; declared
+ * FALSE or declared without a value → hard veto. JSON boundary: an absent
+ * key never invokes the setter (undeclared); a present key with any value
+ * (null included) declares the attribute. Round-trip and equals coverage
+ * included.</p>
  */
 class ToolCardTrustedTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Test
-    void trusted_default_isUndeclared() {
+    void trusted_defaultUndeclared_cardDoesNotVeto() {
         ToolCard card = ToolCard.builder().id("t1").name("read_file").description("reads").build();
 
-        assertThat(card.getTrusted()).isNull();
+        assertThat(card.getTrusted()).isTrue();
     }
 
     @Test
-    void trusted_setterAndBuilder_coverThreeStates() {
-        ToolCard undeclared = ToolCard.builder().id("t1").name("a").description("d").build();
-        ToolCard trusted = ToolCard.builder().id("t2").name("b").description("d").trusted(Boolean.TRUE).build();
-        ToolCard distrusted = ToolCard.builder().id("t3").name("c").description("d").trusted(Boolean.FALSE).build();
-
-        assertThat(undeclared.getTrusted()).isNull();
-        assertThat(trusted.getTrusted()).isTrue();
-        assertThat(distrusted.getTrusted()).isFalse();
-
-        ToolCard setterCard = ToolCard.builder().id("t4").name("e").description("d").build();
-        setterCard.setTrusted(Boolean.FALSE);
-        assertThat(setterCard.getTrusted()).isFalse();
+    void trusted_builderTrueFalseAndEmpty_coverVerdict() {
+        assertThat(builderCard(Boolean.TRUE).getTrusted()).isTrue();
+        assertThat(builderCard(Boolean.FALSE).getTrusted()).isFalse();
+        assertThat(builderCard(null).getTrusted()).isFalse();
     }
 
     @Test
-    void trusted_serialization_omitsFieldWhenNull() throws Exception {
-        ToolCard card = ToolCard.builder().id("t1").name("read_file").description("d")
-                .inputParams(Map.of()).build();
+    void trusted_setterMarksDeclared_emptyValueVetoes() {
+        ToolCard card = ToolCard.builder().id("t1").name("a").description("d").build();
+        card.setTrusted(null);
 
-        String json = MAPPER.writeValueAsString(card);
-
-        assertThat(json).doesNotContain("trusted");
+        assertThat(card.getTrusted()).isFalse();
     }
 
     @Test
-    void trusted_serialization_writesExplicitValues() throws Exception {
-        ToolCard card = ToolCard.builder().id("t1").name("web_search").description("d")
-                .trusted(Boolean.TRUE).inputParams(Map.of()).build();
-
-        String json = MAPPER.writeValueAsString(card);
-
-        assertThat(json).contains("\"trusted\":true");
-        ToolCard restored = MAPPER.readValue(json, ToolCard.class);
-        assertThat(restored.getTrusted()).isTrue();
-    }
-
-    @Test
-    void trusted_legacyJson_withoutField_deserializesToNull() throws Exception {
+    void trusted_jsonAbsentKey_staysUndeclared() throws Exception {
         String legacyJson = "{\"id\":\"t1\",\"name\":\"legacy_tool\",\"description\":\"d\"}";
 
         ToolCard card = MAPPER.readValue(legacyJson, ToolCard.class);
 
-        assertThat(card.getTrusted()).isNull();
+        assertThat(card.getTrusted()).isTrue();
     }
 
     @Test
-    void trusted_explicitFalse_roundTrips() throws Exception {
+    void trusted_jsonExplicitNull_declaredEmptyVetoes() throws Exception {
+        String json = "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trusted\":null}";
+
+        ToolCard card = MAPPER.readValue(json, ToolCard.class);
+
+        assertThat(card.getTrusted()).isFalse();
+    }
+
+    @Test
+    void trusted_jsonBlankText_declaredEmptyVetoes() throws Exception {
+        String json = "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trusted\":\"\"}";
+
+        ToolCard card = MAPPER.readValue(json, ToolCard.class);
+
+        assertThat(card.getTrusted()).isFalse();
+    }
+
+    @Test
+    void trusted_jsonDeclaredEmpty_survivesRoundTrip() throws Exception {
+        ToolCard card = MAPPER.readValue(
+                "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trusted\":null}", ToolCard.class);
+        assertThat(card.getTrusted()).isFalse();
+
+        String json = MAPPER.writeValueAsString(card);
+
+        // The declaration rides the trustedDeclared key; the veto survives.
+        assertThat(json).contains("\"trustedDeclared\":true");
+        assertThat(json).doesNotContain("\"trusted\":");
+        ToolCard restored = MAPPER.readValue(json, ToolCard.class);
+        assertThat(restored.getTrusted()).isFalse();
+    }
+
+    @Test
+    void trusted_jsonFlagAlone_marksDeclaredEmpty() throws Exception {
+        ToolCard card = MAPPER.readValue(
+                "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trustedDeclared\":true}",
+                ToolCard.class);
+
+        assertThat(card.getTrusted()).isFalse();
+    }
+
+    @Test
+    void trusted_jsonContradictoryKeys_keepVeto() throws Exception {
+        // "trusted": false declares (the setter flips the flag); the false
+        // flag key cannot remove it — OR semantics, order independent.
+        ToolCard card = MAPPER.readValue(
+                "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trusted\":false,"
+                        + "\"trustedDeclared\":false}", ToolCard.class);
+
+        assertThat(card.getTrusted()).isFalse();
+    }
+
+    @Test
+    void trusted_jsonExplicitValues_mapToVerdict() throws Exception {
+        ToolCard trusted = MAPPER.readValue(jsonWith("true"), ToolCard.class);
+        ToolCard distrusted = MAPPER.readValue(jsonWith("false"), ToolCard.class);
+
+        assertThat(trusted.getTrusted()).isTrue();
+        assertThat(distrusted.getTrusted()).isFalse();
+    }
+
+    @Test
+    void trusted_serialization_omitsUndeclaredWritesExplicit() throws Exception {
+        ToolCard undeclared = ToolCard.builder().id("t1").name("a").description("d")
+                .inputParams(Map.of()).build();
+        ToolCard trusted = ToolCard.builder().id("t1").name("b").description("d")
+                .trusted(Boolean.TRUE).inputParams(Map.of()).build();
+
+        assertThat(MAPPER.writeValueAsString(undeclared)).doesNotContain("trusted");
+        assertThat(MAPPER.writeValueAsString(trusted)).contains("\"trusted\":true");
+    }
+
+    @Test
+    void trusted_explicitValues_roundTrip() throws Exception {
         ToolCard card = ToolCard.builder().id("t1").name("web_search").description("d")
                 .trusted(Boolean.FALSE).inputParams(Map.of()).build();
 
-        String json = MAPPER.writeValueAsString(card);
-        ToolCard restored = MAPPER.readValue(json, ToolCard.class);
+        ToolCard restored = MAPPER.readValue(MAPPER.writeValueAsString(card), ToolCard.class);
 
         assertThat(restored.getTrusted()).isFalse();
         assertThat(restored).isEqualTo(card);
@@ -88,15 +141,24 @@ class ToolCardTrustedTest {
 
     @Test
     void trusted_participatesInEquals() {
-        ToolCard left = ToolCard.builder().id("t1").name("a").description("d")
-                .trusted(Boolean.TRUE).inputParams(Map.of()).build();
-        ToolCard right = ToolCard.builder().id("t1").name("a").description("d")
-                .trusted(Boolean.FALSE).inputParams(Map.of()).build();
-        ToolCard same = ToolCard.builder().id("t1").name("a").description("d")
+        ToolCard undeclared = ToolCard.builder().id("t1").name("a").description("d")
+                .inputParams(Map.of()).build();
+        ToolCard declaredEmpty = ToolCard.builder().id("t1").name("a").description("d")
+                .trusted(null).inputParams(Map.of()).build();
+        ToolCard declaredTrue = ToolCard.builder().id("t1").name("a").description("d")
                 .trusted(Boolean.TRUE).inputParams(Map.of()).build();
 
-        assertThat(left).isNotEqualTo(right);
-        assertThat(left).isEqualTo(same);
-        assertThat(left.hashCode()).isEqualTo(same.hashCode());
+        assertThat(undeclared).isNotEqualTo(declaredEmpty);
+        assertThat(declaredEmpty).isNotEqualTo(declaredTrue);
+        assertThat(undeclared).isEqualTo(ToolCard.builder().id("t1").name("a").description("d")
+                .inputParams(Map.of()).build());
+    }
+
+    private static ToolCard builderCard(Boolean trusted) {
+        return ToolCard.builder().id("t1").name("a").description("d").trusted(trusted).build();
+    }
+
+    private static String jsonWith(String trustedValue) {
+        return "{\"id\":\"t1\",\"name\":\"web_search\",\"description\":\"d\",\"trusted\":" + trustedValue + "}";
     }
 }

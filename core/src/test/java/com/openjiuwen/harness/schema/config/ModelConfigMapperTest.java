@@ -109,4 +109,34 @@ class ModelConfigMapperTest {
         assertThat(client.getSslCert()).isEqualTo("test-cert");
         assertThat(client.getHeaders()).containsEntry("X-Test", "value");
     }
+
+    @Test
+    void toClientConfig_mapsHistoryReasoningSwitchAliases() {
+        ModelClientConfig camelCase = ModelConfigMapper.toClientConfig(Map.of(
+                "client_provider", "openai",
+                "api_key", "test-key",
+                "api_base", "https://model.example.com/v1",
+                "excludeHistoryReasoningContent", true)).orElseThrow();
+        assertThat(camelCase.shouldExcludeHistoryReasoningContent()).isTrue();
+
+        ModelClientConfig snakeCase = ModelConfigMapper.toClientConfig(Map.of(
+                "client_provider", "openai",
+                "api_key", "test-key",
+                "api_base", "https://model.example.com/v1",
+                "exclude_history_reasoning_content", true)).orElseThrow();
+        assertThat(snakeCase.shouldExcludeHistoryReasoningContent()).isTrue();
+
+        ModelClientConfig includeAlias = ModelConfigMapper.toClientConfig(Map.of(
+                "client_provider", "openai",
+                "api_key", "test-key",
+                "api_base", "https://model.example.com/v1",
+                "include_history_reasoning_content", false)).orElseThrow();
+        assertThat(includeAlias.shouldExcludeHistoryReasoningContent()).isTrue();
+
+        ModelClientConfig keepDefault = ModelConfigMapper.toClientConfig(Map.of(
+                "client_provider", "openai",
+                "api_key", "test-key",
+                "api_base", "https://model.example.com/v1")).orElseThrow();
+        assertThat(keepDefault.shouldExcludeHistoryReasoningContent()).isFalse();
+    }
 }

@@ -141,11 +141,6 @@ public final class InterruptRailSupport {
         if (message == null) {
             message = new ToolMessage(String.valueOf(decision.toolResult()), toolCall.getId(), toolCall.getName());
         }
-        Map<String, Object> interruptMetadata = message.getMetadata() == null
-                ? new java.util.LinkedHashMap<>() : new java.util.LinkedHashMap<>(message.getMetadata());
-        interruptMetadata.put(
-                com.openjiuwen.core.context.processor.guard.ToolResultGuardProcessor.FRAMEWORK_GENERATED_KEY, true);
-        message.setMetadata(interruptMetadata);
         inputs.setToolMsg(message);
     }
 }

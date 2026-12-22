@@ -7,7 +7,11 @@ package com.openjiuwen.harness.subagents;
 import com.openjiuwen.core.context.schema.ContextEngineConfig;
 import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillRepository;
+import com.openjiuwen.core.singleagent.skills.repository.SkillSandboxConfig;
 import com.openjiuwen.core.sysop.SysOperation;
+import com.openjiuwen.harness.rails.SysOperationRail;
+import com.openjiuwen.harness.rails.skills.SkillUseRail;
 import com.openjiuwen.harness.schema.config.DeepAgentConfig;
 import com.openjiuwen.harness.security.ToolPermissionHost;
 
@@ -98,6 +102,9 @@ public class SubAgentConfig {
      */
     private List<String> skillDirectories = new ArrayList<>();
     @Builder.Default
+    private List<RemoteSkillRepository> remoteSkillRepositories = List.of();
+    private SkillSandboxConfig skillSandbox;
+    @Builder.Default
     private String skillMode = "all";
     @Builder.Default
     /**
@@ -167,10 +174,21 @@ public class SubAgentConfig {
      * @since 0.1.7
      */
     public DeepAgentConfig toDeepAgentConfig() {
+        List<Object> childRails = new ArrayList<>();
+        for (Object rail : rails) {
+            if (rail instanceof SkillUseRail skillsRail) {
+                childRails.add(skillsRail.copyForSubagent());
+            } else if (skillSandbox != null && rail instanceof SysOperationRail toolsRail) {
+                childRails.add(toolsRail.copyForSubagent());
+            } else {
+                childRails.add(rail);
+            }
+        }
         return DeepAgentConfig.builder().systemPrompt(systemPrompt).maxIterations(maxIterations)
                 .maxParallelToolCalls(maxParallelToolCalls)
                 .isTaskLoopEnabled(isTaskLoopEnabled).language(language).tools(new ArrayList<>(tools))
-                .rails(new ArrayList<>(rails)).mcps(new ArrayList<>(mcps)).subagents(new ArrayList<>(subagents))
+                .remoteSkillRepositories(List.copyOf(remoteSkillRepositories)).skillSandbox(skillSandbox)
+                .rails(childRails).mcps(new ArrayList<>(mcps)).subagents(new ArrayList<>(subagents))
                 .skillDirectories(new ArrayList<>(skillDirectories)).skillMode(skillMode)
                 .skills(new ArrayList<>(skills)).enableSkillDiscovery(enableSkillDiscovery).model(model)
                 .backend(backend)

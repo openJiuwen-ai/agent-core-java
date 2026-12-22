@@ -6,13 +6,19 @@ package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.exception.StatusCode;
+import com.openjiuwen.core.sysop.BaseShellOperation;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
+import com.openjiuwen.core.sysop.result.ExecuteCmdBackgroundData;
+import com.openjiuwen.core.sysop.result.ExecuteCmdBackgroundResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdChunkData;
 import com.openjiuwen.core.sysop.result.ExecuteCmdData;
 import com.openjiuwen.core.sysop.result.ExecuteCmdResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdStreamResult;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxLifecycleProvider;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJob;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
 import com.openjiuwen.core.sysop.sandbox.providers.BaseShellProvider;
 
 import java.util.ArrayList;
@@ -20,6 +26,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 
 /**
@@ -28,7 +36,7 @@ import java.util.concurrent.Flow;
  */
 public class JiuwenBoxShellProvider extends BaseShellProvider implements SandboxLifecycleProvider {
 
-    private static final java.util.concurrent.Executor IO_EXECUTOR =
+    private static final Executor IO_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("jiuwenbox-shell-provider-io", true);
 
     private final JiuwenBoxProviderSupport.ProviderState state;
@@ -51,6 +59,154 @@ public class JiuwenBoxShellProvider extends BaseShellProvider implements Sandbox
     @Override
     public CompletableFuture<Void> deleteSandbox(String sandboxId) {
         return state.deleteSandbox(sandboxId, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> describeSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.describe(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> startSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.startAndAwait(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> stopSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.stopSandbox(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> restartSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.restartAndAwait(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    /**
+     * Launches a background command through {@code POST /exec_background}.
+     *
+     * <p>{@code grace} is inherited from the shared shell contract, where the local provider
+     * waits that long to detect an early failure. The jiuwenbox service has no such
+     * handshake, so {@code grace} is ignored in sandbox mode: it neither delays the response
+     * nor bounds the lifetime of the background job. Callers must rely on job status queries
+     * ({@link #getBackgroundJob(String)}) to detect failures.</p>
+     *
+     * @param command command line executed inside the sandbox
+     * @param cwd working directory, {@code null} or {@code .} means the sandbox default
+     * @param environment extra environment variables, or {@code null}
+     * @param grace early-failure window, ignored by the sandbox backend
+     * @param shellType requested shell type, ignored by the sandbox backend
+     * @return a future completed with the job id and redirect flags
+     */
+    public CompletableFuture<ExecuteCmdBackgroundResult> executeCmdBackground(
+            String command,
+            String cwd,
+            Map<String, String> environment,
+            double grace,
+            BaseShellOperation.ShellType shellType) {
+        return CompletableFuture.supplyAsync(() -> {
+            if (command == null || command.isBlank()) {
+                return JiuwenBoxProviderSupport.buildShellErrorResult(
+                        "execute_cmd_background",
+                        "command can not be empty",
+                        ExecuteCmdBackgroundResult.class);
+            }
+            try {
+                SandboxBackgroundJob job = state.execBackground(
+                        command, cwd, environment, null);
+                ExecuteCmdBackgroundData data = ExecuteCmdBackgroundData.builder()
+                        .command(command)
+                        .cwd(cwd == null ? "." : cwd)
+                        .jobId(job.jobId())
+                        .pid(job.pid() == null ? null : job.pid().intValue())
+                        .isStarted(job.isStarted())
+                        .isStdoutRedirected(job.isStdoutRedirected())
+                        .isStderrRedirected(job.isStderrRedirected())
+                        .build();
+                return new ExecuteCmdBackgroundResult(
+                        StatusCode.SUCCESS.getCode(), StatusCode.SUCCESS.getErrmsg(), data);
+            } catch (Exception exception) {
+                return JiuwenBoxProviderSupport.buildShellErrorResult(
+                        "execute_cmd_background",
+                        exception.getMessage(),
+                        ExecuteCmdBackgroundResult.class);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    /**
+     * Returns the state of one background job.
+     *
+     * @param jobId provider job ID
+     * @return a future completed with the job snapshot
+     * @since 0.1.19
+     */
+    public CompletableFuture<SandboxBackgroundJob> getBackgroundJob(String jobId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.getBackgroundJob(jobId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    /**
+     * Lists background jobs of the current sandbox.
+     *
+     * @param isRunningOnly when {@code true}, only running jobs are returned
+     * @return a future completed with the job snapshots
+     * @since 0.1.19
+     */
+    public CompletableFuture<List<SandboxBackgroundJob>> listBackgroundJobs(Boolean isRunningOnly) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.listBackgroundJobs(Boolean.TRUE.equals(isRunningOnly));
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    /**
+     * Requests termination of one background job.
+     *
+     * @param jobId provider job ID
+     * @param signal POSIX signal number, defaults to 15 when not positive
+     * @return a future completed with the kill result
+     * @since 0.1.19
+     */
+    public CompletableFuture<SandboxKillJobResult> killBackgroundJob(String jobId, Integer signal) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.killBackgroundJob(jobId, signal);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
     }
 
     @Override

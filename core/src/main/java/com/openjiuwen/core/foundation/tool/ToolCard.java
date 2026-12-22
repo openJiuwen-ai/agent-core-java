@@ -4,7 +4,9 @@
 
 package com.openjiuwen.core.foundation.tool;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.openjiuwen.core.common.schema.BaseCard;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
 
@@ -32,14 +34,28 @@ public class ToolCard extends BaseCard {
     /**
      * Trust declaration for tool-result guarding.
      *
-     * <p>Three states: {@code null} = undeclared (results enter the guard
-     * pipeline), {@code TRUE} = trusted (results pass through unmodified),
-     * {@code FALSE} = explicitly distrusted (results are sanitized and
-     * wrapped). Serialized JSON omits the field when null, so legacy cards
-     * without the field stay undeclared and existing serialization output
-     * is unchanged.</p>
+     * <p>Three internal states: {@code null} = undeclared, {@code TRUE} =
+     * exemption application (still needs a host-allowlist hit — dual
+     * validation), {@code FALSE} = explicitly distrusted (hard veto). A
+     * declared value of null (a present JSON key without a value, or an
+     * explicit programmatic empty declaration) is a declaration without a
+     * value and reads as FALSE. The raw declaration is bound to the JSON
+     * field directly; code consumers read the card-side verdict via
+     * {@link #getTrusted()}.</p>
      */
+    @JsonProperty("trusted")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean isTrusted;
+
+    /**
+     * Whether the trusted attribute was ever declared (setter invoked or
+     * trustedDeclared key read). Serialized under {@code trustedDeclared}
+     * only when true; the JSON binding is one-way — a declaration can be
+     * added, never removed, so contradictory keys cannot disarm a veto.
+     */
+    @JsonProperty("trustedDeclared")
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean isTrustedDeclared;
 
     /**
      * Whether the tool can be unloaded while the process keeps running.
@@ -151,23 +167,45 @@ public class ToolCard extends BaseCard {
     }
 
     /**
-     * Returns the trust declaration for tool-result guarding.
+     * Sets the trust declaration for tool-result guarding. Every invocation
+     * marks the attribute declared: an empty value (null) is a declaration
+     * without a value, not an undeclared card. An absent JSON key never
+     * invokes this setter, so legacy cards without the field stay undeclared.
      *
-     * @return {@code null} = undeclared, {@code TRUE} = trusted (exempt),
-     *         {@code FALSE} = explicitly distrusted
+     * @param isTrusted declaration value; {@code null} = declared without a value
      */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public Boolean getTrusted() {
-        return isTrusted;
+    @JsonProperty("trusted")
+    public void setTrusted(Boolean isTrusted) {
+        this.isTrusted = isTrusted;
+        this.isTrustedDeclared = true;
     }
 
     /**
-     * Sets the trust declaration for tool-result guarding.
+     * JSON binding of the declaration flag. Package private on purpose:
+     * external code has no business flipping it, Jackson reaches it through
+     * the annotation. One-way (OR) semantics — the declaration survives
+     * contradictory key pairs and key order.
      *
-     * @param isTrusted three-state declaration; {@code null} keeps the card undeclared
+     * @param isDeclared declaration flag carried by the trustedDeclared key
      */
-    public void setTrusted(Boolean isTrusted) {
-        this.isTrusted = isTrusted;
+    @JsonProperty("trustedDeclared")
+    void setTrustedDeclared(boolean isDeclared) {
+        this.isTrustedDeclared = this.isTrustedDeclared || isDeclared;
+    }
+
+    /**
+     * Returns the card-side verdict for the guard pipeline: {@code true} =
+     * the declaration does not veto (undeclared, or declared TRUE — both
+     * still need the host-allowlist hit), {@code false} = hard veto
+     * (declared FALSE, or declared without a value). Hosts consume this
+     * verdict through their trusted lookup; the raw declaration is bound to
+     * the trusted JSON field only and has no code-level read accessor.
+     *
+     * @return whether the declaration side passes
+     */
+    @JsonIgnore
+    public boolean getTrusted() {
+        return !isTrustedDeclared || Boolean.TRUE.equals(isTrusted);
     }
 
     /**
@@ -331,6 +369,7 @@ public class ToolCard extends BaseCard {
                 && isStateless == toolCard.isStateless
                 && isIdempotent == toolCard.isIdempotent
                 && Objects.equals(isTrusted, toolCard.isTrusted)
+                && isTrustedDeclared == toolCard.isTrustedDeclared
                 && isUnloadable() == toolCard.isUnloadable()
                 && isReloadable() == toolCard.isReloadable()
                 && Objects.equals(pluginId, toolCard.pluginId);
@@ -344,7 +383,7 @@ public class ToolCard extends BaseCard {
     @Override
     public int hashCode() {
         return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent,
-                isTrusted, isUnloadable(), isReloadable(), pluginId);
+                isTrusted, isTrustedDeclared, isUnloadable(), isReloadable(), pluginId);
     }
 
     /**
@@ -366,6 +405,7 @@ public class ToolCard extends BaseCard {
         private Boolean isStateless;
         private Boolean isIdempotent;
         private Boolean isTrusted;
+        private boolean isTrustedDeclared;
         private Boolean unloadable;
         private Boolean reloadable;
         private String pluginId;
@@ -437,13 +477,16 @@ public class ToolCard extends BaseCard {
         }
 
         /**
-         * Declares tool-result trust for the guard pipeline.
+         * Declares tool-result trust for the guard pipeline. Invoking this
+         * method marks the attribute declared; a {@code null} argument is a
+         * declaration without a value and lands as a hard veto.
          *
-         * @param isTrusted three-state declaration ({@code null} = undeclared)
+         * @param isTrusted declaration value; {@code null} = declared without a value
          * @return this builder
          */
         public Builder trusted(Boolean isTrusted) {
             this.isTrusted = isTrusted;
+            this.isTrustedDeclared = true;
             return this;
         }
 
@@ -495,7 +538,7 @@ public class ToolCard extends BaseCard {
             if (isIdempotent != null) {
                 card.setIdempotent(isIdempotent);
             }
-            if (isTrusted != null) {
+            if (isTrustedDeclared) {
                 card.setTrusted(isTrusted);
             }
             if (unloadable != null) {

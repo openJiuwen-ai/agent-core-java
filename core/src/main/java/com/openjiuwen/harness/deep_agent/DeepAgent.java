@@ -65,7 +65,9 @@ import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
+import com.openjiuwen.core.singleagent.skills.repository.SkillSandboxTarget;
 import com.openjiuwen.core.sysop.Cwd;
+import com.openjiuwen.core.sysop.SysOperation;
 import com.openjiuwen.core.sysop.cwd.CwdContext;
 import com.openjiuwen.auto_harness.infra.RuntimeExtensionLoader;
 import com.openjiuwen.auto_harness.schema.RuntimeExtensionArtifact;
@@ -126,6 +128,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -1465,6 +1468,7 @@ public class DeepAgent implements AutoCloseable {
         Map<String, Object> normalized = new LinkedHashMap<>(inputs);
         normalized.putIfAbsent("conversation_id", card.getName() + "_session");
         normalized.putIfAbsent("query", "");
+        bindExecutionScope(normalized, session);
         return withDeepAgentInvokeLifecycle(normalized, () -> invokeInternal(normalized, session));
     }
 
@@ -1759,6 +1763,7 @@ public class DeepAgent implements AutoCloseable {
         if (config.isEnableTaskLoop() && !resumeInput) {
             normalized.put("_collect_inner_stream", true);
         }
+        bindExecutionScope(normalized, session);
         DeepAgentSession effectiveSession = newEffectiveSession(normalized, session, streamModes);
         applyEffectiveTenant(effectiveSession, session);
         if (session != null) {
@@ -1933,10 +1938,15 @@ public class DeepAgent implements AutoCloseable {
             return;
         }
         String output = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-        session.writeStream(new OutputSchema("error", index, Map.of(
-                "output", output,
-                "result_type", "error"
-        )));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("output", output);
+        payload.put("result_type", "error");
+        if (error instanceof SessionBusyException) {
+            // Retryable concurrency conflict: keep a machine-readable signal on the stream
+            // error frame, mirroring the typed exception the invoke path surfaces.
+            payload.put("error_type", "session_busy");
+        }
+        session.writeStream(new OutputSchema("error", index, payload));
     }
 
     private void finishStreamSession(DeepAgentSession effectiveSession, AgentSessionApi session) {
@@ -2494,7 +2504,7 @@ public class DeepAgent implements AutoCloseable {
         }
         String sessionId = session.getSessionId();
         if (!activeTaskLoopSessions.add(sessionId)) {
-            throw new IllegalStateException("Task loop already active for session: " + sessionId);
+            throw new SessionBusyException(sessionId);
         }
         try {
             taskScheduler.getSessions().put(sessionId, session);
@@ -2757,7 +2767,7 @@ public class DeepAgent implements AutoCloseable {
                 sessionEnvs(session),
                 card,
                 List.of(StreamMode.OUTPUT)
-        );
+        ).withExecutionScope(executionId(effectiveInputs));
         TenantContext ctx = sessionTenantContext(session);
         if (ctx != null && ctx.isTenantAware()) {
             innerSession.withTenantContext(ctx);
@@ -2896,10 +2906,29 @@ public class DeepAgent implements AutoCloseable {
         String requestLevelSessionId = String.valueOf(normalized.get("conversation_id"));
         Map<String, Object> envs = sessionEnvs(session);
         if (streamModes == null) {
-            return new DeepAgentSession(requestLevelSessionId, envs, card);
+            return new DeepAgentSession(requestLevelSessionId, envs, card)
+                    .withExecutionScope(executionId(normalized));
         }
         List<StreamMode> modes = streamModes.isEmpty() ? List.of(StreamMode.OUTPUT) : streamModes;
-        return new DeepAgentSession(requestLevelSessionId, envs, card, modes);
+        return new DeepAgentSession(requestLevelSessionId, envs, card, modes)
+                .withExecutionScope(executionId(normalized));
+    }
+
+    private static void bindExecutionScope(Map<String, Object> inputs, AgentSessionApi session) {
+        if (session != null) {
+            session.withExecutionScope(executionId(inputs));
+        }
+    }
+
+    private static String executionId(Map<String, Object> inputs) {
+        if (inputs == null || !inputs.containsKey("execution_id")) {
+            return null;
+        }
+        Object value = inputs.get("execution_id");
+        if (!(value instanceof String executionId) || executionId.isBlank()) {
+            throw new IllegalArgumentException("execution_id must be a non-blank string");
+        }
+        return executionId;
     }
 
     private void applyEffectiveTenant(DeepAgentSession effectiveSession, AgentSessionApi session) {
@@ -3497,7 +3526,10 @@ public class DeepAgent implements AutoCloseable {
         if (config.isEnableTaskLoop() && !containsRailType(rails, TaskCompletionRail.class)) {
             rails.add(new TaskCompletionRail());
         }
-        boolean hasSkills = (config.getSkillDirectories() != null && !config.getSkillDirectories().isEmpty())
+        boolean hasRemoteSkills = config.getRemoteSkillRepositories() != null
+                && !config.getRemoteSkillRepositories().isEmpty();
+        boolean hasSkills = hasRemoteSkills
+                || (config.getSkillDirectories() != null && !config.getSkillDirectories().isEmpty())
                 || (config.getSkills() != null && !config.getSkills().isEmpty())
                 || config.isEnableSkillDiscovery();
         if (hasSkills && !containsSkillUseRail(rails)) {
@@ -3991,6 +4023,56 @@ public class DeepAgent implements AutoCloseable {
         return resources.getSkills().getDirs().stream()
                 .map(dir -> sourceDir.resolve(dir).toAbsolutePath().normalize().toString())
                 .toList();
+    }
+
+    /**
+     * Initializes skill discovery if needed and prepares the Rail.
+     *
+     * @return completion when the Rail can use the selected skills
+     */
+    public CompletionStage<Void> prepareSkillsAsync() {
+        return prepareRemoteSkills(false);
+    }
+
+    /**
+     * Checks and installs remote changes at an application-controlled idle point.
+     *
+     * @return completion after the Rail adopts the updated selection
+     */
+    public CompletionStage<Void> refreshSkillsAsync() {
+        return prepareRemoteSkills(true);
+    }
+
+    /**
+     * Installs prepared skills in the authorized sandbox.
+     *
+     * @param target concrete sandbox authorized by the application
+     * @return completion after target files are verified
+     */
+    public CompletionStage<Void> ensureSkillsInstalledAsync(SkillSandboxTarget target) {
+        return CompletableFuture.completedStage(null).thenCompose(ignored -> {
+            ensureInitialized();
+            SkillUseRail rail = findFirstSkillUseRail();
+            return rail == null ? CompletableFuture.failedStage(new IllegalStateException("No skill Rail configured"))
+                    : rail.ensureSkillsInstalledAsync(target);
+        });
+    }
+
+    private CompletionStage<Void> prepareRemoteSkills(boolean shouldRefresh) {
+        return CompletableFuture.completedStage(null).thenCompose(ignored -> {
+            ensureInitialized();
+            SkillUseRail rail = findFirstSkillUseRail();
+            return rail == null ? CompletableFuture.completedStage(null) : rail.prepareRemoteSkills(shouldRefresh);
+        });
+    }
+
+    /**
+     * Looks up the Skill sandbox operation for the current session.
+     *
+     * @return the operation when a Skill Rail has an authorized, installed target
+     */
+    public Optional<SysOperation> currentSkillSandboxOperation() {
+        return Optional.ofNullable(findFirstSkillUseRail()).flatMap(SkillUseRail::currentSandboxOperation);
     }
 
     private SkillUseRail findFirstSkillUseRail() {

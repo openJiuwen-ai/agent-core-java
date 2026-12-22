@@ -18,8 +18,9 @@ import java.util.function.Function;
  * {@code context_processors} JSON path. {@code trustedLookup} is a code
  * object injected by the assembling host (harness rail wiring or direct
  * construction); it is excluded from JSON serialization. When the lookup is
- * absent, the matching resolution returns undeclared, which keeps the
- * fail-closed direction: no declaration means the result is guarded.</p>
+ * absent, the matching resolution returns undeclared: the host allowlist
+ * then decides the exemption alone, so an empty allowlist keeps the
+ * fail-closed direction (everything guarded).</p>
  *
  * @since 2026-12-04
  */
@@ -31,9 +32,6 @@ public class ToolResultGuardProcessorConfig {
     /** Timeout of one guard-hook invocation in milliseconds. */
     private long timeoutMs = 2000L;
 
-    /** Upper bound of scanned tool-result content; over-limit fails closed. */
-    private long maxContentBytes = 1048576L;
-
     /** Resolves a tool name to its trusted declaration; null-safe. */
     @JsonIgnore
     private Function<String, Boolean> trustedLookup;
@@ -42,7 +40,10 @@ public class ToolResultGuardProcessorConfig {
     @JsonIgnore
     private ToolResultGuardHook guardHook;
 
-    /** Host exemption allowlist (tool names); veto-only, no pardon power. */
+    /**
+     * Host exemption allowlist (tool names): decides undeclared tools alone,
+     * dual-validates {@code TRUE} declarations, never overrides {@code FALSE}.
+     */
     private List<String> trustedTools = new ArrayList<>();
 
     /**
@@ -79,27 +80,6 @@ public class ToolResultGuardProcessorConfig {
      */
     public void setTimeoutMs(long timeoutMs) {
         this.timeoutMs = timeoutMs <= 0 ? 2000L : timeoutMs;
-    }
-
-    /**
-     * Returns the content size limit of one guarded tool result.
-     *
-     * @return limit in bytes (character count approximates it); over-limit
-     *         content degrades to the fail-closed placeholder
-     */
-    public long getMaxContentBytes() {
-        return maxContentBytes;
-    }
-
-    /**
-     * Sets the content size limit of one guarded tool result (L2 §6.2):
-     * bounds the scan cost on extreme inputs; over-limit content fails
-     * closed instead of passing through unprocessed.
-     *
-     * @param maxContentBytes limit in bytes; non-positive falls back to 1 MiB
-     */
-    public void setMaxContentBytes(long maxContentBytes) {
-        this.maxContentBytes = maxContentBytes <= 0 ? 1048576L : maxContentBytes;
     }
 
     /**
@@ -149,9 +129,10 @@ public class ToolResultGuardProcessorConfig {
     }
 
     /**
-     * Sets the host exemption allowlist (double consent): exemption
-     * requires a {@code TRUE} card declaration <b>and</b> a name in this list;
-     * the list has no pardon power over {@code FALSE} or undeclared tools.
+     * Sets the host exemption allowlist: a name in this list exempts an
+     * undeclared tool on its own and completes the dual validation for a
+     * {@code TRUE} card declaration; a {@code FALSE} declaration is never
+     * exempted.
      *
      * @param trustedTools allowlist names; {@code null} clears to empty
      */

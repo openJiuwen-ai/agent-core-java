@@ -565,6 +565,12 @@ class StdioClientTest {
         }
 
         @Override
+        public long pid() {
+            // Named diagnostics in JsonRpcProcessSession thread names rely on pid().
+            return 4242L;
+        }
+
+        @Override
         public int waitFor() {
             alive = false;
             return 0;

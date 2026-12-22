@@ -6,9 +6,14 @@ package com.openjiuwen.extensions.sys_operation.sandbox.providers;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,11 +31,17 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -52,12 +63,91 @@ class AioProvidersTest {
     }
 
     @Test
+    void concurrentCallersShareOneClientAfterInitializationFailure() {
+        var attempts = new AtomicInteger();
+        var client = mock(HttpClient.class);
+        var transport = new AioProviderSupport.DefaultTransport(() -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new IllegalStateException("initialization failed");
+            }
+            return client;
+        });
+
+        assertThrows(IllegalStateException.class, transport::client);
+        IntStream.range(0, 32).parallel().forEach(i -> assertSame(client, transport.client()));
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
+    void onlyClosedSelectorInvalidatesClientWithoutReplayingTheRequest() throws Exception {
+        var original = mock(HttpClient.class);
+        var replacement = mock(HttpClient.class);
+        var creations = new AtomicInteger();
+        var transport = new AioProviderSupport.DefaultTransport(
+                () -> creations.incrementAndGet() == 1 ? original : replacement);
+        var request = HttpRequest.newBuilder(URI.create("http://sandbox.mock")).build();
+        var handler = HttpResponse.BodyHandlers.ofString();
+        var timeout = new IOException("connection timed out");
+        var closed = new IOException("send failed", new IOException("selector manager closed"));
+        when(original.send(request, handler)).thenThrow(timeout, closed);
+
+        assertSame(timeout, assertThrows(IOException.class, () -> transport.send(request, handler)));
+        assertSame(original, transport.client());
+        assertSame(closed, assertThrows(IOException.class, () -> transport.send(request, handler)));
+        assertEquals(1, creations.get());
+        transport.send(request, handler);
+        verify(replacement).send(request, handler);
+        assertEquals(2, creations.get());
+    }
+
+    @Test
+    void sharedTransportKeepsAuthenticationPerRequest() throws Exception {
+        server = startServer(exchange -> {
+            String auth = String.join(",", exchange.getRequestHeaders().getOrDefault("Authorization", List.of()));
+            writeJson(exchange, 200, Map.of("auth", auth));
+        });
+        var firstConfig = gatewayConfig();
+        firstConfig.getAuthHeaders().put("Authorization", "Bearer first");
+        var secondConfig = gatewayConfig();
+        secondConfig.getAuthHeaders().put("Authorization", "Bearer second");
+        var first = new AioProviderSupport.AioHttpClient(endpoint(), firstConfig, 5);
+        var second = new AioProviderSupport.AioHttpClient(endpoint(), secondConfig, 10);
+
+        assertEquals("Bearer first", first.postJson("v1/shell/exec", Map.of()).path("auth").asText());
+        assertEquals("Bearer second", second.postJson("v1/shell/exec", Map.of()).path("auth").asText());
+    }
+
+    @Test
     void sandboxGatewayRegistersBuiltinAioProviders() {
         new SandboxGateway();
 
         assertSame(AioFsProvider.class, SandboxRegistry.getProviderCls("aio", "fs"));
         assertSame(AioShellProvider.class, SandboxRegistry.getProviderCls("aio", "shell"));
         assertSame(AioCodeProvider.class, SandboxRegistry.getProviderCls("aio", "code"));
+    }
+
+    @Test
+    void fileWriteRequiresSuccessfulTargetPermissions() throws Exception {
+        AtomicReference<String> command = new AtomicReference<>();
+        AtomicBoolean written = new AtomicBoolean();
+        server = startServer(exchange -> {
+            if ("/v1/file/write".equals(exchange.getRequestURI().getPath())) {
+                written.set(true);
+                writeJson(exchange, 200, Map.of("bytes_written", 1));
+            } else if ("/v1/shell/exec".equals(exchange.getRequestURI().getPath()) && written.getAndSet(false)) {
+                command.set(readJson(exchange).path("command").asText());
+                writeJson(exchange, 200, Map.of("exit_code", command.get().startsWith("chmod 755 ") ? 0 : 1));
+            } else {
+                writeJson(exchange, 404, Map.of());
+            }
+        });
+        var fs = new AioFsProvider(endpoint(), gatewayConfig());
+        var script = fs.writeFile("/a b", new byte[] {1}, "bytes", false, false, false, true, "755", null, null);
+        assertEquals(0, script.join().getCode());
+        assertTrue(command.get().contains("stat -c %a -- '/a b'"));
+        var data = fs.writeFile("/data", "x", "text", false, false, false, true, "644", null, null);
+        assertNotEquals(0, data.join().getCode());
+        assertTrue(command.get().startsWith("chmod 644 "));
     }
 
     @Test

@@ -30,19 +30,21 @@ import com.openjiuwen.core.sysop.result.WriteFileData;
 import com.openjiuwen.core.sysop.result.WriteFileResult;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxLifecycleProvider;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxInfo;
 import com.openjiuwen.core.sysop.sandbox.providers.BaseFsProvider;
 
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 
 /**
@@ -51,7 +53,7 @@ import java.util.concurrent.Flow;
  */
 public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecycleProvider {
 
-    private static final java.util.concurrent.Executor IO_EXECUTOR =
+    private static final Executor IO_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("jiuwenbox-fs-provider-io", true);
 
     private final JiuwenBoxProviderSupport.ProviderState state;
@@ -74,6 +76,50 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
     @Override
     public CompletableFuture<Void> deleteSandbox(String sandboxId) {
         return state.deleteSandbox(sandboxId, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> describeSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.describe(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> startSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.startAndAwait(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> stopSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.stopSandbox(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
+    }
+
+    @Override
+    public CompletableFuture<SandboxInfo> restartSandbox(String sandboxId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return state.restartAndAwait(sandboxId);
+            } catch (Exception exception) {
+                throw new CompletionException(exception);
+            }
+        }, IO_EXECUTOR);
     }
 
     @Override
@@ -236,7 +282,8 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
                 normalizeTextContent(content, prependNewline, appendNewline)
                         .getBytes(Charset.forName(resolveEncoding(encoding))),
                 effectiveMode,
-                append);
+                append,
+                permissions);
     }
 
     @Override
@@ -261,7 +308,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
                     prependNewline,
                     appendNewline).getBytes(Charset.forName(resolveEncoding(encoding)));
         }
-        return writeInternal(path, raw, effectiveMode, append);
+        return writeInternal(path, raw, effectiveMode, append, permissions);
     }
 
     @Override
@@ -541,14 +588,23 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             String path,
             byte[] raw,
             String mode,
-            boolean append) {
+            boolean shouldAppend,
+            String permissions) {
         return CompletableFuture.supplyAsync(() -> {
             try {
+                String command = AioProviderSupport.filePermissionsCommand(path, permissions);
                 state.executeWithSandboxRetry(sandboxId -> {
-                    if (append) {
+                    if (shouldAppend) {
                         state.getClient().appendBytes(sandboxId, path, raw);
                     } else {
                         state.getClient().uploadBytes(sandboxId, path, raw);
+                    }
+                    if (!command.isEmpty()) {
+                        var result = state.getClient().exec(sandboxId, List.of("sh", "-c", command),
+                                null, null, null, null);
+                        if (JiuwenBoxProviderSupport.asInt(result.get("exit_code"), -1) != 0) {
+                            throw new IOException("Cannot apply file permissions to " + path);
+                        }
                     }
                     return null;
                 });
