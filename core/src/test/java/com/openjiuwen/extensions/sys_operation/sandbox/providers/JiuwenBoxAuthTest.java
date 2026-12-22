@@ -54,8 +54,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * UT-E-01 ~ UT-E-14: Bearer token resolution (client ctor arg &gt; {@code JIUWENBOX_API_TOKEN}),
- * config masking, and transport selection (TCP / Unix domain socket).
+ * Bearer token resolution
+ * ({@code params._ojw_auth_headers} Authorization &gt; client ctor arg &gt;
+ * {@code JIUWENBOX_API_TOKEN}), header merging, 401 handling, and transport selection (TCP /
+ * Unix domain socket).
  */
 class JiuwenBoxAuthTest {
 
@@ -86,10 +88,8 @@ class JiuwenBoxAuthTest {
 
     @Test
     void clientApiToken_sent() throws Exception {
-        Assumptions.assumeTrue(envToken() == null, "JIUWENBOX_API_TOKEN would mask the explicit token");
-
         try (JiuwenBoxClient client = new JiuwenBoxClient(baseUrl, 10, null,
-                Map.of("Authorization", "Bearer client-token"))) {
+                "client-token", Map.of())) {
             client.exec("sb-1", List.of("echo", "ok"), null, 10, null, null);
         }
 
@@ -97,18 +97,60 @@ class JiuwenBoxAuthTest {
     }
 
     @Test
-    void configApiToken_injected() throws Exception {
-        exec(config(Map.of(), "config-token", Map.of()));
+    void paramsAuthorizationHeader_injected() throws Exception {
+        exec(config(Map.of(), Map.of(JiuwenBoxProviderSupport.PARAM_AUTH_HEADERS,
+                Map.of("Authorization", "Bearer params-token"))));
 
-        assertThat(mock.authorizationHeaders).containsExactly("Bearer config-token");
+        assertThat(mock.authorizationHeaders).containsExactly("Bearer params-token");
+    }
+
+    @Test
+    void paramsAuthorization_winsOverCtorTokenAndEnv() throws Exception {
+        try (JiuwenBoxClient client = new JiuwenBoxClient(baseUrl, 10, null, "ctor-token",
+                Map.of("Authorization", "Bearer runtime-token"))) {
+            client.exec("sb-1", List.of("echo", "ok"), null, 10, null, null);
+        }
+
+        assertThat(mock.authorizationHeaders).containsExactly("Bearer runtime-token");
+    }
+
+    @Test
+    void paramsAuthorization_isCaseInsensitive() throws Exception {
+        try (JiuwenBoxClient client = new JiuwenBoxClient(baseUrl, 10, null, "ctor-token",
+                Map.of("authorization", "Bearer lower-token"))) {
+            client.exec("sb-1", List.of("echo", "ok"), null, 10, null, null);
+        }
+
+        assertThat(mock.authorizationHeaders).containsExactly("Bearer lower-token");
+    }
+
+    @Test
+    void blankParamsAuthorization_fallsBackToToken() throws Exception {
+        try (JiuwenBoxClient client = new JiuwenBoxClient(baseUrl, 10, null, "ctor-token",
+                Map.of("Authorization", "   "))) {
+            client.exec("sb-1", List.of("echo", "ok"), null, 10, null, null);
+        }
+
+        assertThat(mock.authorizationHeaders).containsExactly("Bearer ctor-token");
+    }
+
+    @Test
+    void nonAuthorizationHeadersKeepTokenFallback() throws Exception {
+        try (JiuwenBoxClient client = new JiuwenBoxClient(baseUrl, 10, null, "ctor-token",
+                Map.of("X-Api-Key", "key-1"))) {
+            client.exec("sb-1", List.of("echo", "ok"), null, 10, null, null);
+        }
+
+        assertThat(mock.authorizationHeaders).containsExactly("Bearer ctor-token");
+        assertThat(mock.apiKeys).containsExactly("key-1");
     }
 
     @Test
     void launcherApiToken_ignored() throws Exception {
-        Assumptions.assumeTrue(envToken() == null, "JIUWENBOX_API_TOKEN would provide a fallback token");
-
-        // 对齐 Python：token 只有"客户端构造入参 + 环境变量"两个来源，launcher.extra_params 不参与。
-        exec(config(Map.of("api_token", "launcher-token"), "", Map.of()));
+        Assumptions.assumeTrue(envToken() == null,
+                "JIUWENBOX_API_TOKEN would mask the absence of launcher-token");
+        // launcher.extra_params 中的 api_token 不参与鉴权；未配置环境变量时不应发送 Authorization。
+        exec(config(Map.of("api_token", "launcher-token"), Map.of()));
 
         assertThat(mock.authorizationHeaders).isEmpty();
     }
@@ -119,24 +161,52 @@ class JiuwenBoxAuthTest {
         Assumptions.assumeTrue(envToken != null,
                 "JIUWENBOX_API_TOKEN is not configured in this environment");
 
-        exec(config(Map.of(), "", Map.of()));
+        exec(config(Map.of(), Map.of()));
 
         assertThat(mock.authorizationHeaders).containsExactly("Bearer " + envToken);
     }
 
     @Test
-    void blankToken_ignored() throws Exception {
-        Assumptions.assumeTrue(envToken() == null, "JIUWENBOX_API_TOKEN would provide a fallback token");
-
-        exec(config(Map.of("api_token", "   "), "   ", Map.of()));
+    void explicitBlankToken_disablesEnvFallback() throws Exception {
+        // 对齐 Python：显式空白 token 表示"关闭"，不再回退 JIUWENBOX_API_TOKEN。
+        try (JiuwenBoxClient client = new JiuwenBoxClient(baseUrl, 10, null, "   ", Map.of())) {
+            client.exec("sb-1", List.of("echo", "ok"), null, 10, null, null);
+        }
 
         assertThat(mock.authorizationHeaders).isEmpty();
     }
 
     @Test
+    void toString_masksAuthorizationHeaders() {
+        Map<String, String> authHeaders = new LinkedHashMap<>();
+        authHeaders.put("Authorization", "Bearer top-secret");
+        Map<String, String> authQueryParams = new LinkedHashMap<>();
+        authQueryParams.put("api_key", "query-secret");
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put(JiuwenBoxProviderSupport.PARAM_AUTH_HEADERS,
+                Map.of("Authorization", "Bearer nested-secret"));
+        params.put("root_path", "/workspace");
+        SandboxGatewayConfig config = SandboxGatewayConfig.builder()
+                .authHeaders(authHeaders)
+                .authQueryParams(authQueryParams)
+                .params(params)
+                .build();
+
+        String text = config.toString();
+
+        assertThat(text).doesNotContain("top-secret", "query-secret", "nested-secret");
+        assertThat(text).contains("authHeaders={Authorization=***}");
+        assertThat(text).contains("authQueryParams={api_key=***}");
+        assertThat(text).contains("_ojw_auth_headers={Authorization=***}");
+        assertThat(text).contains("root_path=/workspace");
+    }
+
+    @Test
     void unauthorized401_noRetry() {
         mock.execStatus = 401;
-        SandboxGatewayConfig config = config(Map.of(), "bad-token", Map.of());
+        SandboxGatewayConfig config = config(Map.of(),
+                Map.of(JiuwenBoxProviderSupport.PARAM_AUTH_HEADERS,
+                        Map.of("Authorization", "Bearer bad-token")));
         ProviderState state = new ProviderState(new SandboxEndpoint(baseUrl, "sb-1"), config);
 
         assertThatThrownBy(() -> state.getClient().exec(
@@ -144,16 +214,6 @@ class JiuwenBoxAuthTest {
                 .isInstanceOfSatisfying(JiuwenBoxHttpException.class,
                         exception -> assertThat(exception.getStatusCode()).isEqualTo(401));
         assertThat(mock.execCalls.get()).isEqualTo(1);
-    }
-
-    @Test
-    void toString_masksToken() {
-        SandboxGatewayConfig withToken = config(Map.of(), "super-secret", Map.of());
-        assertThat(withToken.toString()).doesNotContain("super-secret");
-        assertThat(withToken.toString()).contains("***");
-
-        SandboxGatewayConfig blank = config(Map.of(), "  ", Map.of());
-        assertThat(blank.toString()).contains("<empty>");
     }
 
     @Test
@@ -266,8 +326,8 @@ class JiuwenBoxAuthTest {
     }
 
     /**
-     * UT-E-11: authentication headers must survive the hand-written UDS framing, so that the
-     * first-class api_token works for unix endpoints as well.
+     * UT-E-11: authentication headers must survive the hand-written UDS framing, so that
+     * runtime-injected Authorization headers work for unix endpoints as well.
      */
     @Test
     void udsAuthHeader_sent() throws Exception {
@@ -353,13 +413,12 @@ class JiuwenBoxAuthTest {
     }
 
     private SandboxGatewayConfig config(
-            Map<String, Object> extraParams, String apiToken, Map<String, Object> params) {
+            Map<String, Object> extraParams, Map<String, Object> params) {
         PreDeployLauncherConfig launcherConfig = new PreDeployLauncherConfig(baseUrl);
         launcherConfig.setSandboxType("jiuwenbox");
         launcherConfig.setExtraParams(new LinkedHashMap<>(extraParams));
         return SandboxGatewayConfig.builder()
                 .launcherConfig(launcherConfig)
-                .apiToken(apiToken)
                 .params(new LinkedHashMap<>(params))
                 .timeoutSeconds(10)
                 .build();
@@ -378,6 +437,7 @@ class JiuwenBoxAuthTest {
 
         private final AtomicInteger execCalls = new AtomicInteger();
         private final List<String> authorizationHeaders = new CopyOnWriteArrayList<>();
+        private final List<String> apiKeys = new CopyOnWriteArrayList<>();
         private volatile int execStatus = 200;
 
         private void handle(HttpExchange exchange) throws IOException {
@@ -385,6 +445,10 @@ class JiuwenBoxAuthTest {
                 String authorization = exchange.getRequestHeaders().getFirst("Authorization");
                 if (authorization != null) {
                     authorizationHeaders.add(authorization);
+                }
+                String apiKey = exchange.getRequestHeaders().getFirst("X-Api-Key");
+                if (apiKey != null) {
+                    apiKeys.add(apiKey);
                 }
                 String path = exchange.getRequestURI().getPath();
                 if ("POST".equals(exchange.getRequestMethod()) && path.endsWith("/exec")) {

@@ -1228,7 +1228,6 @@ public class SandboxGateway {
                 .isolation(config.getIsolation())
                 .launcherConfig(config.getLauncherConfig())
                 .timeoutSeconds(config.getTimeoutSeconds())
-                .apiToken(config.getApiToken())
                 .authHeaders(config.getAuthHeaders())
                 .authQueryParams(config.getAuthQueryParams())
                 .gatewayUrl(config.getGatewayUrl())
