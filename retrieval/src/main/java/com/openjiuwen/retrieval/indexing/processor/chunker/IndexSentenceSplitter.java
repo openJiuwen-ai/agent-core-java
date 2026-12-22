@@ -48,7 +48,7 @@ public class IndexSentenceSplitter extends TextSplitter {
         this.tokenizer = tokenizer;
         Integer maxTokenLength = maxLength(tokenizer);
         this.chunkSize = resolveChunkSize(chunkSize, maxTokenLength);
-        this.chunkOverlap = chunkOverlap == null || chunkOverlap == 0 ? this.chunkSize / 5 : chunkOverlap;
+        this.chunkOverlap = chunkOverlap == null ? this.chunkSize / 5 : chunkOverlap;
         this.language = language == null ? "auto" : language;
     }
 

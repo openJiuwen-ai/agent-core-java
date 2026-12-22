@@ -162,6 +162,25 @@ class TextSplitterTest {
     }
 
     @Test
+    void indexSentenceSplitterRespectsExplicitZeroOverlap() {
+        IndexSentenceSplitter splitter = new IndexSentenceSplitter(new TokenizeOnly(), 10, 0, null, "en");
+
+        assertEquals(10, splitter.getChunkSize());
+        assertEquals(0, splitter.getChunkOverlap());
+    }
+
+    @Test
+    void indexSentenceSplitterZeroOverlapProducesNonOverlappingChunks() {
+        IndexSentenceSplitter splitter = new IndexSentenceSplitter(new TokenizeOnly(), 10, 0, null, "en");
+        String text = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+        List<TextChunk> chunks = splitter.split(new Document("doc_1", text));
+
+        assertEquals(2, chunks.size());
+        assertEquals("one two three four five six seven eight nine ten", chunks.get(0).getText());
+        assertEquals("eleven twelve thirteen fourteen", chunks.get(1).getText());
+    }
+
+    @Test
     void indexSentenceSplitterResolvesChunkSizeAndSplitsDocument() {
         IndexSentenceSplitter splitter = new IndexSentenceSplitter(new TokenizeOnly(), 64, 8, null, "en");
         List<TextChunk> chunks = splitter.split(new Document("doc_1", "This is a test. This is another test."));
