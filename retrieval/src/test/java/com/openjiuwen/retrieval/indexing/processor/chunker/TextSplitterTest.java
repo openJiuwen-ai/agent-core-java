@@ -220,6 +220,62 @@ class TextSplitterTest {
         assertEquals(new HashSet<>(List.of(longSentence.split("\\s+"))), covered);
     }
 
+    @Test
+    void indexSentenceSplitterKeepsShortSentenceAfterLongSentenceSeparate() {
+        StringBuilder longSentence = new StringBuilder();
+        for (int i = 0; i < 20; i++) {
+            longSentence.append("longword").append(i).append(' ');
+        }
+        longSentence.append(". short tail.");
+        IndexSentenceSplitter splitter = new IndexSentenceSplitter(null, 10, 2, null, "en");
+
+        List<String> chunks = splitter.splitText(longSentence.toString());
+
+        assertEquals(4, chunks.size());
+        assertEquals("longword16 longword17 longword18 longword19 .", chunks.get(2));
+        assertEquals("short tail.", chunks.get(3));
+    }
+
+    @Test
+    void indexSentenceSplitterShortSentenceBeforeLongSentenceProducesNoDuplicateChunk() {
+        // 「短句在前 + 超长句在后」：flush 短句窗口后必须清空，避免收尾时重复产出短句为幽灵 chunk。
+        StringBuilder longSentence = new StringBuilder();
+        for (int i = 0; i < 20; i++) {
+            longSentence.append("w").append(i).append(' ');
+        }
+        longSentence.append('.');
+        IndexSentenceSplitter splitter = new IndexSentenceSplitter(null, 10, 2, null, "en");
+
+        List<String> chunks = splitter.splitText("Alpha beta. " + longSentence);
+
+        assertEquals(4, chunks.size());
+        assertEquals("Alpha beta.", chunks.get(0));
+        // 首尾不应出现重复的短句内容（幽灵 chunk）
+        assertEquals(1, chunks.stream().filter(c -> "Alpha beta.".equals(c)).count());
+    }
+
+    @Test
+    void indexSentenceSplitterDetectsChineseInMixedText() {
+        // 显式传 overlap=1（而非 0），使 step=4、15 字符稳定切成 4 块，
+        // 避免依赖构造函数把 chunk_overlap=0 回退为 chunkSize/5 的旧行为。
+        IndexSentenceSplitter splitter = new IndexSentenceSplitter(null, 5, 1, null, "auto");
+
+        List<String> chunks = splitter.splitText("abcdefghijklmn中");
+
+        assertEquals(4, chunks.size());
+        assertEquals("abcde", chunks.get(0));
+        assertEquals("mn中", chunks.get(3));
+    }
+
+    @Test
+    void indexSentenceSplitterDetectsChineseByFullwidthPunctuation() {
+        IndexSentenceSplitter splitter = new IndexSentenceSplitter(null, 3, 0, null, "auto");
+
+        List<String> chunks = splitter.splitText("Latin only here？？！！");
+
+        assertTrue(chunks.size() > 1);
+    }
+
     private static final class TokenizeOnly implements IndexSentenceSplitter.TokenCodec {
 
         @Override
