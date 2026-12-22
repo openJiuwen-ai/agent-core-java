@@ -58,6 +58,10 @@ public final class SlugValidator {
                         + "Allowed: letters, digits, dots, underscores, dashes.");
             }
         }
+        if (slug.contains("..") || slug.endsWith(".") || slug.endsWith(".lock")) {
+            throw new IllegalArgumentException("Slug '" + slug + "' cannot be used as a git branch name: "
+                    + "must not contain '..' or end with '.' or '.lock'");
+        }
     }
 
     /**
