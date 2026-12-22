@@ -5,9 +5,15 @@
 package com.openjiuwen.core.foundation.store.kv;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.openjiuwen.core.foundation.store.BasedKVStorePipeline;
+import java.io.InvalidClassException;
+import java.io.ObjectOutputStream;
+import java.net.URL;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -36,6 +42,20 @@ class ShelveStoreTest {
         ShelveStore reopened = new ShelveStore(dbPath.toString());
         assertThat(reopened.get("plain").join()).isEqualTo("value");
         assertThat(reopened.get("lock").join()).isEqualTo("token");
+    }
+
+    @Test
+    void rejectsDisallowedTypesDuringDeserialization() throws Exception {
+        Path dbPath = tempDir.resolve("malicious.db");
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("x", new URL("http://example.com/"));
+        try (ObjectOutputStream output = new ObjectOutputStream(Files.newOutputStream(dbPath))) {
+            output.writeObject(payload);
+        }
+
+        ShelveStore store = new ShelveStore(dbPath.toString());
+        assertThatThrownBy(() -> store.get("x").join())
+                .hasRootCauseInstanceOf(InvalidClassException.class);
     }
 
     @Test
