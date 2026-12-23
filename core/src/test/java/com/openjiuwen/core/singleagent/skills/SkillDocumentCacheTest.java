@@ -249,7 +249,9 @@ class SkillDocumentCacheTest {
         newManager().register(skillMd, false);
         int readsAfterFirst = fs.readCount();
 
-        Cwd.setTenantRoot(tempDir.resolve("other-tenant").toString());
+        // The tenant root still contains the document, so the read is allowed; only the boundary
+        // context differs, and that alone must prevent a cache hit.
+        Cwd.setTenantRoot(tempDir.toString());
         try {
             newManager().register(skillMd, false);
         } finally {
