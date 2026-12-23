@@ -13,6 +13,7 @@ import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
@@ -27,6 +28,9 @@ public final class RitsUtils {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final int MAX_ATTEMPTS = 2;
+    private static final String REASONING_EFFORT_KEY = "reasoning_effort";
+    private static final String DISABLED_REASONING_EFFORT = "none";
+    private static final String GPT6_MODEL_PREFIX = "gpt-6";
     private static volatile ResponseProvider responseProvider = RitsUtils::invokeModel;
 
     private RitsUtils() {
@@ -69,13 +73,13 @@ public final class RitsUtils {
             Map<String, Object> kwargs
     ) {
         RuntimeException lastFailure = null;
+        Map<String, Object> extraFields = buildExtraFields(modelId, kwargs);
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             try {
                 ModelRequestConfig modelConfig = ModelRequestConfig.builder()
                         .modelName(modelId)
                         .temperature(1.0d)
-                        // GPT-6.1 Terra only accepts temperature when reasoning is disabled.
-                        .extraFields(new LinkedHashMap<>(Map.of("reasoning_effort", "none")))
+                        .extraFields(new LinkedHashMap<>(extraFields))
                         .build();
                 ModelClientConfig modelClient = ModelClientConfig.builder()
                         .clientProvider("OpenAI")
@@ -100,6 +104,27 @@ public final class RitsUtils {
             }
         }
         throw lastFailure != null ? lastFailure : new RuntimeException("RITS response failed");
+    }
+
+    private static Map<String, Object> buildExtraFields(String modelId, Map<String, Object> kwargs) {
+        Map<String, Object> extraFields = new LinkedHashMap<>();
+        Object configuredEffort = kwargs == null ? null : kwargs.get(REASONING_EFFORT_KEY);
+        if (configuredEffort != null) {
+            extraFields.put(REASONING_EFFORT_KEY, configuredEffort);
+            return extraFields;
+        }
+        if (isGpt6Model(modelId)) {
+            extraFields.put(REASONING_EFFORT_KEY, DISABLED_REASONING_EFFORT);
+        }
+        return extraFields;
+    }
+
+    private static boolean isGpt6Model(String modelId) {
+        if (modelId == null) {
+            return false;
+        }
+        String normalized = modelId.trim().toLowerCase(Locale.ROOT);
+        return normalized.startsWith(GPT6_MODEL_PREFIX);
     }
 
     static void setResponseProviderForTesting(ResponseProvider provider) {

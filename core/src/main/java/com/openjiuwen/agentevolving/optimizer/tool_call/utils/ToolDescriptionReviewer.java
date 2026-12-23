@@ -31,11 +31,17 @@ public class ToolDescriptionReviewer {
 
     private final String evalModelId;
     private final String llmApiKey;
+    private final Object reasoningEffort;
     private final List<Function<?, ?>> processors;
 
     public ToolDescriptionReviewer(String evalModelId, String llmApiKey) {
+        this(evalModelId, llmApiKey, null);
+    }
+
+    public ToolDescriptionReviewer(String evalModelId, String llmApiKey, Object reasoningEffort) {
         this.evalModelId = evalModelId;
         this.llmApiKey = llmApiKey;
+        this.reasoningEffort = reasoningEffort;
         this.processors = new ArrayList<>();
     }
 
@@ -199,6 +205,9 @@ Input JSON:
         kwargs.put("verify_output", (Function<String, Object>) this::parseJsonResponse);
         kwargs.put("max_attempts", 5);
         kwargs.put("include_stop_sequence", false);
+        if (reasoningEffort != null) {
+            kwargs.put("reasoning_effort", reasoningEffort);
+        }
         return invokeRitsResponse(modelId, prompt, false, kwargs);
     }
 

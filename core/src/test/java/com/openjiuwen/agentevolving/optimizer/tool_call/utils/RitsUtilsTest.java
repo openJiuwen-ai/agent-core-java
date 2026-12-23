@@ -6,7 +6,9 @@ package com.openjiuwen.agentevolving.optimizer.tool_call.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
@@ -40,13 +42,53 @@ class RitsUtilsTest {
         assertEquals("ok", result);
         assertEquals("gpt-test", provider.modelConfig.getModelName());
         assertEquals(1.0d, provider.modelConfig.getTemperature(), 1e-9);
-        assertEquals("none", provider.modelConfig.getExtraFields().get("reasoning_effort"));
+        assertNull(provider.modelConfig.getExtraFields().get("reasoning_effort"));
         assertEquals("OpenAI", provider.modelClientConfig.getClientProvider());
         assertEquals("https://api.openai.com/v1", provider.modelClientConfig.getApiBase());
         assertEquals("key", provider.modelClientConfig.getApiKey());
         assertEquals(true, provider.modelClientConfig.isVerifySsl());
         assertEquals("developer", provider.message.getRole());
         assertEquals("hello", provider.message.getContentAsString());
+    }
+
+    @Test
+    void gpt6ModelsDisableReasoningSoTemperatureRemainsAccepted() {
+        RecordingProvider provider = new RecordingProvider("ok");
+        RitsUtils.setResponseProviderForTesting(provider);
+
+        Object result = RitsUtils.getRitsResponse("gpt-6.1-terra", "hello", "key");
+
+        assertEquals("ok", result);
+        assertEquals(1.0d, provider.modelConfig.getTemperature(), 1e-9);
+        assertEquals("none", provider.modelConfig.getExtraFields().get("reasoning_effort"));
+    }
+
+    @Test
+    void configuredReasoningEffortOverridesGpt6Default() {
+        RecordingProvider provider = new RecordingProvider("ok");
+        RitsUtils.setResponseProviderForTesting(provider);
+
+        Object result = RitsUtils.ritsResponse(
+                "gpt-6.1-terra",
+                "hello",
+                "key",
+                null,
+                false,
+                Map.of("reasoning_effort", "high")
+        );
+
+        assertEquals("ok", result);
+        assertEquals("high", provider.modelConfig.getExtraFields().get("reasoning_effort"));
+    }
+
+    @Test
+    void nonGpt6ModelsKeepRequestWithoutReasoningEffort() {
+        RecordingProvider provider = new RecordingProvider("ok");
+        RitsUtils.setResponseProviderForTesting(provider);
+
+        RitsUtils.ritsResponse("gpt-5.2", "hello", "key", null, false, Map.of());
+
+        assertTrue(provider.modelConfig.getExtraFields().isEmpty());
     }
 
     @Test
