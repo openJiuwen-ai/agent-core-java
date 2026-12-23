@@ -221,18 +221,22 @@ Input JSON:
             Class<?> ritsClass = Class.forName(
                     "com.openjiuwen.agentevolving.optimizer.tool_call.utils.RitsUtils"
             );
-            for (Method method : ritsClass.getMethods()) {
-                if (!"getRitsResponse".equals(method.getName())) {
-                    continue;
-                }
-                if (method.getParameterCount() == 6) {
-                    return method.invoke(null, modelId, prompt, llmApiKey, null, verbose, kwargs);
-                }
-                if (method.getParameterCount() == 3) {
-                    return method.invoke(null, modelId, prompt, llmApiKey);
-                }
+            Method method;
+            try {
+                method = ritsClass.getMethod(
+                        "getRitsResponse",
+                        String.class,
+                        String.class,
+                        String.class,
+                        Function.class,
+                        boolean.class,
+                        Map.class
+                );
+                return method.invoke(null, modelId, prompt, llmApiKey, null, verbose, kwargs);
+            } catch (NoSuchMethodException exception) {
+                method = ritsClass.getMethod("getRitsResponse", String.class, String.class, String.class);
+                return method.invoke(null, modelId, prompt, llmApiKey);
             }
-            throw new IllegalStateException("RitsUtils getRitsResponse method is unavailable");
         } catch (ClassNotFoundException exception) {
             throw new IllegalStateException("RitsUtils dependency is unavailable", exception);
         } catch (InvocationTargetException exception) {
