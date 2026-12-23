@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import com.openjiuwen.core.sysop.BaseFsOperation;
 import com.openjiuwen.core.sysop.Cwd;
 import com.openjiuwen.core.sysop.OperationMode;
+import com.openjiuwen.core.sysop.config.LocalWorkConfig;
 import com.openjiuwen.core.sysop.local.LocalFsOperation;
 import com.openjiuwen.core.sysop.protocal.BaseFsProtocal;
 import com.openjiuwen.core.sysop.result.ReadFileResult;
@@ -214,8 +215,49 @@ class SkillDocumentCacheTest {
     void cacheKeyFor_localAbsolutePath_returnsRealPath() throws IOException {
         Path skillMd = writeSkill(tempDir.resolve("alpha"), "Alpha skill");
 
-        assertThat(SkillDocumentCache.cacheKeyFor(fs, skillMd))
-                .contains(skillMd.toRealPath().toString());
+        SkillDocumentCache.CacheKey key = SkillDocumentCache.cacheKeyFor(fs, skillMd).orElseThrow();
+
+        assertThat(key.realPath()).isEqualTo(skillMd.toRealPath().toString());
+    }
+
+    @Test
+    void cacheKeyFor_restrictedChannel_differsFromUnrestrictedKey() throws IOException {
+        Path skillMd = writeSkill(tempDir.resolve("alpha"), "Alpha skill");
+
+        SkillDocumentCache.CacheKey unrestricted = SkillDocumentCache.cacheKeyFor(fs, skillMd).orElseThrow();
+        SkillDocumentCache.CacheKey restricted = SkillDocumentCache.cacheKeyFor(restrictedFs(), skillMd)
+                .orElseThrow();
+
+        assertThat(restricted.asMapKey()).isNotEqualTo(unrestricted.asMapKey());
+    }
+
+    @Test
+    void register_restrictedChannelAfterUnrestrictedCache_isStillDenied() throws IOException {
+        Path skillMd = writeSkill(tempDir.resolve("alpha"), "Alpha skill");
+        newManager().register(skillMd, false);
+        assertThat(SkillDocumentCache.sizeForTesting()).isEqualTo(1);
+
+        SkillManager restricted = new SkillManager(SYS_OPERATION_ID, ignored -> restrictedFs());
+
+        assertThatThrownBy(() -> restricted.register(skillMd, false)).isInstanceOf(IOException.class);
+        assertThat(restricted.getNames()).isEmpty();
+    }
+
+    @Test
+    void register_tenantRootChanged_cacheIsNotShared() throws IOException {
+        Path skillMd = writeSkill(tempDir.resolve("alpha"), "Alpha skill");
+        newManager().register(skillMd, false);
+        int readsAfterFirst = fs.readCount();
+
+        Cwd.setTenantRoot(tempDir.resolve("other-tenant").toString());
+        try {
+            newManager().register(skillMd, false);
+        } finally {
+            Cwd.clear();
+            Cwd.initCwd(tempDir.toString(), tempDir.toString(), tempDir.toString(), null);
+        }
+
+        assertThat(fs.readCount()).isEqualTo(readsAfterFirst + 1);
     }
 
     @Test
@@ -250,7 +292,7 @@ class SkillDocumentCacheTest {
     void lookup_afterFileDeleted_returnsEmptyAndEvictsEntry() throws IOException {
         Path skillMd = writeSkill(tempDir.resolve("alpha"), "Alpha skill");
         newManager().register(List.of(tempDir), true);
-        String key = SkillDocumentCache.cacheKeyFor(fs, skillMd).orElseThrow();
+        SkillDocumentCache.CacheKey key = SkillDocumentCache.cacheKeyFor(fs, skillMd).orElseThrow();
         assertThat(SkillDocumentCache.sizeForTesting()).isEqualTo(1);
 
         Files.delete(skillMd);
@@ -261,6 +303,14 @@ class SkillDocumentCacheTest {
 
     private SkillManager newManager() {
         return new SkillManager(SYS_OPERATION_ID, ignored -> fs);
+    }
+
+    private LocalFsOperation restrictedFs() {
+        LocalWorkConfig config = LocalWorkConfig.builder()
+                .restrictToSandbox(true)
+                .sandboxRoot(List.of(tempDir.resolve("sandbox-root").toString()))
+                .build();
+        return new LocalFsOperation("fs", OperationMode.LOCAL, "restricted local fs operation", config);
     }
 
     private static Path writeSkill(Path skillDir, String description) throws IOException {

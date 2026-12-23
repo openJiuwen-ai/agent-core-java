@@ -6,16 +6,20 @@ package com.openjiuwen.core.singleagent.skills;
 
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.sysop.BaseFsOperation;
+import com.openjiuwen.core.sysop.Cwd;
+import com.openjiuwen.core.sysop.config.LocalWorkConfig;
 import com.openjiuwen.core.sysop.local.LocalFsOperation;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 /**
  * Process-level cache of parsed skill documents, keyed by the real path of a SKILL.md file.
@@ -30,6 +34,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * overrides {@code readFile} with different semantics is validated the same way, so such a
  * subclass must not serve content that differs from the host file.</p>
  *
+ * <p>Boundary safety: a cache hit skips the channel's own sandbox and tenant checks, so the key
+ * also carries the boundary context (tenant root and effective sandbox roots). An entry written
+ * by an unrestricted channel is therefore never served to a restricted channel or another
+ * tenant, and such a channel still performs its own validation on the read path.</p>
+ *
  * @since 0.1.19
  */
 final class SkillDocumentCache {
@@ -38,6 +47,10 @@ final class SkillDocumentCache {
     private static final int DEFAULT_MAX_ENTRIES = 512;
 
     private static final int MAX_CACHED_DESCRIPTION_CHARS = 64 * 1024;
+
+    private static final String KEY_SEPARATOR = "\u0000";
+
+    private static final String UNRESTRICTED_SANDBOX = "*";
 
     private static final ConcurrentHashMap<String, Entry> ENTRIES = new ConcurrentHashMap<>();
 
@@ -53,22 +66,49 @@ final class SkillDocumentCache {
      *
      * <p>Only local file-system reads of absolute paths are cacheable: a relative path is
      * resolved against a per-thread working directory, and a sandbox channel may address a path
-     * that coincidentally exists on the host.</p>
+     * that coincidentally exists on the host. The key also carries the boundary context, so an
+     * entry never crosses a sandbox restriction or a tenant root.</p>
      *
      * @param fs file-system channel performing the read
      * @param path SKILL.md path as passed to the channel
-     * @return the real-path cache key, or empty when the read is not cacheable
+     * @return the cache key, or empty when the read is not cacheable
      * @since 0.1.19
      */
-    static Optional<String> cacheKeyFor(BaseFsOperation fs, Path path) {
+    static Optional<CacheKey> cacheKeyFor(BaseFsOperation fs, Path path) {
         if (!(fs instanceof LocalFsOperation) || path == null || !path.isAbsolute()) {
             return Optional.empty();
         }
         try {
-            return Optional.of(path.toRealPath().toString());
+            return Optional.of(new CacheKey(path.toRealPath().toString(), boundarySignature(fs)));
         } catch (IOException error) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * Builds the boundary context that decides whether a read is allowed on this channel.
+     *
+     * @param fs file-system channel performing the read
+     * @return tenant root and sandbox restriction of the current context
+     */
+    private static String boundarySignature(BaseFsOperation fs) {
+        String tenantRoot = Cwd.getTenantRoot();
+        return (tenantRoot == null ? "" : tenantRoot) + KEY_SEPARATOR + sandboxSignature(fs);
+    }
+
+    private static String sandboxSignature(BaseFsOperation fs) {
+        Object config = fs.getRunConfig();
+        if (!(config instanceof LocalWorkConfig localWorkConfig) || !localWorkConfig.isRestrictToSandbox()) {
+            return UNRESTRICTED_SANDBOX;
+        }
+        List<String> configuredRoots = localWorkConfig.getSandboxRoot();
+        List<String> roots = configuredRoots == null || configuredRoots.isEmpty()
+                ? Stream.of(Cwd.getWorkspace(), Cwd.getProjectRoot())
+                        .filter(Objects::nonNull)
+                        .filter(value -> !value.isBlank())
+                        .toList()
+                : configuredRoots;
+        return String.join(",", roots);
     }
 
     /**
@@ -92,20 +132,32 @@ final class SkillDocumentCache {
     }
 
     /**
+     * Reads the current revision stamp of the file behind a cache key.
+     *
+     * @param key cache key of the document
+     * @return the stamp, or empty when the file is not a readable regular file
+     * @since 0.1.19
+     */
+    static Optional<Stamp> stampOf(CacheKey key) {
+        return stampOf(Path.of(key.realPath()));
+    }
+
+    /**
      * Returns the cached document when the file still matches the cached revision.
      *
-     * @param key real-path cache key
+     * @param key cache key of the document
      * @return the cached document, or empty on a miss or a revision change
      * @since 0.1.19
      */
-    static Optional<CachedDocument> lookup(String key) {
-        Entry entry = ENTRIES.get(key);
+    static Optional<CachedDocument> lookup(CacheKey key) {
+        String mapKey = key.asMapKey();
+        Entry entry = ENTRIES.get(mapKey);
         if (entry == null) {
             return Optional.empty();
         }
-        Optional<Stamp> current = stampOf(Path.of(key));
+        Optional<Stamp> current = stampOf(key);
         if (current.isEmpty() || !entry.stamp().isSameAs(current.get())) {
-            ENTRIES.remove(key, entry);
+            ENTRIES.remove(mapKey, entry);
             return Optional.empty();
         }
         return Optional.of(entry.document());
@@ -117,24 +169,25 @@ final class SkillDocumentCache {
      * <p>Uses get-then-put on purpose: {@code computeIfAbsent} would hold a bin lock across the
      * blocking read that fills the entry.</p>
      *
-     * @param key real-path cache key
+     * @param key cache key of the document
      * @param stamp revision stamp observed for the parsed content
      * @param document parsed front matter to cache
      * @since 0.1.19
      */
-    static void store(String key, Stamp stamp, CachedDocument document) {
+    static void store(CacheKey key, Stamp stamp, CachedDocument document) {
         int maxEntries = maxEntries();
         if (maxEntries <= 0 || document.description().length() > MAX_CACHED_DESCRIPTION_CHARS) {
             return;
         }
-        if (ENTRIES.size() >= maxEntries && !ENTRIES.containsKey(key)) {
+        String mapKey = key.asMapKey();
+        if (ENTRIES.size() >= maxEntries && !ENTRIES.containsKey(mapKey)) {
             if (HAS_WARNED_CACHE_FULL.compareAndSet(false, true)) {
                 Loggers.AGENT.warning("Skill document cache is full ({}); parsing SKILL.md without caching",
                         maxEntries);
             }
             return;
         }
-        ENTRIES.put(key, new Entry(stamp, document));
+        ENTRIES.put(mapKey, new Entry(stamp, document));
     }
 
     /**
@@ -181,6 +234,24 @@ final class SkillDocumentCache {
                     configured, DEFAULT_MAX_ENTRIES);
         }
         return DEFAULT_MAX_ENTRIES;
+    }
+
+    /**
+     * Identity of one cacheable document read: the real path plus the boundary context.
+     *
+     * @param realPath real path of the SKILL.md file
+     * @param boundary tenant root and sandbox restriction of the reading context
+     * @since 0.1.19
+     */
+    record CacheKey(String realPath, String boundary) {
+        /**
+         * Renders the key used in the entry map.
+         *
+         * @return the entry map key
+         */
+        String asMapKey() {
+            return realPath + KEY_SEPARATOR + boundary;
+        }
     }
 
     /**

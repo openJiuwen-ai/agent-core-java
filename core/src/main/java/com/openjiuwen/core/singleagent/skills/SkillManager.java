@@ -952,7 +952,7 @@ public class SkillManager {
     private SkillDocument loadSkillDocument(BaseFsOperation fs, Path path, boolean shouldUseMetadataName)
             throws IOException {
         description = "";
-        Optional<String> cacheKey = SkillDocumentCache.cacheKeyFor(fs, path);
+        Optional<SkillDocumentCache.CacheKey> cacheKey = SkillDocumentCache.cacheKeyFor(fs, path);
         if (cacheKey.isPresent()) {
             Optional<SkillDocumentCache.CachedDocument> cached = SkillDocumentCache.lookup(cacheKey.get());
             if (cached.isPresent()) {
@@ -961,7 +961,7 @@ public class SkillManager {
             }
         }
         Optional<SkillDocumentCache.Stamp> before =
-                cacheKey.isEmpty() ? Optional.empty() : SkillDocumentCache.stampOf(Path.of(cacheKey.get()));
+                cacheKey.isEmpty() ? Optional.empty() : SkillDocumentCache.stampOf(cacheKey.get());
         String text = readSkillText(fs, path);
         Map<String, Object> yamlData = loadYamlFrontMatter(text);
         if (yamlData == null || !yamlData.containsKey("description")) {
@@ -1036,12 +1036,12 @@ public class SkillManager {
      * @param descriptionText description parsed from the front matter
      * @param metadataName front-matter name, or null when absent or blank
      */
-    private static void cacheParsedDocument(Optional<String> cacheKey,
+    private static void cacheParsedDocument(Optional<SkillDocumentCache.CacheKey> cacheKey,
             Optional<SkillDocumentCache.Stamp> before, String descriptionText, String metadataName) {
         if (cacheKey.isEmpty() || before.isEmpty()) {
             return;
         }
-        Optional<SkillDocumentCache.Stamp> after = SkillDocumentCache.stampOf(Path.of(cacheKey.get()));
+        Optional<SkillDocumentCache.Stamp> after = SkillDocumentCache.stampOf(cacheKey.get());
         if (after.isEmpty() || !before.get().isSameAs(after.get())) {
             return;
         }
