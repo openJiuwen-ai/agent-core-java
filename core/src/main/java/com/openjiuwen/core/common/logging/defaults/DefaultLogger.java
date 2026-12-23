@@ -13,6 +13,10 @@ import com.openjiuwen.core.common.logging.events.BaseLogEvent;
 import com.openjiuwen.core.common.logging.events.EventClassRegistry;
 import com.openjiuwen.core.common.logging.events.LogEventType;
 import com.openjiuwen.core.common.logging.events.LogLevel;
+
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -23,6 +27,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Filter;
 import java.util.logging.Handler;
@@ -39,7 +44,7 @@ import java.util.logging.LogRecord;
  * <ul>
  *   <li>Console and file output through the active SLF4J provider</li>
  *   <li>Structured event logging via JSON serialization</li>
- *   <li>MDC-based context injection (trace_id, log_type)</li>
+ *   <li>Separate session and trace IDs in structured events, with legacy session correlation in MDC</li>
  *   <li>Control character sanitization</li>
  * </ul>
  */
@@ -246,16 +251,8 @@ public class DefaultLogger implements LoggerProtocol {
         BaseLogEvent eventObj = event;
         if (eventObj == null) {
             eventObj = EventClassRegistry.createEvent(eventType);
-            eventObj.setMessage(sanitize(msg));
-            String traceId = LoggingUtils.getSessionId();
-            if (!"default_trace_id".equals(traceId)) {
-                eventObj.setTraceId(traceId);
-            }
-            eventObj.setModuleId(logType);
-            eventObj.setModuleName(logType);
-        } else {
-            eventObj.setMessage(sanitize(msg));
         }
+        eventObj.setMessage(sanitize(msg));
         enrichEventContext(eventObj);
 
         String json;
@@ -289,9 +286,11 @@ public class DefaultLogger implements LoggerProtocol {
     }
 
     private void enrichEventContext(BaseLogEvent eventObj) {
-        String traceId = LoggingUtils.getSessionId();
-        if (!"default_trace_id".equals(traceId) && eventObj.getTraceId() == null) {
-            eventObj.setTraceId(traceId);
+        if (eventObj.getSessionId() == null) {
+            currentSessionId().ifPresent(eventObj::setSessionId);
+        }
+        if (eventObj.getTraceId() == null) {
+            currentTraceId().ifPresent(eventObj::setTraceId);
         }
         if (eventObj.getModuleId() == null) {
             eventObj.setModuleId(logType);
@@ -305,7 +304,8 @@ public class DefaultLogger implements LoggerProtocol {
             : new LinkedHashMap<>(eventObj.getMetadata());
         Map<String, Object> logContext = new LinkedHashMap<>();
         logContext.put("log_type", logType);
-        logContext.put("trace_id", traceId);
+        logContext.put("session_id", eventObj.getSessionId());
+        logContext.put("trace_id", eventObj.getTraceId());
         metadata.put("_log_context", logContext);
         eventObj.setMetadata(metadata);
     }
@@ -320,6 +320,16 @@ public class DefaultLogger implements LoggerProtocol {
         MDC.remove("trace_id");
         MDC.remove("member_id");
         MDC.remove("log_type");
+    }
+
+    private static Optional<String> currentSessionId() {
+        String sessionId = LoggingUtils.getSessionId();
+        return sessionId.isBlank() || "default_trace_id".equals(sessionId) ? Optional.empty() : Optional.of(sessionId);
+    }
+
+    private static Optional<String> currentTraceId() {
+        SpanContext context = Span.current().getSpanContext();
+        return context.isValid() ? Optional.of(context.getTraceId()) : Optional.empty();
     }
 
     private void publishToJul(Level level, String msg, Throwable throwable, Object... args) {
