@@ -60,6 +60,7 @@ class ContextUtilsTest {
         assertThat(ContextUtils.resolveContextMax("custom", 99, resolved)).isEqualTo(99);
         assertThat(ContextUtils.resolveContextMax("custom", null, resolved)).isEqualTo(1234);
         assertThat(ContextUtils.resolveContextMax("gpt-5.4", null, resolved)).isEqualTo(1050000);
+        assertThat(ContextUtils.resolveContextMax("gpt-6.1-terra", null, resolved)).isEqualTo(1050000);
         assertThat(ContextUtils.resolveContextMax("unknown", null, resolved))
                 .isEqualTo(ContextUtils.DEFAULT_CONTEXT_MAX_TOKENS);
     }

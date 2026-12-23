@@ -40,6 +40,7 @@ class RitsUtilsTest {
         assertEquals("ok", result);
         assertEquals("gpt-test", provider.modelConfig.getModelName());
         assertEquals(1.0d, provider.modelConfig.getTemperature(), 1e-9);
+        assertEquals("none", provider.modelConfig.getExtraFields().get("reasoning_effort"));
         assertEquals("OpenAI", provider.modelClientConfig.getClientProvider());
         assertEquals("https://api.openai.com/v1", provider.modelClientConfig.getApiBase());
         assertEquals("key", provider.modelClientConfig.getApiKey());

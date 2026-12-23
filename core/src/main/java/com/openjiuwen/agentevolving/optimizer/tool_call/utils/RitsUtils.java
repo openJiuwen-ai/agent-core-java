@@ -11,6 +11,7 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -73,6 +74,8 @@ public final class RitsUtils {
                 ModelRequestConfig modelConfig = ModelRequestConfig.builder()
                         .modelName(modelId)
                         .temperature(1.0d)
+                        // GPT-6.1 Terra only accepts temperature when reasoning is disabled.
+                        .extraFields(new LinkedHashMap<>(Map.of("reasoning_effort", "none")))
                         .build();
                 ModelClientConfig modelClient = ModelClientConfig.builder()
                         .clientProvider("OpenAI")

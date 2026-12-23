@@ -1193,6 +1193,7 @@ public class SessionModelContext implements ModelContext {
         values.put("glm-4-long", 1000000);
         values.put("glm-4", 128000);
         values.put("glm-4-9b-chat-1m", 1048576);
+        values.put("gpt-6.1-terra", 1050000);
         values.put("gpt-5.5", 1050000);
         values.put("gpt-5.4", 1050000);
         values.put("gpt-5.4-mini", 400000);
