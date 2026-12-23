@@ -196,6 +196,17 @@ public class OpenAIModelClient extends BaseModelClient
         return "OpenAI client";
     }
 
+    /**
+     * This client carries request-level headers into the outbound request.
+     *
+     * @return always true
+     * @since 0.1.19
+     */
+    @Override
+    public boolean supportsRequestHeaders() {
+        return true;
+    }
+
     @Override
     protected Map<String, Object> invocationExtraFields(ModelInvokeOptions options) {
         Map<String, Object> extraFields = options.getExtraFields();
