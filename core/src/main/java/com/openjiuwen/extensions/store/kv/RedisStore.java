@@ -704,6 +704,17 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
 
     private List<String> scanKeys(String prefix) {
         String pattern = prefix + "*";
+        // Prefer cursor-based SCAN (Jedis 7 UnifiedJedis/JedisCluster expose scanIteration for both
+        // standalone and cluster clients) before any KEYS fallback: KEYS walks the whole keyspace
+        // and blocks the server, and JedisPooled matches keys(String) before any SCAN variant.
+        InvocationOutcome iterationOutcome = tryInvokeFallingBack(redisClient,
+                new String[]{"scanIteration"}, 100, pattern);
+        if (iterationOutcome.handled() && iterationOutcome.value() != null) {
+            Optional<List<String>> iterationKeys = collectIterationKeys(iterationOutcome.value());
+            if (iterationKeys.isPresent()) {
+                return extractKeys(iterationKeys.get(), prefix);
+            }
+        }
         // Use the falling-back variant: a matched method may reject the call at runtime
         // (e.g. JedisCluster forbids KEYS without a hash-tag). Treat that as unsupported so
         // the cluster-aware fallback below can run instead of aborting the whole prefix scan.

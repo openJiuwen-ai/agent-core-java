@@ -10,8 +10,11 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -135,6 +138,26 @@ class RedisStoreTest {
         assertEquals(1, redisClient.closeCount());
     }
 
+    @Test
+    void prefixScanPrefersCursorScanOverKeysOnJedisPooledLikeClients() {
+        JedisPooledLikeStandaloneClient redisClient = new JedisPooledLikeStandaloneClient();
+        RedisStore store = new RedisStore(redisClient);
+        store.set("ckpt:1", "a").join();
+        store.set("ckpt:2", "b").join();
+        store.set("other:1", "c").join();
+
+        Map<String, Object> byPrefix = store.getByPrefix("ckpt:").join();
+
+        assertEquals(Map.of("ckpt:1", "a", "ckpt:2", "b"), byPrefix);
+        assertEquals(0, redisClient.keysCalls.get());
+        assertTrue(redisClient.scanIterationCalls.get() > 0);
+
+        store.deleteByPrefix("ckpt:", 10).join();
+        assertEquals(0, redisClient.keysCalls.get());
+        assertFalse(store.exists("ckpt:1").join());
+        assertTrue(store.exists("other:1").join());
+    }
+
     static class FakeRedisClient {
         private final Map<String, Object> values = new ConcurrentHashMap<>();
         private final Map<String, Long> expiryAt = new ConcurrentHashMap<>();
@@ -230,6 +253,80 @@ class RedisStoreTest {
                 values.remove(key);
                 expiryAt.remove(key);
             }
+        }
+    }
+
+    /**
+     * Mimics Jedis 7 {@code JedisPooled}: exposes {@code keys(String)} and
+     * {@code scanIteration(int, String)} but no single-argument {@code scanIter(String)}.
+     * Prefix scans must use cursor-based SCAN rather than falling into KEYS.
+     */
+    static final class JedisPooledLikeStandaloneClient {
+        final Map<String, Object> values = new ConcurrentHashMap<>();
+        final AtomicInteger keysCalls = new AtomicInteger();
+        final AtomicInteger scanIterationCalls = new AtomicInteger();
+
+        public String set(String key, Object value) {
+            values.put(key, value);
+            return "OK";
+        }
+
+        public Object get(String key) {
+            return values.get(key);
+        }
+
+        public boolean exists(String key) {
+            return values.containsKey(key);
+        }
+
+        public long del(String... keys) {
+            long deleted = 0L;
+            for (String key : keys) {
+                if (values.remove(key) != null) {
+                    deleted++;
+                }
+            }
+            return deleted;
+        }
+
+        public Set<String> keys(String pattern) {
+            keysCalls.incrementAndGet();
+            return new LinkedHashSet<>(matching(pattern));
+        }
+
+        public FakeScanIteration scanIteration(int count, String pattern) {
+            scanIterationCalls.incrementAndGet();
+            return new FakeScanIteration(matching(pattern));
+        }
+
+        private List<String> matching(String pattern) {
+            String prefix = pattern.endsWith("*") ? pattern.substring(0, pattern.length() - 1) : pattern;
+            List<String> matched = new ArrayList<>();
+            for (String key : values.keySet()) {
+                if (key.startsWith(prefix)) {
+                    matched.add(key);
+                }
+            }
+            Collections.sort(matched);
+            return matched;
+        }
+    }
+
+    static final class FakeScanIteration {
+        private final List<String> keys;
+        private boolean drained;
+
+        FakeScanIteration(List<String> keys) {
+            this.keys = keys;
+        }
+
+        public boolean isIterationCompleted() {
+            return drained;
+        }
+
+        public List<String> nextBatchList() {
+            drained = true;
+            return keys;
         }
     }
 
