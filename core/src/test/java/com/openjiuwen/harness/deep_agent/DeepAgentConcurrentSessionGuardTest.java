@@ -155,12 +155,17 @@ class DeepAgentConcurrentSessionGuardTest {
     @Timeout(30)
     void concurrentStreamRejectionFrameCarriesSessionBusyErrorType() throws Exception {
         agent = newTaskLoopAgent();
-        CountDownLatch modelEntered = new CountDownLatch(1);
-        CountDownLatch releaseModel = new CountDownLatch(1);
-        installHoldingModel(agent, modelEntered, releaseModel);
+        installEchoModel(agent);
 
         String warmupSession = "warmup-session";
         agent.invoke(Map.of("query", "warmup", "conversation_id", warmupSession));
+
+        // The holding model is installed after the warm-up so that the latch is only consumed by
+        // the holder: awaiting it then proves the holder already owns the session, otherwise the
+        // second stream can win the race and the holder is rejected instead.
+        CountDownLatch modelEntered = new CountDownLatch(1);
+        CountDownLatch releaseModel = new CountDownLatch(1);
+        installHoldingModel(agent, modelEntered, releaseModel);
 
         String sessionId = "stream-guard-session";
         java.util.concurrent.CompletableFuture<Map<String, Object>> holder =
