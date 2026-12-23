@@ -112,6 +112,23 @@ class SchemaUtilsTest {
         assertEquals(Map.of(), result.get("metadata"));
     }
 
+    @Test
+    void formatWithNullRemovalKeepsEmptyObjectForDefaultsAndValidation() {
+        Map<String, Object> emptySchema = Map.of("type", "object", "properties", Map.of());
+        assertEquals(Map.of(), SchemaUtils.formatWithSchema(Map.of(), emptySchema, true, false));
+
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("name", null);
+        Map<String, Object> schemaWithDefault = Map.of("type", "object", "properties",
+                Map.of("name", Map.of("type", "string", "default", "unknown")));
+        assertEquals(Map.of("name", "unknown"), SchemaUtils.formatWithSchema(input, schemaWithDefault, true, false));
+
+        Map<String, Object> requiredSchema = Map.of("type", "object", "properties",
+                Map.of("name", Map.of("type", "string")), "required", List.of("name"));
+        assertThrows(ValidationError.class,
+                () -> SchemaUtils.formatWithSchema(input, requiredSchema, true, false));
+    }
+
     // ==========================================================================
     // test_format_none_data (Python: test_format_none_data)
     // ==========================================================================
