@@ -158,6 +158,64 @@ class RedisStoreTest {
         assertTrue(store.exists("other:1").join());
     }
 
+    @Test
+    void prefixScanMergesMultipleScanIterationBatches() {
+        JedisPooledLikeStandaloneClient redisClient =
+                new JedisPooledLikeStandaloneClient(JedisPooledLikeStandaloneClient.IterationMode.MULTI_BATCH);
+        RedisStore store = new RedisStore(redisClient);
+        store.set("ckpt:1", "a").join();
+        store.set("ckpt:2", "b").join();
+        store.set("ckpt:3", "c").join();
+        store.set("other:1", "d").join();
+
+        Map<String, Object> byPrefix = store.getByPrefix("ckpt:").join();
+
+        assertEquals(Map.of("ckpt:1", "a", "ckpt:2", "b", "ckpt:3", "c"), byPrefix);
+        assertEquals(0, redisClient.keysCalls.get());
+        assertEquals(1, redisClient.scanIterationCalls.get());
+    }
+
+    @Test
+    void prefixScanTreatsIterationCompletedOnFirstCheckAsEmptyAuthoritativeResult() {
+        JedisPooledLikeStandaloneClient redisClient = new JedisPooledLikeStandaloneClient(
+                JedisPooledLikeStandaloneClient.IterationMode.COMPLETED_ON_FIRST_CHECK);
+        RedisStore store = new RedisStore(redisClient);
+        store.set("ckpt:1", "a").join();
+
+        assertTrue(store.getByPrefix("ckpt:").join().isEmpty());
+        assertEquals(0, redisClient.keysCalls.get());
+        assertEquals(1, redisClient.scanIterationCalls.get());
+        assertEquals(0, redisClient.lastIteration.nextBatchCalls);
+    }
+
+    @Test
+    void prefixScanFallsBackWhenScanIterationTerminatesMidway() {
+        List<JedisPooledLikeStandaloneClient.IterationMode> failingModes = List.of(
+                JedisPooledLikeStandaloneClient.IterationMode.TRUNCATED_NULL_BATCH,
+                JedisPooledLikeStandaloneClient.IterationMode.TRUNCATED_THROW_BATCH,
+                JedisPooledLikeStandaloneClient.IterationMode.ITERATION_THROWS);
+        for (JedisPooledLikeStandaloneClient.IterationMode mode : failingModes) {
+            JedisPooledLikeStandaloneClient redisClient = new JedisPooledLikeStandaloneClient(mode);
+            RedisStore store = new RedisStore(redisClient);
+            store.set("ckpt:1", "a").join();
+            store.set("ckpt:2", "b").join();
+            store.set("ckpt:3", "c").join();
+            store.set("other:1", "d").join();
+
+            Map<String, Object> byPrefix = store.getByPrefix("ckpt:").join();
+
+            assertEquals(Map.of("ckpt:1", "a", "ckpt:2", "b", "ckpt:3", "c"), byPrefix,
+                    "truncated scan iteration must fall back instead of returning partial keys for " + mode);
+            assertTrue(redisClient.keysCalls.get() > 0, "fallback keys() should be used for " + mode);
+
+            store.deleteByPrefix("ckpt:", 10).join();
+            assertFalse(store.exists("ckpt:1").join());
+            assertFalse(store.exists("ckpt:2").join());
+            assertFalse(store.exists("ckpt:3").join());
+            assertTrue(store.exists("other:1").join());
+        }
+    }
+
     static class FakeRedisClient {
         private final Map<String, Object> values = new ConcurrentHashMap<>();
         private final Map<String, Long> expiryAt = new ConcurrentHashMap<>();
@@ -262,9 +320,30 @@ class RedisStoreTest {
      * Prefix scans must use cursor-based SCAN rather than falling into KEYS.
      */
     static final class JedisPooledLikeStandaloneClient {
+        enum IterationMode {
+            SINGLE_BATCH,
+            MULTI_BATCH,
+            COMPLETED_ON_FIRST_CHECK,
+            TRUNCATED_NULL_BATCH,
+            TRUNCATED_THROW_BATCH,
+            ITERATION_THROWS
+        }
+
+        private static final int BATCH_SIZE = 2;
+
         final Map<String, Object> values = new ConcurrentHashMap<>();
         final AtomicInteger keysCalls = new AtomicInteger();
         final AtomicInteger scanIterationCalls = new AtomicInteger();
+        final IterationMode iterationMode;
+        volatile FakeScanIteration lastIteration;
+
+        JedisPooledLikeStandaloneClient() {
+            this(IterationMode.SINGLE_BATCH);
+        }
+
+        JedisPooledLikeStandaloneClient(IterationMode iterationMode) {
+            this.iterationMode = iterationMode;
+        }
 
         public String set(String key, Object value) {
             values.put(key, value);
@@ -296,7 +375,30 @@ class RedisStoreTest {
 
         public FakeScanIteration scanIteration(int count, String pattern) {
             scanIterationCalls.incrementAndGet();
-            return new FakeScanIteration(matching(pattern));
+            if (iterationMode == IterationMode.ITERATION_THROWS) {
+                throw new IllegalStateException("simulated scanIteration failure");
+            }
+            List<String> keys = matching(pattern);
+            FakeScanIteration iteration = switch (iterationMode) {
+                case SINGLE_BATCH -> new FakeScanIteration(keys);
+                case MULTI_BATCH -> new FakeScanIteration(splitBatches(keys), FakeScanIteration.Failure.NONE);
+                case COMPLETED_ON_FIRST_CHECK -> new FakeScanIteration(List.of(), FakeScanIteration.Failure.NONE);
+                case TRUNCATED_NULL_BATCH -> new FakeScanIteration(splitBatches(keys),
+                        FakeScanIteration.Failure.NULL_BATCH);
+                case TRUNCATED_THROW_BATCH -> new FakeScanIteration(splitBatches(keys),
+                        FakeScanIteration.Failure.THROW_BATCH);
+                case ITERATION_THROWS -> throw new IllegalStateException("unreachable");
+            };
+            lastIteration = iteration;
+            return iteration;
+        }
+
+        private static List<List<String>> splitBatches(List<String> keys) {
+            List<List<String>> batches = new ArrayList<>();
+            for (int index = 0; index < keys.size(); index += BATCH_SIZE) {
+                batches.add(new ArrayList<>(keys.subList(index, Math.min(keys.size(), index + BATCH_SIZE))));
+            }
+            return batches;
         }
 
         private List<String> matching(String pattern) {
@@ -312,21 +414,48 @@ class RedisStoreTest {
         }
     }
 
+    /**
+     * Fake Jedis {@code ScanIteration}. An empty batch list models an iteration that reports
+     * completion on the very first check; a failure mode models a scan that terminates midway
+     * (after the first batch) by returning null or throwing from {@code nextBatchList()}.
+     */
     static final class FakeScanIteration {
-        private final List<String> keys;
-        private boolean drained;
+        enum Failure {
+            NONE,
+            NULL_BATCH,
+            THROW_BATCH
+        }
+
+        private final List<List<String>> batches;
+        private final Failure failure;
+        private int batchIndex;
+        int nextBatchCalls;
 
         FakeScanIteration(List<String> keys) {
-            this.keys = keys;
+            this(List.of(keys), Failure.NONE);
+        }
+
+        FakeScanIteration(List<List<String>> batches, Failure failure) {
+            this.batches = new ArrayList<>(batches);
+            this.failure = failure;
         }
 
         public boolean isIterationCompleted() {
-            return drained;
+            return batchIndex >= batches.size();
         }
 
         public List<String> nextBatchList() {
-            drained = true;
-            return keys;
+            nextBatchCalls++;
+            if (batchIndex >= batches.size()) {
+                return null;
+            }
+            if (batchIndex == 1 && failure == Failure.NULL_BATCH) {
+                return null;
+            }
+            if (batchIndex == 1 && failure == Failure.THROW_BATCH) {
+                throw new IllegalStateException("simulated scan batch failure");
+            }
+            return batches.get(batchIndex++);
         }
     }
 
