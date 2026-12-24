@@ -165,6 +165,13 @@ public class DeepAgent implements AutoCloseable {
      */
     private static final String INNER_ANSWER_FORWARDED_KEY = "_inner_answer_forwarded";
 
+    /**
+     * Round-level execution trajectory keys. The task loop executor and the rails read them from
+     * the round result inside core; a result package leaving core never carries them.
+     */
+    private static final List<String> ROUND_TRAJECTORY_KEYS = List.of("messages", "tool_calls",
+            "stream_chunks", "streamChunks", "chunks", "inner_stream");
+
     private final AgentCard card;
     private final DeepAgentConfig config;
     private Workspace workspace;
@@ -1616,6 +1623,7 @@ public class DeepAgent implements AutoCloseable {
         if (raw != null) {
             result.putAll(raw);
         }
+        stripTrajectory(result);
         return result;
     }
 
@@ -1941,6 +1949,7 @@ public class DeepAgent implements AutoCloseable {
         if (raw != null) {
             result.putAll(raw);
         }
+        stripTrajectory(result);
         return result;
     }
 
@@ -2497,11 +2506,12 @@ public class DeepAgent implements AutoCloseable {
         result.put("workspace", workspaceRootString());
         result.put("inputs", normalized);
         result.put("input", normalized);
-        result.put("rounds", rounds);
+        List<Map<String, Object>> summaries = roundSummaries(rounds);
+        result.put("rounds", summaries);
         result.put("loop_state", coordinator.getState());
-        if (!rounds.isEmpty()) {
+        if (!summaries.isEmpty()) {
             Map<String, Object> finalRound = rounds.get(rounds.size() - 1);
-            result.put("final_result", finalRound);
+            result.put("final_result", summaries.get(summaries.size() - 1));
             copyIfPresent(finalRound, result, "output");
             copyIfPresent(finalRound, result, "result_type");
             copyIfPresent(finalRound, result, "failure");
@@ -3158,6 +3168,24 @@ public class DeepAgent implements AutoCloseable {
         if (lastRoundForwardedAnswer != null) {
             lastRoundForwardedAnswer.set(hasForwardedAnswer);
         }
+    }
+
+    // The round result keeps its trajectory for the executor and the rails; the package that leaves
+    // core carries only what callers and downstream judgements read.
+    private static Map<String, Object> roundSummary(Map<String, Object> round) {
+        Map<String, Object> summary = new LinkedHashMap<>(round);
+        ROUND_TRAJECTORY_KEYS.forEach(summary::remove);
+        return summary;
+    }
+
+    private static List<Map<String, Object>> roundSummaries(List<Map<String, Object>> rounds) {
+        List<Map<String, Object>> summaries = new ArrayList<>(rounds.size());
+        rounds.forEach(round -> summaries.add(roundSummary(round)));
+        return summaries;
+    }
+
+    private static void stripTrajectory(Map<String, Object> result) {
+        ROUND_TRAJECTORY_KEYS.forEach(result::remove);
     }
     private static <T> T nullValue() {
         return null;
