@@ -48,8 +48,12 @@ final class AgentGuardRules {
     /** Script record capacity (rule 2). */
     static final int MAX_SCRIPT_RECORDS = 256;
 
-    /** Observed secret capacity (rules 3 and 4). */
-    static final int MAX_OBSERVED_SECRETS = 64;
+    /**
+     * Observed secret capacity (rules 3 and 4). Each assignment-type secret occupies two
+     * entries (the whole statement and the bare value), so the entry cap is twice the
+     * intended logical-secret capacity of 64.
+     */
+    static final int MAX_OBSERVED_SECRETS = 128;
 
     /** Lifetime of one observed secret, in seconds, counted from the first observation. */
     static final long OBSERVED_SECRET_TTL_SECONDS = 300L;
