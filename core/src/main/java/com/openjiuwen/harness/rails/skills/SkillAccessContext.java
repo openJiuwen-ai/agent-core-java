@@ -8,22 +8,23 @@ import com.openjiuwen.core.multitenant.TenantContext;
 
 /**
  * Identity context passed to {@link SkillAccessFilter} when the rail decides
- * whether a skill is visible.
+ * whether a skill is visible to the current call.
  *
- * <p>The rail assembles this context from the thread-local holders bound by the
- * host application: {@link com.openjiuwen.core.multitenant.TenantContextHolder}
- * for the tenant and {@link com.openjiuwen.core.session.SessionContextHolder}
- * for the executing session. Fields may be {@code null} — the host decides
- * which holders it maintains.</p>
+ * <p>The rail assembles this context at every read channel invocation: the
+ * tenant from {@link com.openjiuwen.core.multitenant.TenantContextHolder} and
+ * the session from the caller-resolved value when available (for example the
+ * callback session of {@code beforeModelCall}), otherwise from
+ * {@link com.openjiuwen.core.session.SessionContextHolder}. Fields may be
+ * {@code null} — the host decides which holders it maintains.</p>
  *
- * <p>{@link #NONE} is used when neither holder is bound to the calling thread,
- * which happens on detached unit tests and on internal worker threads that
- * install remote skills. A filter that denies skills on {@link #NONE} also
- * blocks remote skill installation; see
+ * <p>{@link #NONE} is used when no tenant is bound and no session can be
+ * resolved, which happens on detached unit tests and on threads that carry no
+ * host identity. A filter that denies skills on {@link #NONE} hides every
+ * skill for those calls; see
  * {@link SkillAccessFilter#canAccess(SkillAccessContext, SkillDescriptor)}.</p>
  *
  * @param tenant tenant context bound to the calling thread, or {@code null}
- * @param session executing session bound to the calling thread, or {@code null}
+ * @param session session resolved for the current call, or {@code null}
  * @since 0.1.19
  */
 public record SkillAccessContext(TenantContext tenant, Object session) {

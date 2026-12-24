@@ -30,6 +30,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -75,6 +81,7 @@ class SkillAccessFilterTest {
         SessionContextHolder.setCurrentSession("session-1");
 
         rail.beforeInvoke(ctx());
+        assertThat(names(rail.getSkillsMeta())).isNotEmpty();
 
         SkillAccessContext context = received.get();
         assertThat(context).isNotNull();
@@ -93,6 +100,7 @@ class SkillAccessFilterTest {
         });
 
         rail.beforeInvoke(ctx());
+        assertThat(names(rail.getSkillsMeta())).isNotEmpty();
 
         assertThat(received.get()).isEqualTo(SkillAccessContext.NONE);
         assertThat(received.get().hasIdentity()).isFalse();
@@ -196,13 +204,12 @@ class SkillAccessFilterTest {
     }
 
     @Test
-    void reloadAppliesFilterInstalledAfterFirstLoad() throws IOException {
+    void filterChangeAppliesWithoutReload() throws IOException {
         SkillUseRail rail = railWithFilter(Set.of("invoice-parser", "xlsx-writer"));
         rail.beforeInvoke(ctx());
         assertThat(names(rail.getSkillsMeta())).containsExactly("invoice-parser", "xlsx-writer");
 
         rail.setSkillAccessFilter((context, skill) -> !"invoice-parser".equals(skill.name()));
-        rail.reloadSkills();
 
         assertThat(names(rail.getSkillsMeta())).containsExactly("xlsx-writer");
     }
@@ -228,14 +235,16 @@ class SkillAccessFilterTest {
         SkillUseRail rail = railWithFilter(Set.of("invoice-parser", "xlsx-writer"));
         rail.setSkillAccessFilter((context, skill) -> !"invoice-parser".equals(skill.name())
                 || (context.tenant() != null && "analyst".equals(context.tenant().getTenantId())));
+        rail.beforeInvoke(ctx());
 
         TenantContextHolder.setCurrentTenant(TenantContext.builder().tenantId("analyst").build());
-        rail.beforeInvoke(ctx());
         assertThat(names(rail.getSkillsMeta())).containsExactly("invoice-parser", "xlsx-writer");
 
         TenantContextHolder.setCurrentTenant(TenantContext.builder().tenantId("guest").build());
-        rail.reloadSkills();
         assertThat(names(rail.getSkillsMeta())).containsExactly("xlsx-writer");
+
+        TenantContextHolder.setCurrentTenant(TenantContext.builder().tenantId("analyst").build());
+        assertThat(names(rail.getSkillsMeta())).containsExactly("invoice-parser", "xlsx-writer");
     }
 
     @Test
@@ -246,6 +255,79 @@ class SkillAccessFilterTest {
         rail.beforeInvoke(ctx());
 
         assertThat(names(rail.getSkillsMeta())).isEmpty();
+    }
+
+    @Test
+    void concurrentPrincipalsDoNotCrossLeakOnSharedRail() throws Exception {
+        SkillUseRail rail = railWithFilter(Set.of("invoice-parser", "xlsx-writer"));
+        rail.beforeInvoke(ctx());
+        rail.setSkillAccessFilter((context, skill) -> !"invoice-parser".equals(skill.name())
+                || (context.tenant() != null && "analyst".equals(context.tenant().getTenantId())));
+
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        List<Callable<List<String>>> readers = List.of(
+                () -> readAsTenant(barrier, "analyst", rail, 50),
+                () -> readAsTenant(barrier, "guest", rail, 50));
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<List<String>>> futures = pool.invokeAll(readers);
+            assertThat(futures.get(0).get()).containsExactly("invoice-parser", "xlsx-writer");
+            assertThat(futures.get(1).get()).containsExactly("xlsx-writer");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static List<String> readAsTenant(
+            CyclicBarrier barrier, String tenantId, SkillUseRail rail, int rounds) throws Exception {
+        TenantContextHolder.setCurrentTenant(TenantContext.builder().tenantId(tenantId).build());
+        int expectedSize = "analyst".equals(tenantId) ? 2 : 1;
+        barrier.await();
+        for (int round = 0; round < rounds; round++) {
+            List<String> visible = names(rail.getSkillsMeta());
+            if (visible.size() != expectedSize
+                    || ("guest".equals(tenantId) && visible.contains("invoice-parser"))) {
+                return List.of("cross-leak@" + tenantId + ": " + visible);
+            }
+        }
+        return names(rail.getSkillsMeta());
+    }
+
+    @Test
+    void explicitSessionFromCallbackValuesReachesFilter() throws IOException {
+        SkillUseRail rail = railWithFilter(Set.of("invoice-parser", "xlsx-writer"));
+        AtomicReference<SkillAccessContext> received = new AtomicReference<>();
+        rail.setSkillAccessFilter((context, skill) -> {
+            received.set(context);
+            return true;
+        });
+
+        rail.beforeInvoke(ctx());
+        rail.beforeModelCall(ctx("session", "session-9", "language", "en"));
+
+        assertThat(received.get()).isNotNull();
+        assertThat(received.get().session()).isEqualTo("session-9");
+        assertThat(received.get().tenant()).isNull();
+    }
+
+    @Test
+    void accessFilterResultsAreCachedPerPrincipalAndSnapshot() throws IOException {
+        SkillUseRail rail = railWithFilter(Set.of("invoice-parser", "xlsx-writer"));
+        AtomicInteger filterCalls = new AtomicInteger();
+        rail.setSkillAccessFilter((context, skill) -> {
+            filterCalls.incrementAndGet();
+            return true;
+        });
+        rail.beforeInvoke(ctx());
+
+        for (int round = 0; round < 3; round++) {
+            assertThat(names(rail.getSkillsMeta())).hasSize(2);
+        }
+        assertThat(filterCalls.get()).isEqualTo(2);
+
+        rail.reloadSkills();
+        assertThat(names(rail.getSkillsMeta())).hasSize(2);
+        assertThat(filterCalls.get()).isEqualTo(4);
     }
 
     @Test

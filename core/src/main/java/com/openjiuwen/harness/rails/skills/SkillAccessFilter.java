@@ -13,19 +13,22 @@ import com.openjiuwen.harness.tools.skills.SkillDescriptor;
  *
  * <p>Install an implementation with
  * {@link SkillUseRail#setSkillAccessFilter(SkillAccessFilter)}. The filter is
- * applied when the visible-skill snapshot is (re)built, so every consumer
- * channel — the {@code skills} prompt section, {@code list_skill} output and
- * {@code skill_tool} lookups — observes the same filtered result within one
- * model call.</p>
+ * applied on every read channel — the {@code skills} prompt section,
+ * {@code list_skill} output and {@code skill_tool} lookups — with the identity
+ * bound to the calling thread, so concurrent sessions that share one rail never
+ * observe each other's permissions. Filter results are cached per principal
+ * and per snapshot; a filter change or skill rescan clears the cache and takes
+ * effect immediately.</p>
  *
- * <p>The {@link SkillAccessContext} argument carries the tenant and session
- * bound to the calling thread, so implementations resolve the current
- * principal from the context instead of reading thread-locals themselves.
- * The context is {@link SkillAccessContext#NONE} when the host bound neither
- * holder. Denying skills on {@code NONE} also blocks remote skill
- * installation, because that worker thread carries no host identity;
- * prefer deciding by {@link SkillAccessContext#hasIdentity()} and deny only
- * when an identity is present but lacks the permission.</p>
+ * <p>The {@link SkillAccessContext} argument carries the tenant and session of
+ * the current call. The session is the one already resolved by the caller when
+ * available (for example the callback session of {@code beforeModelCall}),
+ * otherwise the session bound to the calling thread. The context is
+ * {@link SkillAccessContext#NONE} when neither is available; deciding by
+ * {@link SkillAccessContext#hasIdentity()} and denying only when an identity
+ * is present but lacks the permission keeps the rail usable on threads that
+ * carry no host identity. Remote skill installation does not pass this
+ * filter — installing a skill is separate from making it visible.</p>
  *
  * <p>A skill is hidden from the model when this method returns {@code false}
  * or throws; a throwing filter never fails the whole agent invocation, it
