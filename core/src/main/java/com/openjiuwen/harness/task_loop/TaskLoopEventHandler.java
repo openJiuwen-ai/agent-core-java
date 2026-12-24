@@ -275,9 +275,6 @@ public class TaskLoopEventHandler extends EventHandler {
         if (metadata.containsKey("collect_inner_stream")) {
             taskMetadata.put("collect_inner_stream", metadata.get("collect_inner_stream"));
         }
-        if (metadata.containsKey("collect_inner_trajectory")) {
-            taskMetadata.put("collect_inner_trajectory", metadata.get("collect_inner_trajectory"));
-        }
         if (metadata.containsKey("loop_queues")) {
             taskMetadata.put("loop_queues", metadata.get("loop_queues"));
         }
