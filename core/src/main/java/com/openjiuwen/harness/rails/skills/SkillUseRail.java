@@ -986,7 +986,7 @@ public class SkillUseRail extends DeepAgentRail {
         }
         try {
             return filter.canAccess(context, skill);
-        } catch (RuntimeException exception) {
+        } catch (IllegalArgumentException | IllegalStateException | NullPointerException exception) {
             LOGGER.warn("[SkillUseRail] skill '{}' denied because the access filter failed: {}",
                     skill.name(), exception.getMessage(), exception);
             return false;

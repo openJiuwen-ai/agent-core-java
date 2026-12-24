@@ -31,8 +31,10 @@ import com.openjiuwen.harness.tools.skills.SkillDescriptor;
  * filter — installing a skill is separate from making it visible.</p>
  *
  * <p>A skill is hidden from the model when this method returns {@code false}
- * or throws; a throwing filter never fails the whole agent invocation, it
- * only denies the individual skill.</p>
+ * or throws one of the common runtime failures ({@code IllegalArgumentException},
+ * {@code IllegalStateException}, {@code NullPointerException}); the failing skill
+ * is denied while the agent invocation continues. Any other exception propagates
+ * with regular Java semantics.</p>
  *
  * <p>For stable prompts and repeatable {@code list_skill} results (important
  * for provider-side prompt caching), implementations should be deterministic
@@ -43,7 +45,6 @@ import com.openjiuwen.harness.tools.skills.SkillDescriptor;
  */
 @FunctionalInterface
 public interface SkillAccessFilter {
-
     /**
      * Returns whether {@code skill} may be listed and read for the principal
      * described by {@code context}.
