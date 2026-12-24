@@ -118,8 +118,9 @@ class RemoteSkillUtilTest {
 
         assertThat(result).isInstanceOf(List.class);
         assertThat(result).isEqualTo(List.of(Path.of("example-skill")));
-        Path skillMd = workspace.resolve("example-skill").resolve("SKILL.md");
-        Path referenceMd = workspace.resolve("example-skill").resolve("references").resolve("example-reference.md");
+        Path installed = workspace.toRealPath().resolve("example-skill");
+        Path skillMd = installed.resolve("SKILL.md");
+        Path referenceMd = installed.resolve("references").resolve("example-reference.md");
         assertThat(fs.writes())
                 .extracting(WriteCall::path)
                 .containsExactly(skillMd.toString(), referenceMd.toString());
@@ -176,7 +177,7 @@ class RemoteSkillUtilTest {
         transport.respond(docUrl, 200, "wrong bytes");
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
                 .hasRootCauseMessage("Git blob integrity mismatch for skills/SKILL.md");
-        try (var batches = Files.list(tempDir)) {
+        try (var batches = Files.list(tempDir.toRealPath())) {
             assertThat(batches.toList()).containsExactly(v1.scanRoot().getParent());
         }
         transport.respond(rootUrl, 200, "{\"truncated\":true,\"tree\":[]}");
