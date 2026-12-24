@@ -272,7 +272,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             initMemoryScope();
         }
         String systemContent = joinSystemPromptTemplate(effectiveConfig.getPromptTemplate());
-        promptBuilder = new SystemPromptBuilder();
+        promptBuilder = new SystemPromptBuilder(
+                SystemPromptBuilder.resolveLanguage(effectiveConfig.getPromptLanguage()));
         systemPromptBuilder = promptBuilder;
         addPersistentPromptBuilderSection(IDENTITY_SECTION, systemContent, IDENTITY_SECTION_PRIORITY);
         return this;
