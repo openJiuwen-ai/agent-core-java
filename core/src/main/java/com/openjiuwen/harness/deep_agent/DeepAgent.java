@@ -347,6 +347,7 @@ public class DeepAgent implements AutoCloseable {
     private ReActAgentConfig buildReActAgentConfig() {
         ReActAgentConfig runtimeConfig = ReActAgentConfig.builder()
                 .promptTemplateName(this.config.getPromptMode())
+                .promptLanguage(this.config.getLanguage())
                 .build()
                 .configurePromptTemplate(java.util.List.of(
                         java.util.Map.of("role", "system", "content", this.config.getSystemPrompt())

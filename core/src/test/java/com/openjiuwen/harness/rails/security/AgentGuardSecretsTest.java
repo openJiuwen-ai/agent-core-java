@@ -29,6 +29,14 @@ class AgentGuardSecretsTest {
     }
 
     @Test
+    void extract_assignmentStatement_wholeStatementAndBareValueBothRecorded() {
+        List<String> found = secrets.extract("password=S3curePipelinePwd2026xyz");
+
+        assertThat(found).containsExactlyInAnyOrder(
+                "password=S3curePipelinePwd2026xyz", "S3curePipelinePwd2026xyz");
+    }
+
+    @Test
     void extract_prefixValue_captured() {
         List<String> found = secrets.extract("the key is sk-abcdefghijklmnop1234 here");
 
