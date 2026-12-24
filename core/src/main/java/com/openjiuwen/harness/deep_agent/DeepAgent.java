@@ -243,6 +243,7 @@ public class DeepAgent implements AutoCloseable {
     private final Map<String, LoopCoordinator> sessionLoopCoordinators = new ConcurrentHashMap<>();
     private final Map<String, AgentSessionApi> activeInnerStreamingSessions = new ConcurrentHashMap<>();
     private final Set<String> pendingInnerStreamCancellations = ConcurrentHashMap.newKeySet();
+    private final Set<String> sessionsWithForwardedInnerAnswer = ConcurrentHashMap.newKeySet();
     private TaskLoopController loopController;
     private TaskManager taskManager;
     private TaskScheduler taskScheduler;
@@ -1571,6 +1572,7 @@ public class DeepAgent implements AutoCloseable {
             mergeSessionState(session, effectiveSession);
         }
         Map<String, Object> result = runTaskLoop(normalized, effectiveSession);
+        sessionsWithForwardedInnerAnswer.remove(effectiveSession.getSessionId());
         effectiveSession.postRun();
         if (session != null) {
             replaceSessionState(effectiveSession, session);
@@ -1815,12 +1817,17 @@ public class DeepAgent implements AutoCloseable {
             DeepAgentSession effectiveSession,
             AgentSessionApi session
     ) {
+        String sessionId = effectiveSession.getSessionId();
+        sessionsWithForwardedInnerAnswer.remove(sessionId);
         try {
             Map<String, Object> result = withDeepAgentInvokeLifecycle(
                     normalized,
                     () -> runTaskLoop(normalized, effectiveSession)
             );
-            writeTopLevelStreamResult(effectiveSession, 0, result, true);
+            boolean hasForwardedInnerAnswer = sessionsWithForwardedInnerAnswer.remove(sessionId);
+            if (!hasForwardedInnerAnswer || !isPlainAnswerResult(result)) {
+                writeTopLevelStreamResult(effectiveSession, 0, result, true);
+            }
         } catch (Error error) {
             writeStreamError(effectiveSession, 0, error);
         } catch (BaseError | AgentInterrupt | CompletionException | IllegalArgumentException
@@ -1950,6 +1957,7 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private void finishStreamSession(DeepAgentSession effectiveSession, AgentSessionApi session) {
+        sessionsWithForwardedInnerAnswer.remove(effectiveSession.getSessionId());
         if (session != null) {
             replaceSessionState(effectiveSession, session);
         }
@@ -2802,6 +2810,7 @@ public class DeepAgent implements AutoCloseable {
                 streamItems.add(chunk);
                 if (chunk instanceof OutputSchema outputSchema) {
                     session.writeStream(outputSchema);
+                    noteForwardedInnerAnswer(session, outputSchema);
                 }
             });
             replaceSessionState(innerSession, session);
@@ -2813,6 +2822,14 @@ public class DeepAgent implements AutoCloseable {
             return result;
         } finally {
             activeInnerStreamingSessions.remove(sessionId, innerSession);
+        }
+    }
+
+    // The inner round already delivered its answer as a forwarded answer frame; the outer task loop
+    // must not append the whole result package again on that path.
+    private void noteForwardedInnerAnswer(AgentSessionApi session, OutputSchema chunk) {
+        if (session != null && session.getSessionId() != null && "answer".equals(chunk.getType())) {
+            sessionsWithForwardedInnerAnswer.add(session.getSessionId());
         }
     }
 
@@ -2939,6 +2956,21 @@ public class DeepAgent implements AutoCloseable {
         if (effectiveCtx != null && effectiveCtx.isTenantAware()) {
             effectiveSession.withTenantContext(effectiveCtx);
         }
+    }
+
+    // The outer package repeats an answer the inner round already forwarded. Only a plain answer
+    // result may be dropped: failure, error, interrupt and cancellation shapes still go out so
+    // downstream keeps final_result.error, structured failure and interrupt states.
+    private static boolean isPlainAnswerResult(Map<String, Object> result) {
+        if (result == null || !"answer".equals(String.valueOf(result.get("result_type")))) {
+            return false;
+        }
+        if (result.containsKey("failure") || result.containsKey("error")) {
+            return false;
+        }
+        Object finalResult = result.get("final_result");
+        return !(finalResult instanceof Map<?, ?> finalRound
+                && (finalRound.containsKey("failure") || finalRound.containsKey("error")));
     }
 
     private void writeTopLevelStreamResult(AgentSessionApi session, int index, Map<String, Object> result,
