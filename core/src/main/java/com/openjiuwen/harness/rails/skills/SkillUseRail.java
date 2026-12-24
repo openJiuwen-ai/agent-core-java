@@ -4,7 +4,11 @@
 
 package com.openjiuwen.harness.rails.skills;
 
+import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.foundation.tool.Tool;
+import com.openjiuwen.core.multitenant.TenantContext;
+import com.openjiuwen.core.multitenant.TenantContextHolder;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.prompts.PromptSection;
 import com.openjiuwen.core.singleagent.prompts.SystemPromptBuilder;
@@ -49,6 +53,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Rail that manages skill prompt injection, local skill discovery and remote skill sync.
@@ -56,6 +61,8 @@ import java.util.concurrent.CompletionStage;
  * @since 0.1.7
  */
 public class SkillUseRail extends DeepAgentRail {
+
+    private static final LoggerProtocol LOGGER = Loggers.COMMON;
 
     public static final String SKILL_MODE_ALL = "all";
     public static final String SKILL_MODE_AUTO_LIST = "auto_list";
@@ -75,13 +82,31 @@ public class SkillUseRail extends DeepAgentRail {
     private final List<RemoteSkillSource> remoteSkillSources;
 
     /**
-     * Immutable snapshot of the visible skills, swapped atomically by {@link #reloadSkills()}.
-     * Readers (skill_tool lookups via {@link #getSkillsMeta()}) copy this list without locking, so
-     * it must never be mutated in place — a shared rail serves concurrent sessions on one agent.
+     * Host-supplied visibility policy applied on every read channel — the skills prompt
+     * section, {@code list_skill} output and {@code skill_tool} lookups — with the identity
+     * of the calling thread, so concurrent sessions on one shared rail never observe each
+     * other's permissions. {@code null} keeps every statically configured skill visible.
+     */
+    private volatile SkillAccessFilter skillAccessFilter;
+
+    /**
+     * Immutable snapshot of the statically visible skills (enabled/disabled lists only),
+     * swapped atomically by {@link #reloadSkills()}. Readers (skill_tool lookups via
+     * {@link #getSkillsMeta()}) copy this list without locking, so it must never be
+     * mutated in place — a shared rail serves concurrent sessions on one agent. The
+     * {@link #skillAccessFilter} is NOT applied here; it is applied per principal by the
+     * read channels through {@link #accessFiltered(List, Object)}.
      */
     private volatile List<SkillDescriptor> skills = List.of();
     private final Map<Path, SkillDescriptor> skillCache = new LinkedHashMap<>();
     private final Map<Path, Long> skillUpdatedAt = new LinkedHashMap<>();
+
+    /**
+     * Per-principal access-filter results, keyed by principal identity plus snapshot
+     * identity; cleared whenever the snapshot is rescanned or the filter is replaced.
+     */
+    private final ConcurrentHashMap<String, List<SkillDescriptor>> accessCache =
+            new ConcurrentHashMap<>();
 
     /** Serializes reload / clear mutations of {@code skills}, {@code skillCache} and {@code skillDirs}. */
     private final Object skillStateLock = new Object();
@@ -218,6 +243,7 @@ public class SkillUseRail extends DeepAgentRail {
         var copy = new SkillUseRail(dirs, skillMode,
                 List.copyOf(enabledSkills), List.copyOf(disabledSkills), remoteSkillSources, enableCache, includeTools);
         copy.configuredSources = configuredSources;
+        copy.skillAccessFilter = this.skillAccessFilter;
         copy.setPriority(getPriority());
         return copy;
     }
@@ -255,6 +281,7 @@ public class SkillUseRail extends DeepAgentRail {
         }
         remoteInstallation.detach();
         initialPreparation = null;
+        accessCache.clear();
         synchronized (skillStateLock) {
             if (!remoteRoots.isEmpty()) {
                 remoteRoots = List.of();
@@ -299,8 +326,14 @@ public class SkillUseRail extends DeepAgentRail {
                 : context.getSession()));
     }
 
+    /**
+     * Returns the skills visible to the identity bound to the calling thread. Used by
+     * {@code skill_tool} lookups, so a denied skill cannot be read by name.
+     *
+     * @return visible skill descriptors for the current principal
+     */
     public List<SkillDescriptor> getSkillsMeta() {
-        return new ArrayList<>(skills);
+        return new ArrayList<>(accessFiltered(skills, null));
     }
 
     public List<String> getSkillDirs() {
@@ -315,6 +348,28 @@ public class SkillUseRail extends DeepAgentRail {
 
     public Set<String> getEnabledSkills() {
         return new LinkedHashSet<>(enabledSkills);
+    }
+
+    /**
+     * Installs a host-supplied visibility policy. The policy is applied on every read
+     * channel (skills prompt section, {@code list_skill} output, {@code skill_tool}
+     * lookups) with the identity of the calling thread, so the change takes effect
+     * immediately — no snapshot reload is required.
+     *
+     * @param filter access filter, or {@code null} to remove it
+     */
+    public void setSkillAccessFilter(SkillAccessFilter filter) {
+        this.skillAccessFilter = filter;
+        accessCache.clear();
+    }
+
+    /**
+     * Returns the installed access filter.
+     *
+     * @return the filter, or {@code null} when none is installed
+     */
+    public SkillAccessFilter getSkillAccessFilter() {
+        return skillAccessFilter;
     }
 
     public void prependSkillDirs(List<String> dirs) {
@@ -414,9 +469,10 @@ public class SkillUseRail extends DeepAgentRail {
     }
 
     private List<SkillDescriptor> visibleSkills(Object session) {
-        return skills.stream().map(skill -> executionDirectory(skill, session)
-                .map(dir -> new SkillDescriptor(skill.name(), skill.description(), dir, skill.metadata()))
-                .orElse(skill)).toList();
+        return accessFiltered(skills, session).stream()
+                .map(skill -> executionDirectory(skill, session)
+                        .map(dir -> new SkillDescriptor(skill.name(), skill.description(), dir, skill.metadata()))
+                        .orElse(skill)).toList();
     }
 
     private void mountRemoteSkills(List<Source> previous, List<Source> candidate, boolean isSandbox)
@@ -483,6 +539,7 @@ public class SkillUseRail extends DeepAgentRail {
             skillUpdatedAt.clear();
         }
         refreshSkillsIncrementally();
+        accessCache.clear();
         return List.copyOf(filterSkills(collectSkillsInOrder()));
     }
 
@@ -495,6 +552,7 @@ public class SkillUseRail extends DeepAgentRail {
     private void clearSkillsLocked() {
         skillCache.clear();
         skillUpdatedAt.clear();
+        accessCache.clear();
         skills = List.of();
     }
 
@@ -554,7 +612,7 @@ public class SkillUseRail extends DeepAgentRail {
         }
         List<String> lines = new ArrayList<>();
         int index = 0;
-        for (SkillDescriptor skill : skills) {
+        for (SkillDescriptor skill : accessFiltered(skills, currentSession())) {
             lines.add(
                     SkillsSection.buildSkillLine(
                             index++,
@@ -705,7 +763,7 @@ public class SkillUseRail extends DeepAgentRail {
         if (SKILL_MODE_ALL.equals(skillMode)) {
             List<String> lines = new ArrayList<>();
             int index = 0;
-            for (SkillDescriptor skill : skills) {
+            for (SkillDescriptor skill : accessFiltered(skills, session)) {
                 lines.add(
                         SkillsSection.buildSkillLine(
                                 index++,
@@ -868,6 +926,71 @@ public class SkillUseRail extends DeepAgentRail {
             result.add(skill);
         }
         return result;
+    }
+
+    /**
+     * Applies {@link #skillAccessFilter} to a snapshot read with the identity of the
+     * calling thread. Results are cached per principal and per snapshot, so repeated
+     * {@code list_skill} calls of one principal stay stable while concurrent sessions
+     * on one shared rail never observe each other's permissions.
+     *
+     * @param snapshot statically visible skills of the current snapshot
+     * @param explicitSession session already resolved by the caller, or {@code null} to
+     *         fall back to {@link com.openjiuwen.core.session.SessionContextHolder}
+     * @return skills accessible to the current principal
+     */
+    private List<SkillDescriptor> accessFiltered(List<SkillDescriptor> snapshot, Object explicitSession) {
+        SkillAccessFilter filter = skillAccessFilter;
+        if (filter == null) {
+            return snapshot;
+        }
+        SkillAccessContext context = accessContext(explicitSession);
+        String key = principalKey(context) + "@" + Integer.toHexString(System.identityHashCode(snapshot));
+        return accessCache.computeIfAbsent(key, ignored -> applyAccessFilter(filter, context, snapshot));
+    }
+
+    private List<SkillDescriptor> applyAccessFilter(
+            SkillAccessFilter filter, SkillAccessContext context, List<SkillDescriptor> snapshot) {
+        List<SkillDescriptor> result = new ArrayList<>();
+        for (SkillDescriptor skill : snapshot) {
+            if (isAccessible(context, skill)) {
+                result.add(skill);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private SkillAccessContext accessContext(Object explicitSession) {
+        TenantContext tenant = TenantContextHolder.getCurrentTenant();
+        Object session = explicitSession != null ? explicitSession : currentSession();
+        if (tenant == null && session == null) {
+            return SkillAccessContext.NONE;
+        }
+        return new SkillAccessContext(tenant, session);
+    }
+
+    private static String principalKey(SkillAccessContext context) {
+        if (context == null || (context.tenant() == null && context.session() == null)) {
+            return "none";
+        }
+        String tenantId = context.tenant() == null ? "-" : String.valueOf(context.tenant().getTenantId());
+        String sessionKey = context.session() == null
+                ? "-" : Integer.toHexString(System.identityHashCode(context.session()));
+        return tenantId + "/" + sessionKey;
+    }
+
+    private boolean isAccessible(SkillAccessContext context, SkillDescriptor skill) {
+        SkillAccessFilter filter = skillAccessFilter;
+        if (filter == null) {
+            return true;
+        }
+        try {
+            return filter.canAccess(context, skill);
+        } catch (IllegalArgumentException | IllegalStateException | NullPointerException exception) {
+            LOGGER.warn("[SkillUseRail] skill '{}' denied because the access filter failed: {}",
+                    skill.name(), exception.getMessage(), exception);
+            return false;
+        }
     }
 
     private List<Map<String, Object>> dumpSkills(Object session) {
