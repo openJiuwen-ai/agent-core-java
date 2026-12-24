@@ -49,9 +49,17 @@ public final class SlugUtils {
                 );
             }
         }
+
+        if (slug.contains("..") || slug.endsWith(".") || slug.endsWith(".lock")) {
+            throw new IllegalArgumentException(
+                    "Invalid worktree name \"" + slug + "\": cannot be used as a git branch name "
+                            + "(must not contain \"..\" or end with \".\" or \".lock\")"
+            );
+        }
     }
 
     public static String worktreeBranchName(String slug) {
+        validateSlug(slug);
         return "worktree-" + slug.replace('/', '+');
     }
 

@@ -25,10 +25,14 @@ import com.openjiuwen.harness.deep_agent.DeepAgentSession;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -162,6 +166,7 @@ public class OtelRail extends AgentRail {
         kwargs.put("inputs", inputsDict);
         kwargs.put("instance_info", instanceInfo);
         tracer.trigger(TracerHandlerName.TRACE_AGENT.getValue(), "on_llm_start", kwargs);
+        injectModelTraceHeaders(ctx);
     }
 
     @Override
@@ -216,6 +221,33 @@ public class OtelRail extends AgentRail {
         kwargs.put("span", llmSpan);
         kwargs.put("error", ctx.getException());
         tracer.trigger(TracerHandlerName.TRACE_AGENT.getValue(), "on_llm_error", kwargs);
+    }
+
+    // ------------------------------------------------------------------
+    // Outbound model request trace context
+    // ------------------------------------------------------------------
+
+    /**
+     * Injects the W3C trace context of the current LLM span into the outbound model request.
+     *
+     * <p>Runs right after {@code on_llm_start}, while the LLM span is current on this thread, so the
+     * propagated ids belong to this model call and not to the inbound root span. The headers go into
+     * the advisory channel of {@link ModelCallInputs}: the agent drops them when the model client
+     * does not support request-level headers or when the caller already provided a colliding header,
+     * so tracing never breaks a model call. Without a valid current span nothing is injected.</p>
+     *
+     * @param ctx the agent callback context carrying the model call inputs
+     * @since 0.1.19
+     */
+    static void injectModelTraceHeaders(AgentCallbackContext ctx) {
+        if (!(ctx.getInputs() instanceof ModelCallInputs inputs)) {
+            return;
+        }
+        Map<String, String> carrier = new LinkedHashMap<>();
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), carrier, Map::put);
+        if (!carrier.isEmpty()) {
+            inputs.mergeOptionalRequestHeaders(carrier);
+        }
     }
 
     // ------------------------------------------------------------------

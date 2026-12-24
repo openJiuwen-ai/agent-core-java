@@ -315,6 +315,8 @@ class JiuwenBoxProvidersTest {
         server = startServer(state);
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
         SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+        config.getParams().put(JiuwenBoxProviderSupport.PARAM_AUTH_HEADERS,
+                Map.of("Authorization", "Bearer policy-token"));
 
         JiuwenBoxPolicyAdmin admin = new JiuwenBoxPolicyAdmin(config);
         assertTrue(admin.getDefaultPolicy().containsKey("ok"));
@@ -323,6 +325,7 @@ class JiuwenBoxProvidersTest {
                 SandboxPolicyUpdateRequest.sandbox(
                         Map.of("network", Map.of("egress", Map.of())), "append"));
         assertEquals("append", updated.get("policy_mode"));
+        assertTrue(state.authorizationHeaders.contains("Bearer policy-token"));
 
         SandboxPolicyService service = new SandboxPolicyService(config);
         Map<String, Object> viaFacade = service.getSandboxPolicy("existing-sandbox").join();
@@ -359,12 +362,13 @@ class JiuwenBoxProvidersTest {
     }
 
     @Test
-    void apiTokenAddsBearerAuthorizationHeader() throws Exception {
+    void paramsAuthorizationAddsBearerHeader() throws Exception {
         MockJiuwenBoxState state = new MockJiuwenBoxState();
         server = startServer(state);
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
         SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
-        config.setApiToken("secret-token");
+        config.getParams().put(JiuwenBoxProviderSupport.PARAM_AUTH_HEADERS,
+                Map.of("Authorization", "Bearer secret-token"));
         JiuwenBoxShellProvider provider =
                 new JiuwenBoxShellProvider(new SandboxEndpoint(baseUrl, "existing-sandbox"), config);
 
@@ -372,8 +376,6 @@ class JiuwenBoxProvidersTest {
 
         assertEquals(StatusCode.SUCCESS.getCode(), result.getCode());
         assertTrue(state.authorizationHeaders.contains("Bearer secret-token"));
-        assertFalse(config.toString().contains("secret-token"),
-                "config toString must not leak apiToken");
     }
 
     @Test

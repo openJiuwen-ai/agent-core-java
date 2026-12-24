@@ -4361,7 +4361,10 @@ class SandboxGatewayConcurrencyRaceTest {
                         "host_path", preserveFile.toString(),
                         "sandbox_path", "/p/readiness.txt",
                         "kind", "file"))));
-        cfg.setApiToken(apiToken);
+        java.util.Map<String, Object> authParams = new java.util.LinkedHashMap<>(cfg.getParams());
+        authParams.put("_ojw_auth_headers",
+                java.util.Map.of("Authorization", "Bearer " + apiToken));
+        cfg.setParams(authParams);
 
         CompletableFuture<GatewayResponse> first = gateway.handleRequest(cfg, shellReq(key));
         try {
