@@ -4,7 +4,11 @@
 
 package com.openjiuwen.harness.rails.skills;
 
+import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.foundation.tool.Tool;
+import com.openjiuwen.core.multitenant.TenantContext;
+import com.openjiuwen.core.multitenant.TenantContextHolder;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.prompts.PromptSection;
 import com.openjiuwen.core.singleagent.prompts.SystemPromptBuilder;
@@ -57,6 +61,8 @@ import java.util.concurrent.CompletionStage;
  */
 public class SkillUseRail extends DeepAgentRail {
 
+    private static final LoggerProtocol LOGGER = Loggers.COMMON;
+
     public static final String SKILL_MODE_ALL = "all";
     public static final String SKILL_MODE_AUTO_LIST = "auto_list";
     private static final Set<String> VALID_SKILL_MODES =
@@ -73,6 +79,12 @@ public class SkillUseRail extends DeepAgentRail {
     private final Set<String> enabledSkills;
     private final Set<String> disabledSkills;
     private final List<RemoteSkillSource> remoteSkillSources;
+
+    /**
+     * Host-supplied visibility policy applied on top of the static enabled/disabled
+     * lists; {@code null} keeps every statically configured skill visible.
+     */
+    private volatile SkillAccessFilter skillAccessFilter;
 
     /**
      * Immutable snapshot of the visible skills, swapped atomically by {@link #reloadSkills()}.
@@ -218,6 +230,7 @@ public class SkillUseRail extends DeepAgentRail {
         var copy = new SkillUseRail(dirs, skillMode,
                 List.copyOf(enabledSkills), List.copyOf(disabledSkills), remoteSkillSources, enableCache, includeTools);
         copy.configuredSources = configuredSources;
+        copy.skillAccessFilter = this.skillAccessFilter;
         copy.setPriority(getPriority());
         return copy;
     }
@@ -315,6 +328,26 @@ public class SkillUseRail extends DeepAgentRail {
 
     public Set<String> getEnabledSkills() {
         return new LinkedHashSet<>(enabledSkills);
+    }
+
+    /**
+     * Installs a host-supplied visibility policy, applied when the visible-skill
+     * snapshot is rebuilt and after the static enabled/disabled filters. Call
+     * {@link #reloadSkills()} to apply a filter change to the current snapshot.
+     *
+     * @param filter access filter, or {@code null} to remove it
+     */
+    public void setSkillAccessFilter(SkillAccessFilter filter) {
+        this.skillAccessFilter = filter;
+    }
+
+    /**
+     * Returns the installed access filter.
+     *
+     * @return the filter, or {@code null} when none is installed
+     */
+    public SkillAccessFilter getSkillAccessFilter() {
+        return skillAccessFilter;
     }
 
     public void prependSkillDirs(List<String> dirs) {
@@ -858,6 +891,10 @@ public class SkillUseRail extends DeepAgentRail {
 
     private List<SkillDescriptor> filterSkills(List<SkillDescriptor> candidates) {
         List<SkillDescriptor> result = new ArrayList<>();
+        if (candidates.isEmpty()) {
+            return result;
+        }
+        SkillAccessContext accessContext = currentAccessContext();
         for (SkillDescriptor skill : candidates) {
             if (!enabledSkills.isEmpty() && !enabledSkills.contains(skill.name())) {
                 continue;
@@ -865,9 +902,35 @@ public class SkillUseRail extends DeepAgentRail {
             if (disabledSkills.contains(skill.name())) {
                 continue;
             }
+            if (!isAccessible(accessContext, skill)) {
+                continue;
+            }
             result.add(skill);
         }
         return result;
+    }
+
+    private SkillAccessContext currentAccessContext() {
+        TenantContext tenant = TenantContextHolder.getCurrentTenant();
+        Object session = currentSession();
+        if (tenant == null && session == null) {
+            return SkillAccessContext.NONE;
+        }
+        return new SkillAccessContext(tenant, session);
+    }
+
+    private boolean isAccessible(SkillAccessContext context, SkillDescriptor skill) {
+        SkillAccessFilter filter = skillAccessFilter;
+        if (filter == null) {
+            return true;
+        }
+        try {
+            return filter.canAccess(context, skill);
+        } catch (RuntimeException exception) {
+            LOGGER.warn("[SkillUseRail] skill '{}' denied because the access filter failed: {}",
+                    skill.name(), exception.getMessage(), exception);
+            return false;
+        }
     }
 
     private List<Map<String, Object>> dumpSkills(Object session) {
