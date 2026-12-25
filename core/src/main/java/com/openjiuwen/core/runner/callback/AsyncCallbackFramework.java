@@ -1266,9 +1266,9 @@ public class AsyncCallbackFramework implements DecoratorFramework {
     // 回调注销后清掉它的指标项；同名回调在该事件上仍有注册时保留
     private void dropMetricsIfUnused(String event, Function<Map<String, Object>, Object> callback) {
         String name = callbackName(callback);
-        boolean stillRegistered = snapshot(callbacks.get(event)).stream()
+        boolean hasSameNameCallback = snapshot(callbacks.get(event)).stream()
                 .anyMatch(info -> name.equals(callbackName(info.getCallback())));
-        if (!stillRegistered) {
+        if (!hasSameNameCallback) {
             metrics.remove(event + ":" + name);
         }
     }
