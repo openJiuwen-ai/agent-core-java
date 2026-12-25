@@ -159,7 +159,9 @@ public class StreamEmitter {
         if (streamFailure != failure) {
             streamFailure.addSuppressed(failure);
         }
-        state = State.FAILED;
+        if (state != State.CLOSED) {
+            state = State.FAILED;
+        }
     }
 
     public RuntimeException streamFailure() {

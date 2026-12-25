@@ -31,6 +31,18 @@ class StreamCheckpointTest {
     private final StreamWriterManager manager = new StreamWriterManager(emitter);
 
     @Test
+    void cleanupFailurePreservesClosedStreamAndOriginalFailure() {
+        var saveFailure = new IllegalStateException("Save refused");
+        var cleanupFailure = new IllegalStateException("Cleanup failed");
+        emitter.checkpointFailed(saveFailure);
+        emitter.close();
+        emitter.checkpointFailed(cleanupFailure);
+        assertTrue(emitter.isClosed());
+        assertSame(saveFailure, emitter.streamFailure());
+        assertEquals(List.of(cleanupFailure), List.of(saveFailure.getSuppressed()));
+    }
+
+    @Test
     void writersUsePublicEmitWithoutCheckpoint() {
         List<String> seen = new ArrayList<>();
         StreamEmitter custom = new StreamEmitter() {
