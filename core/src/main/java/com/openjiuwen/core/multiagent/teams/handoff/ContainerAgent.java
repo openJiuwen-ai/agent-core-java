@@ -16,6 +16,10 @@ import com.openjiuwen.core.session.stream.StreamMode;
 import com.openjiuwen.core.singleagent.AbilityManager;
 import com.openjiuwen.core.singleagent.BaseAgent;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
+import com.openjiuwen.core.context.context.ContextUtils;
+
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -138,15 +142,46 @@ public class ContainerAgent extends BaseAgent implements CommunicableAgent {
             if (toolCalls == null) {
                 toolCalls = readProperty(message, "tool_calls");
             }
-            boolean hasToolCalls = toolCalls instanceof Collection<?> calls && !calls.isEmpty();
+            if (toolCalls == null) {
+                toolCalls = readProperty(message, "tool_call");
+            }
+            boolean hasToolCalls = (toolCalls instanceof Collection<?> calls && !calls.isEmpty())
+                    || toolCalls instanceof Map<?, ?>;
             boolean assistantLike = message instanceof com.openjiuwen.core.foundation.llm.schema.AssistantMessage
                     || "assistant".equals(Objects.toString(readProperty(message, "role"), ""));
-            if (assistantLike && hasToolCalls) {
+            if (assistantLike && (hasToolCalls || isSyntheticAssistantMessage(message))) {
+                continue;
+            }
+            if ("user".equals(Objects.toString(readProperty(message, "role"), ""))
+                    && isSyntheticUserMessage(message)) {
                 continue;
             }
             cleaned.add(message);
         }
         return cleaned;
+    }
+
+    private static boolean isSyntheticAssistantMessage(Object message) {
+        if (message instanceof BaseMessage baseMessage) {
+            return ContextMessageOrigin.isSynthetic(baseMessage);
+        }
+        Object metadata = readProperty(message, "metadata");
+        if (metadata instanceof Map<?, ?> metadataMap) {
+            Object origin = metadataMap.get(ContextMessageOrigin.METADATA_KEY);
+            return origin != null && !ContextMessageOrigin.REAL_USER.equals(String.valueOf(origin));
+        }
+        return false;
+    }
+
+    private static boolean isSyntheticUserMessage(Object message) {
+        if (message instanceof BaseMessage baseMessage) {
+            return !ContextUtils.isRealUserMessage(baseMessage);
+        }
+        Object content = readProperty(message, "content");
+        return ContextUtils.isSyntheticUserPayload(
+                Objects.toString(readProperty(message, "name"), ""),
+                readProperty(message, "metadata"),
+                content instanceof String text ? text : ContextUtils.extractTextContent(content));
     }
 
     protected void saveContextToTeamSession(AgentSessionApi agentSession, AgentTeamSession teamSession) {
@@ -495,21 +530,38 @@ public class ContainerAgent extends BaseAgent implements CommunicableAgent {
     /**
      * Dynamic message identity matching Python's tuple key in {@code _save_context_to_team_session}.
      */
-    private record MessageKey(Object role, String content, String toolCalls, Object toolCallId) {
+    private record MessageKey(Object role, String content, String toolCalls, Object toolCallId,
+                              String name, String origin) {
         private static MessageKey from(Object message) {
             Object toolCalls = readProperty(message, "toolCalls");
             if (toolCalls == null) {
                 toolCalls = readProperty(message, "tool_calls");
             }
+            if (toolCalls == null) {
+                toolCalls = readProperty(message, "tool_call");
+            }
             Object toolCallId = readProperty(message, "toolCallId");
             if (toolCallId == null) {
                 toolCallId = readProperty(message, "tool_call_id");
             }
+            String origin = "";
+            if (message instanceof BaseMessage baseMessage) {
+                origin = Objects.toString(ContextMessageOrigin.origin(baseMessage), "");
+            } else {
+                Object metadata = readProperty(message, "metadata");
+                if (metadata instanceof Map<?, ?> metadataMap
+                        && metadataMap.get(ContextMessageOrigin.METADATA_KEY) != null) {
+                    origin = String.valueOf(metadataMap.get(ContextMessageOrigin.METADATA_KEY));
+                }
+            }
+            Object content = readProperty(message, "content");
             return new MessageKey(
                     Objects.toString(readProperty(message, "role"), ""),
-                    Objects.toString(readProperty(message, "content"), ""),
+                    ContextUtils.extractTextContent(content),
                     Objects.toString(toolCalls, ""),
-                    Objects.toString(toolCallId, "")
+                    Objects.toString(toolCallId, ""),
+                    Objects.toString(readProperty(message, "name"), ""),
+                    origin
             );
         }
     }

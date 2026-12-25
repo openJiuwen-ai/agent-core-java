@@ -45,6 +45,7 @@ import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.workflow.WorkflowCard;
 import com.openjiuwen.core.workflow.WorkflowExecutionState;
 import com.openjiuwen.core.workflow.WorkflowOutput;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -816,7 +817,7 @@ public class AbilityManager {
             }
         }
         if (toolMessage == null) {
-            toolMessage = new ToolMessage(String.valueOf(toolResult), toolCall.getId(), toolCall.getName());
+            toolMessage = new ToolMessage(buildToolMessageContent(toolResult), toolCall.getId(), toolCall.getName());
         }
         return new ExecutionResult(toolResult, toolMessage);
     }
@@ -1489,7 +1490,7 @@ public class AbilityManager {
         }
         if (data instanceof Map<?, ?> dataMap && dataMap.containsKey("content")) {
             Object content = dataMap.get("content");
-            String text = content == null ? "" : String.valueOf(content);
+            String text = ContextUtils.extractTextContent(content);
             if (!text.isEmpty()) {
                 return text;
             }

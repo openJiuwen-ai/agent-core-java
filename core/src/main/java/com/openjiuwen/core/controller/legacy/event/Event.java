@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.controller.legacy.event;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -63,7 +64,7 @@ public class Event {
         if (content instanceof InteractiveInput interactiveInput) {
             eventContent.setInteractiveInput(interactiveInput);
         } else if (content != null) {
-            eventContent.setQuery(String.valueOf(content));
+            eventContent.setQuery(ContextUtils.extractTextContent(content));
         }
         if (extensions != null) {
             eventContent.setExtensions(new LinkedHashMap<>(extensions));

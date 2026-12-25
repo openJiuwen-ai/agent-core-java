@@ -4,6 +4,8 @@
 
 package com.openjiuwen.core.workflow.component;
 
+import com.openjiuwen.core.context.context.ContextUtils;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -106,8 +108,29 @@ public class TemplateUtils {
         if (value instanceof String text) {
             return text;
         }
+        if (value instanceof Map<?, ?> map && ContextUtils.isTextOrMediaMap(map)) {
+            return ContextUtils.extractTextContent(map);
+        }
+        if (value instanceof List<?> list && isContentPartList(list)) {
+            return ContextUtils.extractTextContent(list);
+        }
         // Java-idiomatic rendering (Map/List toString); keep pythonRepr for explicit callers.
         return String.valueOf(value);
+    }
+
+    private static boolean isContentPartList(List<?> list) {
+        if (list.isEmpty()) {
+            return false;
+        }
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> map)) {
+                return false;
+            }
+            if (!ContextUtils.isContentPart(map) && !ContextUtils.isTextOrMediaMap(map)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

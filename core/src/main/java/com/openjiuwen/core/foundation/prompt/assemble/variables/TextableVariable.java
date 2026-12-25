@@ -9,6 +9,7 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.common.logging.events.LogEventType;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 
 import java.lang.reflect.Field;
@@ -168,9 +169,18 @@ public class TextableVariable extends Variable {
             return "null";
         }
         if (rawValue instanceof BaseMessage message) {
+            if (isMultimodalContent(message.getContent())) {
+                return ContextUtils.extractTextContent(message.getContent());
+            }
             return String.valueOf(message.modelDump());
         }
+        if (rawValue instanceof Map<?, ?> map && ContextUtils.isTextOrMediaMap(map)) {
+            return ContextUtils.extractTextContent(map);
+        }
         if (rawValue instanceof List<?> list) {
+            if (isMultimodalContentList(list)) {
+                return ContextUtils.extractTextContent(list);
+            }
             List<Object> normalized = new ArrayList<>(list.size());
             for (Object item : list) {
                 if (item instanceof BaseMessage message) {
@@ -185,6 +195,28 @@ public class TextableVariable extends Variable {
             return String.valueOf(rawValue);
         }
         return String.valueOf(rawValue);
+    }
+
+    private static boolean isMultimodalContent(Object content) {
+        if (content instanceof Map<?, ?> map) {
+            return ContextUtils.isTextOrMediaMap(map);
+        }
+        return content instanceof List<?> list && isMultimodalContentList(list);
+    }
+
+    private static boolean isMultimodalContentList(List<?> list) {
+        if (list.isEmpty()) {
+            return false;
+        }
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> map)) {
+                return false;
+            }
+            if (!ContextUtils.isContentPart(map) && !ContextUtils.isTextOrMediaMap(map)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public String getText() {

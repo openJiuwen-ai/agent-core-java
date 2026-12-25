@@ -19,6 +19,8 @@ import com.openjiuwen.core.foundation.prompt.PromptTemplate;
 import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.session.NodeSessionApi;
 import com.openjiuwen.core.session.WorkflowCancellation;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -215,13 +217,15 @@ public class QuestionerDirectReplyHandler {
             requiredNameStr = String.join(", ", requiredNameList)
                     + " (" + requiredNameList.size() + " required field(s))";
             dialogueHistoryStr = chatHistory.stream()
-                    .map(m -> m.getRole() + ": " + m.getContent())
+                    .filter(m -> !ContextUtils.isSyntheticUserMessage(m))
+                    .map(m -> m.getRole() + ": " + ContextUtils.extractTextContent(m.getContent()))
                     .collect(Collectors.joining("\n"));
         } else {
             requiredNameStr = String.join("、", requiredNameList)
                     + requiredNameList.size() + "个必要信息";
             dialogueHistoryStr = chatHistory.stream()
-                    .map(m -> m.getRole() + "：" + m.getContent())
+                    .filter(m -> !ContextUtils.isSyntheticUserMessage(m))
+                    .map(m -> m.getRole() + "：" + ContextUtils.extractTextContent(m.getContent()))
                     .collect(Collectors.joining("\n"));
         }
 
@@ -440,8 +444,8 @@ public class QuestionerDirectReplyHandler {
                 // context may not support getContextWindow in all implementations
             }
         }
-        // Ensure last message is a user message
-        if (result.isEmpty() || "assistant".equals(result.get(result.size() - 1).getRole())) {
+        // Ensure last message is a genuine user message
+        if (result.isEmpty() || !ContextUtils.isRealUserMessage(result.get(result.size() - 1))) {
             result.add(newUserMessage(queryForHistory()));
         }
         return result;
@@ -458,14 +462,16 @@ public class QuestionerDirectReplyHandler {
         if (context == null || !config.isWithChatHistory() || !QuestionerUtils.isTruthy(content)) {
             return;
         }
-        context.addMessages(new AssistantMessage(content)).toCompletableFuture().join();
+        context.addMessages(ContextMessageOrigin.markSynthetic(
+                new AssistantMessage(content), ContextMessageOrigin.WORKFLOW_INSTRUCTION))
+                .toCompletableFuture().join();
     }
 
     private BaseMessage newUserMessage(Object content) {
         UserMessage userMessage = new UserMessage();
         userMessage.setRole("user");
         userMessage.setContent(content == null ? "" : content);
-        return userMessage;
+        return ContextMessageOrigin.markRealUser(userMessage);
     }
 
     private Object queryForHistory() {

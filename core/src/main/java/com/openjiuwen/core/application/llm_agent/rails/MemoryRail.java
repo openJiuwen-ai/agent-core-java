@@ -16,6 +16,8 @@ import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.spi.memory.MemoryRuntime;
 import com.openjiuwen.spi.memory.MemoryRuntimeResolver;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -97,11 +99,15 @@ public class MemoryRail extends AgentRail {
             return;
         }
 
+        Object origin = context.getExtra().get(ContextMessageOrigin.METADATA_KEY);
+        if (origin != null && !ContextMessageOrigin.REAL_USER.equals(String.valueOf(origin))) {
+            return;
+        }
         String query = stringValue(context.getExtra().get(ORIGINAL_QUERY_KEY));
         String output = stringValue(result.get("output"));
         List<BaseMessage> messageList = new ArrayList<>();
         if (!query.isEmpty()) {
-            messageList.add(new UserMessage(query));
+            messageList.add(ContextMessageOrigin.markRealUser(new UserMessage(query)));
         }
         if (!output.isEmpty()) {
             messageList.add(new AssistantMessage(output));
@@ -182,13 +188,24 @@ public class MemoryRail extends AgentRail {
     }
 
     private String readQuery(Object inputs) {
+        Object query;
         if (inputs instanceof InvokeInputs invokeInputs) {
-            return stringValue(invokeInputs.getQuery());
+            query = invokeInputs.getQuery();
+        } else if (inputs instanceof Map<?, ?> map) {
+            query = map.get("query");
+        } else {
+            query = readAttribute(inputs, "query");
         }
-        if (inputs instanceof Map<?, ?> map) {
-            return stringValue(map.get("query"));
+        if (query == null) {
+            return "";
         }
-        return stringValue(readAttribute(inputs, "query"));
+        if (query instanceof String text) {
+            return text;
+        }
+        if (query instanceof List<?> || query instanceof Map<?, ?>) {
+            return ContextUtils.extractTextContent(query);
+        }
+        return stringValue(query);
     }
 
     @SuppressWarnings("unchecked")

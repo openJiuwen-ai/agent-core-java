@@ -28,6 +28,8 @@ import com.openjiuwen.core.foundation.llm.schema.ModelConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.prompt.PromptTemplate;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -235,10 +237,17 @@ public class IntentDetector {
             );
             StringBuilder chatHistoryBuilder = new StringBuilder();
             for (BaseMessage history : chatHistory) {
-                String roleName = IntentDetectionConstants.ROLE_MAP.getOrDefault(history.getRole(), "用户");
+                if (ContextUtils.isSyntheticUserMessage(history)
+                        || ("assistant".equals(history.getRole()) && ContextMessageOrigin.isSynthetic(history))) {
+                    continue;
+                }
+                String roleName = IntentDetectionConstants.ROLE_MAP.get(history.getRole());
+                if (roleName == null) {
+                    continue;
+                }
                 chatHistoryBuilder.append(roleName)
                         .append(": ")
-                        .append(history.getContentAsString())
+                        .append(ContextUtils.extractTextContent(history.getContent()))
                         .append('\n');
             }
             currentInputs.put(IntentDetectionConstants.CHAT_HISTORY, chatHistoryBuilder.toString());
@@ -397,7 +406,14 @@ public class IntentDetector {
                 return List.of();
             }
             List<BaseMessage> contextMessages = context.getMessages(null, true);
-            List<BaseMessage> messages = contextMessages == null ? List.of() : contextMessages;
+            List<BaseMessage> messages = new ArrayList<>();
+            if (contextMessages != null) {
+                for (BaseMessage message : contextMessages) {
+                    if (!ContextUtils.isSyntheticUserMessage(message)) {
+                        messages.add(message);
+                    }
+                }
+            }
             int maxMessages = Math.max(0, chatHistoryMaxTurn) * 2;
             if (maxMessages == 0 || messages.size() <= maxMessages) {
                 return List.copyOf(messages);

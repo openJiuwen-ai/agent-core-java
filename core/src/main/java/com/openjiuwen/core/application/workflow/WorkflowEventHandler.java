@@ -42,6 +42,8 @@ import com.openjiuwen.core.session.stream.TraceSchema;
 import com.openjiuwen.core.workflow.WorkflowChunk;
 import com.openjiuwen.core.workflow.WorkflowExecutionState;
 import com.openjiuwen.core.workflow.WorkflowOutput;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -787,9 +789,6 @@ public class WorkflowEventHandler extends EventHandler {
         Map<String, Object> inputMap = extractInputMap(event);
         if (!inputMap.isEmpty()) {
             Object query = inputMap.get("query");
-            if (query instanceof String s) {
-                return s;
-            }
             if (query instanceof InteractiveInput interactiveInput) {
                 Object rawInputs = interactiveInput.getRawInputs();
                 if (rawInputs != null) {
@@ -801,9 +800,13 @@ public class WorkflowEventHandler extends EventHandler {
                 }
                 return "";
             }
-            Object content = inputMap.get("content");
-            if (content instanceof String s) {
-                return s;
+            String queryText = ContextUtils.extractStructuredText(query);
+            if (!queryText.isEmpty()) {
+                return queryText;
+            }
+            String contentText = ContextUtils.extractStructuredText(inputMap.get("content"));
+            if (!contentText.isEmpty()) {
+                return contentText;
             }
         }
         if (event == null) {
@@ -1035,11 +1038,23 @@ public class WorkflowEventHandler extends EventHandler {
         if (messages == null || messages.isEmpty()) {
             return "";
         }
-        int limit = Math.min(messages.size(), maxRounds * 2);
+        List<BaseMessage> relevant = new ArrayList<>();
+        for (BaseMessage message : messages) {
+            if (ContextUtils.isRealUserMessage(message)
+                    || ("assistant".equals(message.getRole())
+                    && !ContextMessageOrigin.isSynthetic(message))) {
+                relevant.add(message);
+            }
+        }
+        if (relevant.isEmpty()) {
+            return "";
+        }
+        int limit = Math.min(relevant.size(), maxRounds * 2);
         StringBuilder builder = new StringBuilder();
-        for (BaseMessage message : messages.subList(messages.size() - limit, messages.size())) {
+        for (BaseMessage message : relevant.subList(relevant.size() - limit, relevant.size())) {
             String roleName = "assistant".equals(message.getRole()) ? "助手" : "用户";
-            builder.append(roleName).append(": ").append(message.getContentAsString()).append("\n");
+            builder.append(roleName).append(": ")
+                    .append(ContextUtils.extractTextContent(message.getContent())).append("\n");
         }
         return builder.toString();
     }
@@ -1128,7 +1143,8 @@ public class WorkflowEventHandler extends EventHandler {
         if (content == null || content.isBlank()) {
             return;
         }
-        addMessageToContext(getOrCreateAgentContext(session), new UserMessage(content), true);
+        addMessageToContext(getOrCreateAgentContext(session),
+                ContextMessageOrigin.markRealUser(new UserMessage(content)), true);
     }
 
     private void addAssistantMessageToAgentContext(AgentSessionApi session, String content) {
@@ -1155,6 +1171,7 @@ public class WorkflowEventHandler extends EventHandler {
             BaseMessage previous = context.peekLastMessage();
             if (previous != null
                     && message.getRole().equals(previous.getRole())
+                    && ContextUtils.isRealUserMessage(previous) == ContextUtils.isRealUserMessage(message)
                     && message.getContentAsString().equals(previous.getContentAsString())) {
                 return;
             }

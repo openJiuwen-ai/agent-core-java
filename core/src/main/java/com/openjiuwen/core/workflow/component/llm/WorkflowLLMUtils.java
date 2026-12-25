@@ -4,6 +4,8 @@
 
 package com.openjiuwen.core.workflow.component.llm;
 
+import com.openjiuwen.core.context.context.ContextUtils;
+
 /**
  * Utility class for workflow LLM operations.
  * <p>
@@ -28,7 +30,7 @@ public final class WorkflowLLMUtils {
         try {
             java.lang.reflect.Method getContent = response.getClass().getMethod("getContent");
             Object content = getContent.invoke(response);
-            return content != null ? content.toString() : "";
+            return ContextUtils.extractTextContent(content);
         } catch (Exception e) {
             return response.toString();
         }
