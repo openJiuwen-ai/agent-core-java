@@ -15,11 +15,14 @@ import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -143,6 +146,43 @@ class AsyncCallbackFrameworkTest {
         framework.unregisterByTags(Set.of("remove"));
 
         assertEquals(List.of("kept"), framework.triggerResults("event"));
+    }
+
+    @Test
+    void concurrentRegisterAndUnregister_neverLosesARegisteredCallback() throws Exception {
+        AsyncCallbackFramework framework = new AsyncCallbackFramework();
+        int rounds = 3000;
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 1L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(4), runnable -> {
+                    Thread thread = new Thread(runnable, "callback-register-race");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        try {
+            Future<?> first = pool.submit(() -> registerAndVerify(framework, "first", rounds));
+            Future<?> second = pool.submit(() -> registerAndVerify(framework, "second", rounds));
+            first.get(120L, TimeUnit.SECONDS);
+            second.get(120L, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void registerAndVerify(AsyncCallbackFramework framework, String name, int rounds) {
+        Function<Map<String, Object>, Object> callback = named(name, kwargs -> name);
+        for (int round = 0; round < rounds; round++) {
+            framework.registerSync("event", callback, 0, false, "default", Set.of(), List.of(), null,
+                    null, 0, 0.0, null, "");
+            List<CallbackInfo> mapped = framework.getCallbacks().get("event");
+            assertNotNull(mapped, "event key must exist right after a successful register");
+            List<CallbackInfo> current;
+            synchronized (mapped) {
+                current = new ArrayList<>(mapped);
+            }
+            assertTrue(current.stream().anyMatch(info -> info.getCallback() == callback),
+                    "registered callback must stay visible in the mapped event list");
+            framework.unregisterSync("event", callback);
+        }
     }
 
     @Test
