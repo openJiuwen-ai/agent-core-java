@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -99,6 +100,58 @@ class FirstSegmentRetryIteratorTest {
 
         assertThat(iterator.hasNext()).isFalse();
         assertThat(opens).hasValue(0);
+    }
+
+    @Test
+    void closeDuringFirstSegmentBackoff_doesNotReopenStream() {
+        AtomicReference<FirstSegmentRetryIterator<String>> self = new AtomicReference<>();
+        AtomicInteger opens = new AtomicInteger();
+        ModelCallRetrier closingRetrier = new ModelCallRetrier(delay -> closeQuietly(self.get()), () -> 0.0D);
+        ModelCallRetrier.StreamAttempt<String> attempt = () -> {
+            opens.incrementAndGet();
+            return new FakeHandle(List.of("unexpected").iterator(), () -> { });
+        };
+        FirstSegmentRetryIterator<String> iterator = new FirstSegmentRetryIterator<>(context(2), attempt,
+            failingHandle(temporaryFailure(), () -> { }), closingRetrier, null);
+        self.set(iterator);
+
+        assertThat(iterator.hasNext()).isFalse();
+        assertThat(opens).hasValue(0);
+    }
+
+    @Test
+    void closeDuringReopenBackoff_stopsFurtherOpenAttempts() {
+        AtomicReference<FirstSegmentRetryIterator<String>> self = new AtomicReference<>();
+        AtomicInteger opens = new AtomicInteger();
+        ModelCallRetrier closingRetrier = new ModelCallRetrier(delay -> {
+            if (opens.get() > 0) {
+                closeQuietly(self.get());
+            }
+        }, () -> 0.0D);
+        ModelCallRetrier.StreamAttempt<String> attempt = () -> {
+            if (opens.incrementAndGet() == 1) {
+                throw temporaryFailure();
+            }
+            return new FakeHandle(List.of("unexpected").iterator(), () -> { });
+        };
+        FirstSegmentRetryIterator<String> iterator = new FirstSegmentRetryIterator<>(context(2), attempt,
+            failingHandle(temporaryFailure(), () -> { }), closingRetrier, null);
+        self.set(iterator);
+
+        assertThat(iterator.hasNext()).isFalse();
+        assertThat(opens).hasValue(1);
+    }
+
+    @Test
+    void cancellationDuringReopen_propagatesWhenIteratorIsStillOpen() {
+        CancellationException cancelled = new CancellationException("cancelled by caller");
+        ModelCallRetrier.StreamAttempt<String> attempt = () -> {
+            throw cancelled;
+        };
+        FirstSegmentRetryIterator<String> iterator = new FirstSegmentRetryIterator<>(context(2), attempt,
+            failingHandle(temporaryFailure(), () -> { }), retrier, null);
+
+        assertThatThrownBy(iterator::hasNext).isSameAs(cancelled);
     }
 
     @Test
