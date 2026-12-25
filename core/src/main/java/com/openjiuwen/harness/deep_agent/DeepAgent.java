@@ -136,6 +136,7 @@ import java.util.concurrent.ExecutorService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -156,6 +157,13 @@ public class DeepAgent implements AutoCloseable {
     /** Bounded pool so invoke returns a Future while steer/followUp can run concurrently. */
     private static final ExecutorService INVOKE_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("deep-agent-invoke", true);
+
+    /**
+     * Internal round-result marker: this round already forwarded the inner agent's answer frame.
+     * The task loop reads it from the last round and removes it before the round result is used
+     * any further, so it never leaves core.
+     */
+    private static final String INNER_ANSWER_FORWARDED_KEY = "_inner_answer_forwarded";
 
     private final AgentCard card;
     private final DeepAgentConfig config;
@@ -243,7 +251,6 @@ public class DeepAgent implements AutoCloseable {
     private final Map<String, LoopCoordinator> sessionLoopCoordinators = new ConcurrentHashMap<>();
     private final Map<String, AgentSessionApi> activeInnerStreamingSessions = new ConcurrentHashMap<>();
     private final Set<String> pendingInnerStreamCancellations = ConcurrentHashMap.newKeySet();
-    private final Set<String> sessionsWithForwardedInnerAnswer = ConcurrentHashMap.newKeySet();
     private TaskLoopController loopController;
     private TaskManager taskManager;
     private TaskScheduler taskScheduler;
@@ -1572,7 +1579,6 @@ public class DeepAgent implements AutoCloseable {
             mergeSessionState(session, effectiveSession);
         }
         Map<String, Object> result = runTaskLoop(normalized, effectiveSession);
-        sessionsWithForwardedInnerAnswer.remove(effectiveSession.getSessionId());
         effectiveSession.postRun();
         if (session != null) {
             replaceSessionState(effectiveSession, session);
@@ -1817,15 +1823,13 @@ public class DeepAgent implements AutoCloseable {
             DeepAgentSession effectiveSession,
             AgentSessionApi session
     ) {
-        String sessionId = effectiveSession.getSessionId();
-        sessionsWithForwardedInnerAnswer.remove(sessionId);
+        AtomicBoolean lastRoundForwardedAnswer = new AtomicBoolean();
         try {
             Map<String, Object> result = withDeepAgentInvokeLifecycle(
                     normalized,
-                    () -> runTaskLoop(normalized, effectiveSession)
+                    () -> runTaskLoop(normalized, effectiveSession, lastRoundForwardedAnswer)
             );
-            boolean hasForwardedInnerAnswer = sessionsWithForwardedInnerAnswer.remove(sessionId);
-            if (!hasForwardedInnerAnswer || !isPlainAnswerResult(result)) {
+            if (!lastRoundForwardedAnswer.get() || !isPlainAnswerResult(result)) {
                 writeTopLevelStreamResult(effectiveSession, 0, result, true);
             }
         } catch (Error error) {
@@ -1957,7 +1961,6 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private void finishStreamSession(DeepAgentSession effectiveSession, AgentSessionApi session) {
-        sessionsWithForwardedInnerAnswer.remove(effectiveSession.getSessionId());
         if (session != null) {
             replaceSessionState(effectiveSession, session);
         }
@@ -2383,6 +2386,11 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private Map<String, Object> runTaskLoop(Map<String, Object> normalized, AgentSessionApi session) {
+        return runTaskLoop(normalized, session, null);
+    }
+
+    private Map<String, Object> runTaskLoop(Map<String, Object> normalized, AgentSessionApi session,
+            AtomicBoolean lastRoundForwardedAnswer) {
         ensureTaskLoopRuntime();
         LoopCoordinator coordinator = coordinatorForSession(session);
         coordinator.reset();
@@ -2420,6 +2428,7 @@ public class DeepAgent implements AutoCloseable {
                         Boolean.TRUE.equals(normalized.get("_collect_inner_stream")),
                         normalized
                 ));
+                recordForwardedAnswer(roundResult, lastRoundForwardedAnswer);
                 roundResult.put("query", currentQuery);
                 if (!Objects.equals(roundQuery, currentQuery)) {
                     roundResult.put("task_instruction_query", roundQuery);
@@ -2810,27 +2819,30 @@ public class DeepAgent implements AutoCloseable {
                 streamItems.add(chunk);
                 if (chunk instanceof OutputSchema outputSchema) {
                     session.writeStream(outputSchema);
-                    noteForwardedInnerAnswer(session, outputSchema);
                 }
             });
             replaceSessionState(innerSession, session);
-            Map<String, Object> result = extractFinalStreamResult(streamItems);
+            Map<String, Object> result = new LinkedHashMap<>(extractFinalStreamResult(streamItems));
             List<Object> normalizedChunks = normalizeStreamChunks(streamItems);
             if (!normalizedChunks.isEmpty()) {
                 result.put("stream_chunks", normalizedChunks);
             }
+            result.put(INNER_ANSWER_FORWARDED_KEY, hasForwardedAnswer(streamItems));
             return result;
         } finally {
             activeInnerStreamingSessions.remove(sessionId, innerSession);
         }
     }
 
-    // The inner round already delivered its answer as a forwarded answer frame; the outer task loop
-    // must not append the whole result package again on that path.
-    private void noteForwardedInnerAnswer(AgentSessionApi session, OutputSchema chunk) {
-        if (session != null && session.getSessionId() != null && "answer".equals(chunk.getType())) {
-            sessionsWithForwardedInnerAnswer.add(session.getSessionId());
+    // Whether this round already delivered its answer as a forwarded answer frame; the outer task
+    // loop must not append the whole result package again when the last round did.
+    private static boolean hasForwardedAnswer(List<Object> streamItems) {
+        for (Object item : streamItems) {
+            if (item instanceof OutputSchema schema && "answer".equals(schema.getType())) {
+                return true;
+            }
         }
+        return false;
     }
 
     private void cancelInnerStreamIfAborted(AgentSessionApi innerSession) {
@@ -3022,6 +3034,7 @@ public class DeepAgent implements AutoCloseable {
         copyIfPresent(source, result, "streamChunks");
         copyIfPresent(source, result, "chunks");
         copyIfPresent(source, result, "inner_stream");
+        copyIfPresent(source, result, INNER_ANSWER_FORWARDED_KEY);
         return result;
     }
 
@@ -3134,6 +3147,16 @@ public class DeepAgent implements AutoCloseable {
     private static void copyIfPresent(Map<String, Object> source, Map<String, Object> target, String key) {
         if (source != null && source.get(key) != null) {
             target.put(key, source.get(key));
+        }
+    }
+
+    // Whether this round forwarded an inner answer frame: read for the outer stream decision and
+    // removed right away so the marker never reaches rails, step boundaries or a result package.
+    private static void recordForwardedAnswer(Map<String, Object> roundResult,
+            AtomicBoolean lastRoundForwardedAnswer) {
+        boolean hasForwardedAnswer = Boolean.TRUE.equals(roundResult.remove(INNER_ANSWER_FORWARDED_KEY));
+        if (lastRoundForwardedAnswer != null) {
+            lastRoundForwardedAnswer.set(hasForwardedAnswer);
         }
     }
     private static <T> T nullValue() {

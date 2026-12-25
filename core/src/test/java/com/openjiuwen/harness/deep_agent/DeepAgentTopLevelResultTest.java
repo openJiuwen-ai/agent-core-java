@@ -15,18 +15,24 @@ import com.openjiuwen.harness.schema.config.DeepAgentConfig;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * The outer task loop must not append the whole result package when the inner round already
- * forwarded its answer; failure, error, interrupt and cancellation shapes still go out.
+ * The outer task loop must not append the whole result package when the last round already
+ * forwarded its answer; failure, error, interrupt and cancellation shapes still go out, and a
+ * concurrent request on the same session never changes what the running request emits.
  *
  * @since 0.1.19
  */
@@ -51,9 +57,9 @@ class DeepAgentTopLevelResultTest {
         ScriptedStreamAgent inner = new ScriptedStreamAgent(card(), List.of(
                 new OutputSchema("controller_output", 0, Map.of("output", "chunk-0")),
                 answerFrame()));
-        agent = newTaskLoopAgent(inner);
+        agent = newTaskLoopAgent(inner, 1);
 
-        List<Object> chunks = runStream();
+        List<Object> chunks = runStream(Map.of("query", "hello"));
 
         assertThat(innerForwardedAnswerCount(chunks)).isEqualTo(1);
         assertThat(topLevelPackageCount(chunks)).isZero();
@@ -63,9 +69,9 @@ class DeepAgentTopLevelResultTest {
     void stream_innerWithoutAnswer_keepsTopLevelResultPackage() {
         ScriptedStreamAgent inner = new ScriptedStreamAgent(card(), List.of(
                 new OutputSchema("controller_output", 0, Map.of("output", "chunk-0"))));
-        agent = newTaskLoopAgent(inner);
+        agent = newTaskLoopAgent(inner, 1);
 
-        List<Object> chunks = runStream();
+        List<Object> chunks = runStream(Map.of("query", "hello"));
 
         assertThat(innerForwardedAnswerCount(chunks)).isZero();
         assertThat(topLevelPackageCount(chunks)).isEqualTo(1);
@@ -79,9 +85,9 @@ class DeepAgentTopLevelResultTest {
                         "output", "model retries exhausted",
                         "result_type", "error",
                         "failure", Map.of("code", "MODEL_ERROR")))));
-        agent = newTaskLoopAgent(inner);
+        agent = newTaskLoopAgent(inner, 1);
 
-        List<Object> chunks = runStream();
+        List<Object> chunks = runStream(Map.of("query", "hello"));
 
         assertThat(innerForwardedAnswerCount(chunks)).isEqualTo(1);
         assertThat(topLevelPackageCount(chunks)).isEqualTo(1);
@@ -91,12 +97,50 @@ class DeepAgentTopLevelResultTest {
     void stream_innerInteraction_doesNotDuplicateInterrupt() {
         ScriptedStreamAgent inner = new ScriptedStreamAgent(card(), List.of(
                 new OutputSchema(INTERACTION_TYPE, 0, Map.of("question", "confirm?"))));
-        agent = newTaskLoopAgent(inner);
+        agent = newTaskLoopAgent(inner, 1);
 
-        List<Object> chunks = runStream();
+        List<Object> chunks = runStream(Map.of("query", "hello"));
 
         assertThat(frameCount(chunks, INTERACTION_TYPE)).isEqualTo(1);
         assertThat(topLevelPackageCount(chunks)).isZero();
+    }
+
+    @Test
+    void stream_lastRoundWithoutForwardedAnswer_keepsTopLevelResultPackage() {
+        SequencedStreamAgent inner = new SequencedStreamAgent(card(), List.of(
+                List.of(answerFrame()),
+                List.of(new OutputSchema("llm_output", 0, "second round text"))));
+        agent = newTaskLoopAgent(inner, 2);
+        agent.isFollowUp("second round");
+
+        List<Object> chunks = runStream(Map.of("query", "hello"));
+
+        assertThat(innerForwardedAnswerCount(chunks)).isEqualTo(1);
+        assertThat(topLevelPackageCount(chunks)).isEqualTo(1);
+    }
+
+    @Test
+    @Timeout(60)
+    void stream_concurrentRequestOnSameSession_doesNotChangeRunningRequest() throws Exception {
+        LateBlockingAgent inner = new LateBlockingAgent(card());
+        agent = newTaskLoopAgent(inner, 1);
+        String sessionId = "top-level-result-concurrent-" + UUID.randomUUID();
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("query", "hello");
+        request.put("conversation_id", sessionId);
+
+        Iterator<Object> first = agent.stream(request, null, List.of(StreamMode.OUTPUT));
+        assertThat(inner.answerForwarded.await(20, TimeUnit.SECONDS)).isTrue();
+
+        List<Object> rejected = new ArrayList<>();
+        agent.stream(new LinkedHashMap<>(request), null, List.of(StreamMode.OUTPUT)).forEachRemaining(rejected::add);
+
+        inner.release.countDown();
+        List<Object> chunks = new ArrayList<>();
+        first.forEachRemaining(chunks::add);
+
+        assertThat(innerForwardedAnswerCount(chunks)).isEqualTo(1);
+        assertThat(topLevelPackageCount(chunks)).as("chunks=%s", chunks).isZero();
     }
 
     private static OutputSchema answerFrame() {
@@ -105,19 +149,18 @@ class DeepAgentTopLevelResultTest {
                 "result_type", "answer"));
     }
 
-    private List<Object> runStream() {
-        Map<String, Object> request = new java.util.LinkedHashMap<>();
-        request.put("query", "hello");
+    private List<Object> runStream(Map<String, Object> inputs) {
+        Map<String, Object> request = new LinkedHashMap<>(inputs);
         request.put("conversation_id", "top-level-result-" + UUID.randomUUID());
         List<Object> chunks = new ArrayList<>();
         agent.stream(request, null, List.of(StreamMode.OUTPUT)).forEachRemaining(chunks::add);
         return chunks;
     }
 
-    private DeepAgent newTaskLoopAgent(ReActAgent inner) {
+    private DeepAgent newTaskLoopAgent(ReActAgent inner, int maxIterations) {
         DeepAgent configured = new DeepAgent(card(), DeepAgentConfig.builder()
                 .enableTaskLoop(true)
-                .maxIterations(1)
+                .maxIterations(maxIterations)
                 .completionTimeout(5.0)
                 .workspacePath(tempDir.toString())
                 .build(), null);
@@ -183,6 +226,81 @@ class DeepAgentTopLevelResultTest {
         @Override
         public Object invoke(Object inputs, AgentSessionApi session) {
             return Map.of("output", "final", "result_type", "answer");
+        }
+    }
+
+    private static final class SequencedStreamAgent extends ReActAgent {
+        private final List<List<OutputSchema>> perCall;
+
+        private final AtomicInteger calls = new AtomicInteger();
+
+        private SequencedStreamAgent(AgentCard agentCard, List<List<OutputSchema>> perCall) {
+            super(agentCard);
+            this.perCall = perCall;
+        }
+
+        @Override
+        public Iterator<Object> stream(Object inputs, AgentSessionApi session, List<StreamMode> streamModes) {
+            int index = Math.min(calls.getAndIncrement(), perCall.size() - 1);
+            return new ArrayList<Object>(perCall.get(index)).iterator();
+        }
+
+        @Override
+        public Object invoke(Object inputs, AgentSessionApi session) {
+            return Map.of("output", "final", "result_type", "answer");
+        }
+    }
+
+    // Forwards the answer frame of the first round and then keeps that round open until released,
+    // so a second request on the same session arrives while the first one is still running.
+    private static final class LateBlockingAgent extends ReActAgent {
+        private final CountDownLatch answerForwarded = new CountDownLatch(1);
+
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        private final AtomicInteger calls = new AtomicInteger();
+
+        private LateBlockingAgent(AgentCard agentCard) {
+            super(agentCard);
+        }
+
+        @Override
+        public Iterator<Object> stream(Object inputs, AgentSessionApi session, List<StreamMode> streamModes) {
+            if (calls.getAndIncrement() > 0) {
+                return new ArrayList<Object>(List.of(answerFrame())).iterator();
+            }
+            return new Iterator<>() {
+                private int index;
+
+                @Override
+                public boolean hasNext() {
+                    if (index == 0) {
+                        return true;
+                    }
+                    answerForwarded.countDown();
+                    awaitRelease();
+                    return false;
+                }
+
+                @Override
+                public Object next() {
+                    index++;
+                    return answerFrame();
+                }
+            };
+        }
+
+        @Override
+        public Object invoke(Object inputs, AgentSessionApi session) {
+            return Map.of("output", "final", "result_type", "answer");
+        }
+
+        private void awaitRelease() {
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 }
