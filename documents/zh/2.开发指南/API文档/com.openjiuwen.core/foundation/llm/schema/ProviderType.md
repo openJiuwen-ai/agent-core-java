@@ -27,6 +27,7 @@ public enum ProviderType
 | --- | --- |
 | `OpenAI` | 枚举项 `OpenAI` 。 |
 | `OpenRouter` | 枚举项 `OpenRouter` 。 |
+| `AIMLAPI` | 枚举项 `AIMLAPI`（AI/ML API，OpenAI 兼容，`https://api.aimlapi.com/v1`）。 |
 | `SiliconFlow` | 枚举项 `SiliconFlow` 。 |
 | `DashScope` | 枚举项 `DashScope` 。 |
 

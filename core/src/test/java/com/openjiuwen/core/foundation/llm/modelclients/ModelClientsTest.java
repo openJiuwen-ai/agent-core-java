@@ -47,7 +47,8 @@ class ModelClientsTest {
                 "DashScope",
                 "AscendAffinity",
                 "DeepSeek",
-                "intelli_router"
+                "intelli_router",
+                "AIMLAPI"
         );
     }
 
