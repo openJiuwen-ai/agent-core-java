@@ -311,18 +311,20 @@ public class RemoteSkillUtil {
     private JsonNode readGitHubJson(String url, String token, Map<String, String> params) {
         String fullUrl = url + buildQuery(params);
         HttpResult response = sendGet(fullUrl, token, ACCEPT_GITHUB_JSON);
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new GitHubError.PublicDiagnostic("HTTP " + response.statusCode() + " resolving GitHub metadata");
+        }
         try {
             JsonNode data = JSON.readTree(response.body());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new GitHubError("HTTP " + response.statusCode() + " resolving " + url + ": "
-                        + data.path("message").asText("GitHub API error"));
+            if (data == null || !data.isObject()) {
+                throw new GitHubError.PublicDiagnostic("Invalid GitHub metadata response");
             }
             if (data.has("message")) {
-                throw new GitHubError(data.path("message").asText());
+                throw new GitHubError.PublicDiagnostic("GitHub returned an error response");
             }
             return data;
         } catch (IOException error) {
-            throw new GitHubError("failed to parse GitHub response: " + fullUrl, error);
+            throw new GitHubError.PublicDiagnostic("Invalid GitHub metadata response");
         }
     }
 
@@ -336,7 +338,7 @@ public class RemoteSkillUtil {
                 + buildQuery(Map.of("ref", tree.getTreeRef()));
         HttpResult response = sendGet(transport, url, token, ACCEPT_GITHUB_RAW);
         if (response.statusCode() != 200) {
-            throw new GitHubError("HTTP " + response.statusCode() + " while downloading " + filePath);
+            throw new GitHubError.PublicDiagnostic("HTTP " + response.statusCode() + " downloading GitHub skill file");
         }
         return response.body();
     }
@@ -354,10 +356,10 @@ public class RemoteSkillUtil {
         try {
             return transport.get(url, headers);
         } catch (IOException error) {
-            throw new GitHubError("failed to query GitHub API: " + url, error);
+            throw new GitHubError.PublicDiagnostic("GitHub API request failed");
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            throw new GitHubError("interrupted while querying GitHub API: " + url, error);
+            throw new GitHubError.PublicDiagnostic("GitHub API request interrupted");
         }
     }
 
