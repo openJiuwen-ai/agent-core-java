@@ -146,6 +146,54 @@ class AsyncCallbackFrameworkTest {
     }
 
     @Test
+    void unregisteringLastCallback_dropsEventKeyAndItsMetrics() {
+        AsyncCallbackFramework framework = new AsyncCallbackFramework();
+        Function<Map<String, Object>, Object> callback = named("only", kwargs -> "ok");
+        framework.registerSync("event", callback, 0, false, "default", Set.of(), List.of(), null, null,
+                0, 0.0, null, "");
+
+        framework.triggerResults("event");
+        assertTrue(framework.getMetrics().containsKey("event:only"));
+
+        framework.unregisterSync("event", callback);
+
+        assertFalse(framework.getCallbacks().containsKey("event"));
+        assertFalse(framework.getMetrics().containsKey("event:only"));
+    }
+
+    @Test
+    void unregisteringOneOfTwoCallbacks_keepsEventKeyAndRemainingMetrics() {
+        AsyncCallbackFramework framework = new AsyncCallbackFramework();
+        Function<Map<String, Object>, Object> removed = named("removed", kwargs -> "a");
+        Function<Map<String, Object>, Object> kept = named("kept", kwargs -> "b");
+        framework.registerSync("event", removed, 0, false, "default", Set.of(), List.of(), null, null,
+                0, 0.0, null, "");
+        framework.registerSync("event", kept, 0, false, "default", Set.of(), List.of(), null, null,
+                0, 0.0, null, "");
+
+        framework.triggerResults("event");
+
+        framework.unregisterSync("event", removed);
+
+        assertTrue(framework.getCallbacks().containsKey("event"));
+        assertFalse(framework.getMetrics().containsKey("event:removed"));
+        assertTrue(framework.getMetrics().containsKey("event:kept"));
+    }
+
+    @Test
+    void unregisteringNamespace_dropsEventKeyWhenNothingRemains() {
+        AsyncCallbackFramework framework = new AsyncCallbackFramework();
+        framework.registerSync("event", named("cb1", kwargs -> "a"), 0, false, "ns1", Set.of(), List.of(),
+                null, null, 0, 0.0, null, "");
+        framework.triggerResults("event");
+
+        framework.unregisterNamespace("ns1");
+
+        assertFalse(framework.getCallbacks().containsKey("event"));
+        assertFalse(framework.getMetrics().containsKey("event:cb1"));
+    }
+
+    @Test
     void timeoutParallelAndGeneratorModesReturnExpectedValues() {
         AsyncCallbackFramework framework = new AsyncCallbackFramework(false, false);
         framework.registerSync("parallel", named("slow", kwargs -> CompletableFuture.supplyAsync(() -> "one")),

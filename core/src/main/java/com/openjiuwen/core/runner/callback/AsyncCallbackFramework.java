@@ -417,6 +417,8 @@ public class AsyncCallbackFramework implements DecoratorFramework {
             chain.remove(removeTarget);
         }
         circuitBreakers.remove(circuitBreakerKey(event, removeTarget));
+        dropMetricsIfUnused(event, removeTarget);
+        dropEventIfEmpty(event);
 
         if (enableLogging) {
             logger.info("Unregistered callback: {} -> {}", event, callbackName(removeTarget));
@@ -1251,6 +1253,23 @@ public class AsyncCallbackFramework implements DecoratorFramework {
             if (chain != null) {
                 chain.remove(callback);
             }
+            dropMetricsIfUnused(event, callback);
+        }
+        dropEventIfEmpty(event);
+    }
+
+    // 事件下已无回调时摘掉事件键：否则每个「执行体 id + 事件」键留一条空列表，随执行体数只增不减
+    private void dropEventIfEmpty(String event) {
+        callbacks.computeIfPresent(event, (key, remaining) -> remaining.isEmpty() ? null : remaining);
+    }
+
+    // 回调注销后清掉它的指标项；同名回调在该事件上仍有注册时保留
+    private void dropMetricsIfUnused(String event, Function<Map<String, Object>, Object> callback) {
+        String name = callbackName(callback);
+        boolean stillRegistered = snapshot(callbacks.get(event)).stream()
+                .anyMatch(info -> name.equals(callbackName(info.getCallback())));
+        if (!stillRegistered) {
+            metrics.remove(event + ":" + name);
         }
     }
 
