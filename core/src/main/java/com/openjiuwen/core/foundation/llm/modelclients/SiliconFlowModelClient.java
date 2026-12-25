@@ -582,7 +582,9 @@ public class SiliconFlowModelClient extends BaseModelClient {
                 Map<String, Object> cleanedToolCall = new LinkedHashMap<>();
                 cleanedToolCall.put("id", stringOrEmpty(toolCall.get("id")));
                 cleanedToolCall.put("type", "function");
-                cleanedToolCall.put("index", toolCall.get("index"));
+                if (toolCall.get("index") != null) {
+                    cleanedToolCall.put("index", toolCall.get("index"));
+                }
                 cleanedToolCall.put("function", cleanedFunction);
                 cleaned.add(cleanedToolCall);
             }

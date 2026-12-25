@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.workflow.component.llm;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 
@@ -14,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -68,10 +71,104 @@ class T01175LLMComponentTest {
 
         assertSame(history, formatted);
         assertEquals("system question", first.getContent());
-        String prompt = last.getContentAsString();
+        assertEquals("return data", last.getContent());
+        BaseMessage formattedLast = formatted.get(1);
+        assertNotSame(last, formattedLast);
+        String prompt = formattedLast.getContentAsString();
         assertTrue(prompt.contains("Here is the JSON schema"));
         assertTrue(prompt.contains("\"answer\""));
         assertTrue(prompt.contains("return data"));
+    }
+
+    @Test
+    void promptFormatterHandlesImmutableHistoryList() {
+        BaseMessage user = new UserMessage("immutable question");
+        List<BaseMessage> history = List.of(user);
+
+        List<BaseMessage> formatted = LLMPromptFormatter.formatPrompt(
+                history,
+                Map.of("type", "json"),
+                Map.of("answer", Map.of("type", "string", "required", true)));
+
+        assertNotSame(history, formatted);
+        assertEquals(1, formatted.size());
+        String prompt = formatted.get(0).getContentAsString();
+        assertTrue(prompt.contains("Here is the JSON schema"));
+        assertTrue(prompt.contains("immutable question"));
+        assertEquals("immutable question", user.getContent());
+    }
+
+    @Test
+    void promptFormatterKeepsMediaPartsAndSingleQueryTextForMultimodalUserMessage() {
+        Map<String, Object> textPart = Map.of("type", "text", "text", "return data");
+        Map<String, Object> imagePart = Map.of(
+                "type", "image_url",
+                "image_url", Map.of("url", "data:image/png;base64,U0VDUkVUX0lNQUdF"));
+        BaseMessage user = UserMessage.builder()
+                .content(new java.util.ArrayList<>(List.of(textPart, imagePart)))
+                .build();
+        List<BaseMessage> history = new java.util.ArrayList<>(List.of(user));
+
+        List<BaseMessage> formatted = LLMPromptFormatter.formatPrompt(
+                history,
+                Map.of("type", "json"),
+                Map.of("answer", Map.of("type", "string", "required", true)));
+
+        assertSame(history, formatted);
+        BaseMessage formattedUser = formatted.get(0);
+        assertNotSame(user, formattedUser);
+        assertTrue(formattedUser.getContent() instanceof List<?>);
+        List<?> parts = (List<?>) formattedUser.getContent();
+        assertEquals(2, parts.size());
+        assertTrue(parts.contains(imagePart));
+        String combinedText = ContextUtils.extractTextContent(parts);
+        assertEquals(1, countOccurrences(combinedText, "return data"));
+        assertFalse(combinedText.contains("U0VDUkVUX0lNQUdF"));
+        List<?> originalParts = (List<?>) user.getContent();
+        assertEquals(2, originalParts.size());
+        assertTrue(originalParts.contains(textPart));
+    }
+
+    private static int countOccurrences(String text, String token) {
+        int count = 0;
+        int index = text.indexOf(token);
+        while (index >= 0) {
+            count++;
+            index = text.indexOf(token, index + token.length());
+        }
+        return count;
+    }
+
+    @Test
+    void promptFormatterFallsBackWhenInstructionsAreNotStrings() {
+        BaseMessage markdownUser = new UserMessage("markdown question");
+        List<BaseMessage> markdownFormatted = LLMPromptFormatter.formatPrompt(
+                new java.util.ArrayList<>(List.of(markdownUser)),
+                Map.of("type", "markdown", "markdownInstruction", 42),
+                Map.of());
+        String markdownPrompt = markdownFormatted.get(0).getContentAsString();
+        assertTrue(markdownPrompt.contains("Please return the answer in markdown format"));
+        assertTrue(markdownPrompt.contains("markdown question"));
+
+        BaseMessage jsonUser = new UserMessage("json question");
+        List<BaseMessage> jsonFormatted = LLMPromptFormatter.formatPrompt(
+                new java.util.ArrayList<>(List.of(jsonUser)),
+                Map.of("type", "json", "jsonInstruction", 42),
+                Map.of("answer", Map.of("type", "string", "required", true)));
+        String jsonPrompt = jsonFormatted.get(0).getContentAsString();
+        assertTrue(jsonPrompt.contains("Here is the JSON schema"));
+        assertTrue(jsonPrompt.contains("json question"));
+    }
+
+    @Test
+    void promptFormatterIgnoresNonStringResponseType() {
+        BaseMessage user = new UserMessage("plain question");
+        List<BaseMessage> history = new java.util.ArrayList<>(List.of(user));
+
+        List<BaseMessage> formatted = LLMPromptFormatter.formatPrompt(
+                history, Map.of("type", 123), Map.of());
+
+        assertSame(history, formatted);
     }
 
     @Test

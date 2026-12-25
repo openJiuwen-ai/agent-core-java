@@ -12,6 +12,7 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.utils.HashUtil;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.controller.legacy.config.IntentDetectionConfig;
 import com.openjiuwen.core.controller.legacy.constants.IntentDetectionConstants;
 import com.openjiuwen.core.controller.legacy.event.Event;
@@ -235,10 +236,16 @@ public class IntentDetector {
             );
             StringBuilder chatHistoryBuilder = new StringBuilder();
             for (BaseMessage history : chatHistory) {
-                String roleName = IntentDetectionConstants.ROLE_MAP.getOrDefault(history.getRole(), "用户");
+                if (ContextUtils.isSyntheticHistoryMessage(history)) {
+                    continue;
+                }
+                String roleName = IntentDetectionConstants.ROLE_MAP.get(history.getRole());
+                if (roleName == null) {
+                    continue;
+                }
                 chatHistoryBuilder.append(roleName)
                         .append(": ")
-                        .append(history.getContentAsString())
+                        .append(ContextUtils.extractTextOrFallback(history.getContent()))
                         .append('\n');
             }
             currentInputs.put(IntentDetectionConstants.CHAT_HISTORY, chatHistoryBuilder.toString());
@@ -397,7 +404,14 @@ public class IntentDetector {
                 return List.of();
             }
             List<BaseMessage> contextMessages = context.getMessages(null, true);
-            List<BaseMessage> messages = contextMessages == null ? List.of() : contextMessages;
+            List<BaseMessage> messages = new ArrayList<>();
+            if (contextMessages != null) {
+                for (BaseMessage message : contextMessages) {
+                    if (!ContextUtils.isSyntheticHistoryMessage(message)) {
+                        messages.add(message);
+                    }
+                }
+            }
             int maxMessages = Math.max(0, chatHistoryMaxTurn) * 2;
             if (maxMessages == 0 || messages.size() <= maxMessages) {
                 return List.copyOf(messages);

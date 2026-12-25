@@ -6,9 +6,11 @@ package com.openjiuwen.core.singleagent.agents;
 
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.stream.OutputSchema;
@@ -23,6 +25,7 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -56,6 +59,87 @@ class ReActAgentStreamDegradationTest {
                 AssistantMessage.builder().content("").toolCalls(List.of(
                         ToolCall.builder().id("1").name("t").arguments("{}").build()
                 )).build())).isFalse();
+    }
+
+    @Test
+    void normalizeAssistantToolCallsPromotesSingularMetadataToolCall() {
+        AssistantMessage message = AssistantMessage.builder()
+                .content("")
+                .metadata(new LinkedHashMap<>(Map.of("tool_call", Map.of(
+                        "id", "tc-singular", "name", "echo", "arguments", "{}"))))
+                .build();
+        assertThat(message.getToolCalls()).isNull();
+        assertThat(ReActAgent.isEmptyStreamResult(message)).isFalse();
+
+        ReActAgent.normalizeAssistantToolCalls(message);
+
+        assertThat(message.getToolCalls()).hasSize(1);
+        ToolCall toolCall = message.getToolCalls().get(0);
+        assertThat(toolCall.getId()).isEqualTo("tc-singular");
+        assertThat(toolCall.getName()).isEqualTo("echo");
+        assertThat(toolCall.getArguments()).isEqualTo("{}");
+        assertThat(message.getMetadata()).doesNotContainKey("tool_call");
+        assertThat(ContextUtils.extractToolCalls(message)).hasSize(1);
+        assertThat(ReActAgent.isEmptyStreamResult(message)).isFalse();
+    }
+
+    @Test
+    void normalizedSingularToolCallProjectsSinglePendingToolMessage() {
+        AssistantMessage message = AssistantMessage.builder()
+                .content("")
+                .metadata(new LinkedHashMap<>(Map.of("tool_call", Map.of(
+                        "id", "tc-singular", "name", "echo", "arguments", "{}"))))
+                .build();
+
+        ReActAgent.normalizeAssistantToolCalls(message);
+        var projected = ExecutionScopedMessageHistory.projectForModel(List.of(message));
+
+        assertThat(projected).hasSize(2);
+        ToolMessage pending = (ToolMessage) projected.get(1);
+        assertThat(pending.getToolCallId()).isEqualTo("tc-singular");
+        assertThat(pending.getName()).isEqualTo("echo");
+    }
+
+    @Test
+    void normalizeAssistantToolCallsKeepsExistingPluralToolCalls() {
+        ToolCall existing = ToolCall.builder().id("tc-plural").name("echo").arguments("{}").build();
+        AssistantMessage message = AssistantMessage.builder()
+                .content("")
+                .toolCalls(List.of(existing))
+                .metadata(new LinkedHashMap<>(Map.of("tool_call", Map.of(
+                        "id", "tc-other", "name", "other", "arguments", "{}"))))
+                .build();
+
+        ReActAgent.normalizeAssistantToolCalls(message);
+
+        assertThat(message.getToolCalls()).containsExactly(existing);
+    }
+
+    @Test
+    void writeNonStreamAsStreamChunksStreamsSingularToolCall() {
+        ReActAgent agent = newAgent("chunk-wrap-singular");
+        AgentSessionApi session = mock(AgentSessionApi.class);
+        List<OutputSchema> written = new ArrayList<>();
+        doAnswer(invocation -> {
+            Object arg = invocation.getArgument(0);
+            if (arg instanceof OutputSchema schema) {
+                written.add(schema);
+            }
+            return null;
+        }).when(session).writeStream(any());
+
+        AgentCallbackContext ctx = new AgentCallbackContext(agent);
+        ctx.setSession(session);
+        AssistantMessage message = AssistantMessage.builder()
+                .content("answer")
+                .metadata(new LinkedHashMap<>(Map.of("tool_call", Map.of(
+                        "id", "tc-stream", "name", "echo", "arguments", "{}"))))
+                .build();
+
+        agent.writeNonStreamAsStreamChunks(ctx, message, true);
+
+        assertThat(written).anyMatch(output -> output.getPayload() instanceof Map<?, ?> map
+                && String.valueOf(map.get("tool_calls")).contains("tc-stream"));
     }
 
     @Test

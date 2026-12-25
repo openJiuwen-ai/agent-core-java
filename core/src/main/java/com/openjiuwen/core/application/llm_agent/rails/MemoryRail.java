@@ -14,8 +14,11 @@ import com.openjiuwen.core.memory.config.AgentMemoryConfig;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
+import com.openjiuwen.core.singleagent.rail.RunContext;
 import com.openjiuwen.spi.memory.MemoryRuntime;
 import com.openjiuwen.spi.memory.MemoryRuntimeResolver;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -24,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -97,11 +101,17 @@ public class MemoryRail extends AgentRail {
             return;
         }
 
+        String origin = resolveInputOrigin(context).orElse("");
+        boolean isRealUser = origin.isBlank() || ContextMessageOrigin.REAL_USER.equals(origin);
+        if (!isRealUser) {
+            return;
+        }
         String query = stringValue(context.getExtra().get(ORIGINAL_QUERY_KEY));
         String output = stringValue(result.get("output"));
         List<BaseMessage> messageList = new ArrayList<>();
         if (!query.isEmpty()) {
-            messageList.add(new UserMessage(query));
+            UserMessage userMessage = new UserMessage(query);
+            messageList.add(origin.isBlank() ? userMessage : ContextMessageOrigin.markRealUser(userMessage));
         }
         if (!output.isEmpty()) {
             messageList.add(new AssistantMessage(output));
@@ -181,14 +191,84 @@ public class MemoryRail extends AgentRail {
         }
     }
 
-    private String readQuery(Object inputs) {
+    private Optional<String> resolveInputOrigin(AgentCallbackContext context) {
+        return originFromInputs(context.getInputs())
+                .or(() -> originFromMap(context.getExtra()));
+    }
+
+    private Optional<String> originFromInputs(Object inputs) {
+        if (inputs instanceof Map<?, ?> inputMap) {
+            Optional<String> origin = originFromMap(inputMap);
+            if (origin.isPresent()) {
+                return origin;
+            }
+        }
         if (inputs instanceof InvokeInputs invokeInputs) {
-            return stringValue(invokeInputs.getQuery());
+            Optional<String> origin = originFromQuery(invokeInputs.getQuery());
+            if (origin.isPresent()) {
+                return origin;
+            }
+            RunContext runContext = invokeInputs.getRunContext();
+            if (runContext != null) {
+                origin = originFromMap(runContext.getExtra());
+                if (origin.isPresent()) {
+                    return origin;
+                }
+            }
         }
-        if (inputs instanceof Map<?, ?> map) {
-            return stringValue(map.get("query"));
+        if (inputs != null) {
+            Object direct = readAttribute(inputs, ContextMessageOrigin.METADATA_KEY);
+            if (direct instanceof String text && !text.isBlank()) {
+                return Optional.of(text);
+            }
         }
-        return stringValue(readAttribute(inputs, "query"));
+        return Optional.empty();
+    }
+
+    private static Optional<String> originFromQuery(Object query) {
+        if (query instanceof Map<?, ?> queryMap) {
+            return originFromMap(queryMap);
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<String> originFromMap(Map<?, ?> source) {
+        if (source == null) {
+            return Optional.empty();
+        }
+        Object origin = source.get(ContextMessageOrigin.METADATA_KEY);
+        if (origin instanceof String text && !text.isBlank()) {
+            return Optional.of(text);
+        }
+        Object metadata = source.get("metadata");
+        if (metadata instanceof Map<?, ?> metadataMap) {
+            Object nested = metadataMap.get(ContextMessageOrigin.METADATA_KEY);
+            if (nested instanceof String text && !text.isBlank()) {
+                return Optional.of(text);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private String readQuery(Object inputs) {
+        Object query;
+        if (inputs instanceof InvokeInputs invokeInputs) {
+            query = invokeInputs.getQuery();
+        } else if (inputs instanceof Map<?, ?> map) {
+            query = map.get("query");
+        } else {
+            query = readAttribute(inputs, "query");
+        }
+        if (query == null) {
+            return "";
+        }
+        if (query instanceof String text) {
+            return text;
+        }
+        if (query instanceof List<?> || query instanceof Map<?, ?>) {
+            return ContextUtils.extractTextOrFallback(query);
+        }
+        return stringValue(query);
     }
 
     @SuppressWarnings("unchecked")
@@ -223,8 +303,9 @@ public class MemoryRail extends AgentRail {
         if (source == null || name == null || name.isBlank()) {
             return null;
         }
-        String methodName = "get" + Character.toUpperCase(name.charAt(0)) + name.substring(1);
-        for (String candidate : List.of(methodName, name)) {
+        String camelName = toCamelCase(name);
+        String methodName = "get" + Character.toUpperCase(camelName.charAt(0)) + camelName.substring(1);
+        for (String candidate : List.of(methodName, camelName, name)) {
             try {
                 Method method = source.getClass().getMethod(candidate);
                 if (method.getParameterCount() == 0) {
@@ -235,6 +316,25 @@ public class MemoryRail extends AgentRail {
             }
         }
         return null;
+    }
+
+    private static String toCamelCase(String name) {
+        if (name.indexOf('_') < 0) {
+            return name;
+        }
+        StringBuilder builder = new StringBuilder(name.length());
+        int index = 0;
+        while (index < name.length()) {
+            char current = name.charAt(index);
+            if (current == '_' && index + 1 < name.length()) {
+                builder.append(Character.toUpperCase(name.charAt(index + 1)));
+                index += 2;
+                continue;
+            }
+            builder.append(current);
+            index++;
+        }
+        return builder.toString();
     }
 
     private boolean isTruthy(Object value) {

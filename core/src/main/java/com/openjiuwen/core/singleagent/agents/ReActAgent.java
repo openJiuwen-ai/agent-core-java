@@ -47,6 +47,7 @@ import com.openjiuwen.core.foundation.llm.multimodal.MultimodalContentResolver;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
@@ -113,6 +114,7 @@ import com.openjiuwen.harness.tools.multimodal.FileSystemImageAssetStore;
 import com.openjiuwen.harness.tools.multimodal.LocalImageMaterialProvider;
 import com.openjiuwen.harness.tools.multimodal.MaterialAccessContexts;
 import com.openjiuwen.spi.memory.MemoryRuntimeResolver;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
@@ -676,13 +678,91 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private static void applyModelRequestMessages(ContextWindow window, ModelCallInputs inputs) {
-        List<BaseMessage> messages = inputs.getMessages().stream().map(BaseMessage.class::cast).toList();
+        List<BaseMessage> messages = toRequestMessages(inputs.getMessages());
         int systemPrefixSize = 0;
         while (systemPrefixSize < messages.size() && "system".equals(messages.get(systemPrefixSize).getRole())) {
             systemPrefixSize++;
         }
         window.setSystemMessages(messages.subList(0, systemPrefixSize));
         window.setContextMessages(messages.subList(systemPrefixSize, messages.size()));
+    }
+
+    private static List<BaseMessage> toRequestMessages(List<Object> rawMessages) {
+        List<BaseMessage> messages = new ArrayList<>();
+        if (rawMessages == null) {
+            return messages;
+        }
+        for (Object raw : rawMessages) {
+            if (raw instanceof BaseMessage baseMessage) {
+                messages.add(baseMessage);
+                continue;
+            }
+            if (raw instanceof Map<?, ?> map) {
+                messages.add(messageFromRequestMap(map));
+                continue;
+            }
+            if (raw != null) {
+                messages.add(new BaseMessage("user", String.valueOf(raw)));
+            }
+        }
+        return messages;
+    }
+
+    private static BaseMessage messageFromRequestMap(Map<?, ?> map) {
+        String role = map.get("role") == null ? "user" : String.valueOf(map.get("role"));
+        Object content = map.get("content");
+        BaseMessage message;
+        if ("assistant".equals(role)) {
+            AssistantMessage assistant = new AssistantMessage();
+            assistant.setContent(content);
+            Object toolCalls = map.get("tool_calls");
+            if (toolCalls == null) {
+                toolCalls = map.get("toolCalls");
+            }
+            if (toolCalls == null) {
+                toolCalls = map.get("tool_call");
+            }
+            if (toolCalls instanceof List<?> calls) {
+                assistant.setToolCallsRaw(calls);
+            }
+            if (toolCalls instanceof Map<?, ?> call) {
+                assistant.setToolCallsRaw(List.of(call));
+            }
+            message = assistant;
+        } else if ("tool".equals(role)) {
+            String toolCallId = map.get("tool_call_id") != null
+                    ? String.valueOf(map.get("tool_call_id"))
+                    : map.get("toolCallId") == null ? null : String.valueOf(map.get("toolCallId"));
+            String name = map.get("name") == null ? null : String.valueOf(map.get("name"));
+            message = new ToolMessage(content instanceof String text ? text
+                    : ContextUtils.extractTextOrFallback(content), toolCallId, name);
+            if (map.get("metadata") instanceof Map<?, ?> metadataMap) {
+                message.setMetadata(copyStringKeyMap(metadataMap));
+            }
+            return message;
+        } else if ("system".equals(role)) {
+            message = new SystemMessage(content instanceof String text ? text
+                    : ContextUtils.extractTextOrFallback(content));
+        } else if ("user".equals(role)) {
+            UserMessage userMessage = new UserMessage("");
+            userMessage.setContent(content);
+            message = userMessage;
+        } else {
+            message = new BaseMessage(role, content);
+        }
+        if (map.get("name") != null) {
+            message.setName(String.valueOf(map.get("name")));
+        }
+        if (map.get("metadata") instanceof Map<?, ?> metadataMap) {
+            message.setMetadata(copyStringKeyMap(metadataMap));
+        }
+        return message;
+    }
+
+    private static Map<String, Object> copyStringKeyMap(Map<?, ?> source) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        source.forEach((key, value) -> copy.put(String.valueOf(key), value));
+        return copy;
     }
 
     private ModelCallRuntime prepareModelCallRuntime(AgentCallbackContext ctx, Model model,
@@ -816,6 +896,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             throw exception;
         }
         com.openjiuwen.core.kvcache.KVCacheModelHook.end(kvLease, isKvSucceeded).join();
+        normalizeAssistantToolCalls(aiMessage);
         call.modelInputs().setResponse(aiMessage);
         logModelResponse(call.ctx(), aiMessage);
         logModelCallCompleted(call.ctx(), false, modelStartNanos, aiMessage, null);
@@ -869,7 +950,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 }
             }
         } else if (!(inputs instanceof InteractiveInput) && inputs != null) {
-            renderFields.put("query", String.valueOf(inputs));
+            renderFields.put("query", ContextUtils.extractTextOrFallback(inputs));
         }
         if (extraRenderFields != null) {
             renderFields.putAll(extraRenderFields);
@@ -988,8 +1069,11 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             if (toolCall == null || result == null || !isAbilityExecutionError(result)) {
                 continue;
             }
-            String errorMsg = result.toolMessage() == null ? "Ability execution error"
-                    : String.valueOf(result.toolMessage().getContent());
+            String errorMsg = result.toolMessage() == null ? ""
+                    : ContextUtils.extractTextOrFallback(result.toolMessage().getContent());
+            if (errorMsg.isEmpty()) {
+                errorMsg = "Ability execution error";
+            }
             if (firstError == null) {
                 firstError = errorMsg;
             }
@@ -1015,7 +1099,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return false;
         }
         Object content = result.toolMessage().getContent();
-        return isToolOrAbilityExecutionError(content == null ? null : String.valueOf(content));
+        return isToolOrAbilityExecutionError(content == null ? null : ContextUtils.extractTextOrFallback(content));
     }
 
     private boolean isToolRuntimeMissing(ToolCall toolCall, AgentSessionApi session) {
@@ -1161,7 +1245,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         }
         UserMessage message = new UserMessage();
         message.setContent(content);
-        return message;
+        return ContextMessageOrigin.markSynthetic(message, ContextMessageOrigin.TOOL_RESULT);
     }
 
     /**
@@ -1623,7 +1707,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (blocks.stream().allMatch(ContentBlock.Text.class::isInstance)) {
             return Optional.empty();
         }
-        return Optional.of(buildEntryUserMessage(userInput, userInput));
+        return Optional.of(ContextMessageOrigin.markRealUser(buildEntryUserMessage(userInput, userInput)));
     }
 
     private boolean isExternalToolResumeInput(Object inputs) {
@@ -1846,7 +1930,9 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private UserMessage admitUserMessage(Object inputs, Object userInput,
                                          AgentCallbackContext ctx, String source) {
         String text = extractUserText(userInput);
+        String resolvedOrigin = resolveInputMessageOrigin(inputs);
         UserMessageInputs messageInputs = new UserMessageInputs(text, source);
+        messageInputs.setMessageOrigin(resolvedOrigin);
         Object previousInputs = ctx.getInputs();
         ctx.setInputs(messageInputs);
         try {
@@ -1855,10 +1941,27 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             ctx.setInputs(previousInputs);
         }
         String joined = String.join("\n", messageInputs.getParts());
+        UserMessage admitted;
         if (joined.equals(text) || isMultimodalContentInput(inputs, userInput)) {
-            return buildEntryUserMessage(inputs, userInput);
+            admitted = buildEntryUserMessage(inputs, userInput);
+        } else {
+            admitted = new UserMessage(joined);
         }
-        return new UserMessage(joined);
+        String origin = resolvedOrigin;
+        if (origin != null && !ContextMessageOrigin.REAL_USER.equals(origin)) {
+            return ContextMessageOrigin.markSynthetic(admitted, origin);
+        }
+        return ContextMessageOrigin.markRealUser(admitted);
+    }
+
+    private static String resolveInputMessageOrigin(Object inputs) {
+        if (inputs instanceof Map<?, ?> map) {
+            Object origin = map.get(ContextMessageOrigin.METADATA_KEY);
+            if (origin instanceof String text && !text.isBlank()) {
+                return text;
+            }
+        }
+        return null;
     }
 
     private UserMessage buildEntryUserMessage(Object inputs, Object userInput) {
@@ -1916,12 +2019,15 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return interactiveInput;
         }
         InteractiveInput interactiveInput = new InteractiveInput();
+        String displayValue = userQuery instanceof List<?> || userQuery instanceof Map<?, ?>
+                ? ContextUtils.extractTextOrFallback(userQuery)
+                : String.valueOf(userQuery);
         if (componentIds != null && !componentIds.isEmpty()) {
             for (String componentId : componentIds) {
-                interactiveInput.update(componentId, String.valueOf(userQuery));
+                interactiveInput.update(componentId, displayValue);
             }
         } else {
-            interactiveInput.setRawInputs(String.valueOf(userQuery));
+            interactiveInput.setRawInputs(displayValue);
         }
         return interactiveInput;
     }
@@ -2542,7 +2648,9 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                         }
                         List<String> steering = ctx.drainSteering();
                         if (!steering.isEmpty()) {
-                            context.addMessages(new UserMessage("[STEERING] " + String.join("\n", steering)))
+                            context.addMessages(ContextMessageOrigin.markSynthetic(
+                                    new UserMessage("[STEERING] " + String.join("\n", steering)),
+                                    ContextMessageOrigin.STEERING))
                                     .toCompletableFuture()
                                     .join();
                         }
@@ -2592,7 +2700,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                             }
                             contextEngine.saveContexts(session);
                             Map<String, Object> answerResult = new LinkedHashMap<>();
-                            answerResult.put("output", Objects.toString(aiMessage.getContent(), ""));
+                            answerResult.put("output", ContextUtils.extractTextOrFallback(aiMessage.getContent()));
                             answerResult.put("result_type", "answer");
                             if (isLengthCappedFinishReason(aiMessage.getFinishReason())) {
                                 answerResult.put("finish_reason", aiMessage.getFinishReason());
@@ -2894,12 +3002,12 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private Set<String> currentTurnToolCallIds(ModelContext context) {
         Set<String> ids = new HashSet<>();
         for (BaseMessage message : context.getMessages(null, true)) {
-            if (message instanceof UserMessage) {
+            if (ContextUtils.isRealUserMessage(message)) {
                 ids.clear();
                 continue;
             }
-            if (message instanceof AssistantMessage assistant && assistant.getToolCalls() != null) {
-                ids.addAll(toolCallIds(assistant.getToolCalls()));
+            if (ContextUtils.hasToolCalls(message)) {
+                ids.addAll(ContextUtils.extractToolCallIds(message));
             }
         }
         return ids;
@@ -3657,6 +3765,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (aiMessage == null) {
             aiMessage = AssistantMessage.builder().content("").toolCalls(List.of()).build();
         }
+        normalizeAssistantToolCalls(aiMessage);
         modelInputs.setResponse(aiMessage);
         logModelResponse(ctx, aiMessage);
         logModelCallCompleted(ctx, false, callStartTime, aiMessage, null);
@@ -3673,6 +3782,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         try {
             StreamChunks chunks = readModelChunks(ctx, model, messages, options, streamAttempt);
             AssistantMessage aiMessage = buildStreamMessage(chunks.accumulatedChunk);
+            normalizeAssistantToolCalls(aiMessage);
             if (isEmptyStreamResult(aiMessage)) {
                 logModelCallCompleted(ctx, true, callStartTime, aiMessage, null);
                 return aiMessage;
@@ -3749,6 +3859,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private void writeStreamToolCalls(AgentCallbackContext ctx, AssistantMessage aiMessage) {
+        normalizeAssistantToolCalls(aiMessage);
         if (ctx.getSession() == null || aiMessage.getToolCalls() == null || aiMessage.getToolCalls().isEmpty()) {
             return;
         }
@@ -3830,8 +3941,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (message == null) {
             return true;
         }
-        String content = message.getContent() == null ? "" : String.valueOf(message.getContent()).trim();
-        boolean hasToolCalls = message.getToolCalls() != null && !message.getToolCalls().isEmpty();
+        String content = ContextUtils.extractTextOrFallback(message.getContent()).trim();
+        boolean hasToolCalls = ContextUtils.hasToolCalls(message);
         return content.isEmpty() && !hasToolCalls;
     }
 
@@ -3917,7 +4028,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (session == null) {
             return;
         }
-        String content = aiMessage.getContent() == null ? "" : String.valueOf(aiMessage.getContent());
+        normalizeAssistantToolCalls(aiMessage);
+        String content = ContextUtils.extractTextOrFallback(aiMessage.getContent());
         if (sendContent && !content.isBlank()) {
             for (int i = 0; i < content.length(); i += STREAM_CHUNK_SIZE) {
                 int end = Math.min(i + STREAM_CHUNK_SIZE, content.length());
@@ -4265,13 +4377,54 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private static AssistantMessage copyAssistantMessage(AssistantMessage aiMessage) {
-        return AssistantMessage.builder()
+        AssistantMessage copy = AssistantMessage.builder()
+                .role(aiMessage.getRole())
+                .name(aiMessage.getName())
                 .content(aiMessage.getContent())
                 .toolCalls(aiMessage.getToolCalls())
                 .reasoningContent(aiMessage.getReasoningContent())
                 .usageMetadata(aiMessage.getUsageMetadata())
                 .responseModel(aiMessage.getResponseModel())
+                .finishReason(aiMessage.getFinishReason())
+                .parserContent(aiMessage.getParserContent())
+                .promptTokenIds(aiMessage.getPromptTokenIds())
+                .completionTokenIds(aiMessage.getCompletionTokenIds())
+                .logprobs(aiMessage.getLogprobs())
+                .metadata(aiMessage.getMetadata() == null ? null : new LinkedHashMap<>(aiMessage.getMetadata()))
                 .build();
+        normalizeAssistantToolCalls(copy);
+        return copy;
+    }
+
+    /**
+     * Promotes singular {@code tool_call} payloads (direct property or metadata) into the plural
+     * {@code toolCalls} list so every downstream consumer uses one representation.
+     *
+     * @param message assistant message to normalize in place, may be {@code null}
+     */
+    static void normalizeAssistantToolCalls(AssistantMessage message) {
+        if (message == null) {
+            return;
+        }
+        boolean hasPlural = message.getToolCalls() != null && !message.getToolCalls().isEmpty();
+        if (!hasPlural) {
+            List<Object> extracted = ContextUtils.extractToolCalls(message);
+            if (extracted.isEmpty()) {
+                return;
+            }
+            message.setToolCallsRaw(extracted);
+            hasPlural = message.getToolCalls() != null && !message.getToolCalls().isEmpty();
+        }
+        if (hasPlural) {
+            clearSingularToolCall(message);
+        }
+    }
+
+    private static void clearSingularToolCall(AssistantMessage message) {
+        Map<String, Object> metadata = message.getMetadata();
+        if (metadata != null) {
+            metadata.remove("tool_call");
+        }
     }
 
     private static ToolCall copyToolCall(ToolCall source, Object arguments) {

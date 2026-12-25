@@ -6,12 +6,14 @@ package com.openjiuwen.core.application.llm_agent.rails;
 
 import com.openjiuwen.core.common.schema.Param;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.memory.MemInfo;
 import com.openjiuwen.memory.MemResult;
 import com.openjiuwen.core.memory.config.AgentMemoryConfig;
 import com.openjiuwen.spi.memory.MemoryRuntime;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
+import com.openjiuwen.core.singleagent.rail.RunContext;
 
 import org.junit.jupiter.api.Test;
 
@@ -109,6 +111,128 @@ class MemoryRailTest {
     }
 
     @Test
+    void afterInvokeSkipsSyntheticOriginFromInputs() {
+        RecordingMemory memory = new RecordingMemory();
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put("query", "hello");
+        inputs.put("message_origin", ContextMessageOrigin.STEERING);
+        inputs.put("result", new LinkedHashMap<>(Map.of("result_type", "answer", "output", "done")));
+        AgentCallbackContext context = new AgentCallbackContext();
+        context.setInputs(inputs);
+        context.getExtra().put("user_id", "u1");
+        context.getExtra().put("_original_query", "hello");
+
+        rail(memory).afterInvoke(context);
+
+        assertFalse(memory.addMessagesCalled);
+    }
+
+    @Test
+    void afterInvokeSkipsSyntheticOriginFromExtra() {
+        RecordingMemory memory = new RecordingMemory();
+        AgentCallbackContext context = contextWithQuery("hello", "u1");
+        context.getExtra().put("_original_query", "hello");
+        context.getExtra().put(ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.MEMORY_BLOCK);
+        InvokeInputs inputs = (InvokeInputs) context.getInputs();
+        inputs.setResult(new LinkedHashMap<>(Map.of("result_type", "answer", "output", "done")));
+
+        rail(memory).afterInvoke(context);
+
+        assertFalse(memory.addMessagesCalled);
+    }
+
+    @Test
+    void afterInvokeMarksRealUserOriginFromInputs() {
+        RecordingMemory memory = new RecordingMemory();
+        Map<String, Object> inputs = new LinkedHashMap<>();
+        inputs.put("query", "hello");
+        inputs.put("message_origin", ContextMessageOrigin.REAL_USER);
+        inputs.put("user_id", "u1");
+        inputs.put("result", new LinkedHashMap<>(Map.of("result_type", "answer", "output", "done")));
+        AgentCallbackContext context = new AgentCallbackContext();
+        context.setInputs(inputs);
+        context.getExtra().put("user_id", "u1");
+        context.getExtra().put("_original_query", "hello");
+
+        rail(memory).afterInvoke(context);
+
+        assertTrue(memory.addMessagesCalled);
+        assertEquals(ContextMessageOrigin.REAL_USER,
+                memory.addedMessages.get(0).getMetadata().get(ContextMessageOrigin.METADATA_KEY));
+    }
+
+    @Test
+    void afterInvokeSkipsSyntheticOriginFromInvokeInputsQueryMap() {
+        RecordingMemory memory = new RecordingMemory();
+        InvokeInputs inputs = new InvokeInputs();
+        inputs.setQuery(new LinkedHashMap<>(Map.of(
+                "query", "hello",
+                ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.TOOL_RESULT)));
+        inputs.setResult(new LinkedHashMap<>(Map.of("result_type", "answer", "output", "done")));
+        AgentCallbackContext context = new AgentCallbackContext();
+        context.setInputs(inputs);
+        context.getExtra().put("user_id", "u1");
+        context.getExtra().put("_original_query", "hello");
+
+        rail(memory).afterInvoke(context);
+
+        assertFalse(memory.addMessagesCalled);
+    }
+
+    @Test
+    void afterInvokeSkipsSyntheticOriginFromInvokeInputsRunContext() {
+        RecordingMemory memory = new RecordingMemory();
+        InvokeInputs inputs = new InvokeInputs();
+        inputs.setQuery("hello");
+        RunContext runContext = new RunContext();
+        runContext.getExtra().put(ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.MEMORY_BLOCK);
+        inputs.setRunContext(runContext);
+        inputs.setResult(new LinkedHashMap<>(Map.of("result_type", "answer", "output", "done")));
+        AgentCallbackContext context = new AgentCallbackContext();
+        context.setInputs(inputs);
+        context.getExtra().put("user_id", "u1");
+        context.getExtra().put("_original_query", "hello");
+
+        rail(memory).afterInvoke(context);
+
+        assertFalse(memory.addMessagesCalled);
+    }
+
+    @Test
+    void afterInvokeMarksRealUserOriginFromInvokeInputsQueryMap() {
+        RecordingMemory memory = new RecordingMemory();
+        InvokeInputs inputs = new InvokeInputs();
+        inputs.setQuery(new LinkedHashMap<>(Map.of(
+                "query", "hello",
+                ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.REAL_USER)));
+        inputs.setResult(new LinkedHashMap<>(Map.of("result_type", "answer", "output", "done")));
+        AgentCallbackContext context = new AgentCallbackContext();
+        context.setInputs(inputs);
+        context.getExtra().put("user_id", "u1");
+        context.getExtra().put("_original_query", "hello");
+
+        rail(memory).afterInvoke(context);
+
+        assertTrue(memory.addMessagesCalled);
+        assertEquals(ContextMessageOrigin.REAL_USER,
+                memory.addedMessages.get(0).getMetadata().get(ContextMessageOrigin.METADATA_KEY));
+    }
+
+    @Test
+    void afterInvokeSkipsSyntheticOriginFromSnakeCaseGetter() {
+        RecordingMemory memory = new RecordingMemory();
+        AgentCallbackContext context = new AgentCallbackContext();
+        context.setInputs(new SnakeCaseInputs("hello", ContextMessageOrigin.MEMORY_BLOCK,
+                new LinkedHashMap<>(Map.of("result_type", "answer", "output", "done")), "conv-1"));
+        context.getExtra().put("user_id", "u1");
+        context.getExtra().put("_original_query", "hello");
+
+        rail(memory).afterInvoke(context);
+
+        assertFalse(memory.addMessagesCalled);
+    }
+
+    @Test
     void afterInvokeSkipsNonAnswerResult() {
         RecordingMemory memory = new RecordingMemory();
         AgentCallbackContext context = contextWithQuery("hello", "u1");
@@ -138,6 +262,37 @@ class MemoryRailTest {
 
     private static MemResult mem(String content) {
         return new MemResult(new MemInfo("id", content, null, null), 1.0);
+    }
+
+    private static final class SnakeCaseInputs {
+        private final String query;
+        private final String messageOrigin;
+        private final Map<String, Object> result;
+        private final String conversationId;
+
+        private SnakeCaseInputs(String query, String messageOrigin, Map<String, Object> result,
+                                String conversationId) {
+            this.query = query;
+            this.messageOrigin = messageOrigin;
+            this.result = result;
+            this.conversationId = conversationId;
+        }
+
+        public String getQuery() {
+            return query;
+        }
+
+        public String getMessageOrigin() {
+            return messageOrigin;
+        }
+
+        public Map<String, Object> getResult() {
+            return result;
+        }
+
+        public String getConversationId() {
+            return conversationId;
+        }
     }
 
     private static final class RecordingMemory implements MemoryRuntime {

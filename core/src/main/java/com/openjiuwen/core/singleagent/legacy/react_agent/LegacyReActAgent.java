@@ -12,6 +12,7 @@ import com.openjiuwen.core.common.utils.HashUtil;
 import com.openjiuwen.core.common.utils.MessageUtils;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
@@ -175,7 +176,9 @@ public class LegacyReActAgent extends BaseAgent {
 
         try {
             Object result = tool.invoke(toolArgs);
-            ToolMessage toolMessage = new ToolMessage(String.valueOf(result), toolCall.getId());
+            String resultText = result instanceof String text ? text
+                    : ContextUtils.extractTextOrFallback(result);
+            ToolMessage toolMessage = new ToolMessage(resultText, toolCall.getId(), toolName);
             MessageUtils.addToolMessage(
                     toolMessage,
                     new ContextEngineMessagePort(getContextEngine()),
@@ -387,20 +390,49 @@ public class LegacyReActAgent extends BaseAgent {
         String name = prompt.get("name") == null ? null : String.valueOf(prompt.get("name"));
         BaseMessage message;
         if ("system".equals(role)) {
-            message = new SystemMessage(Objects.toString(content, ""), name);
+            SystemMessage systemMessage = new SystemMessage("");
+            systemMessage.setContent(content == null ? "" : content);
+            systemMessage.setName(name);
+            message = systemMessage;
         } else if ("assistant".equals(role)) {
-            message = AssistantMessage.builder().content(content).name(name).build();
+            AssistantMessage assistant = new AssistantMessage();
+            assistant.setContent(content);
+            assistant.setName(name);
+            Object toolCalls = prompt.get("tool_calls");
+            if (toolCalls == null) {
+                toolCalls = prompt.get("toolCalls");
+            }
+            if (toolCalls == null) {
+                toolCalls = prompt.get("tool_call");
+            }
+            if (toolCalls instanceof List<?> calls) {
+                assistant.setToolCallsRaw(calls);
+            }
+            if (toolCalls instanceof Map<?, ?> call) {
+                assistant.setToolCallsRaw(List.of(call));
+            }
+            message = assistant;
         } else if ("tool".equals(role)) {
-            message = new ToolMessage(
-                    Objects.toString(content, ""),
-                    Objects.toString(prompt.get("tool_call_id"), null),
-                    name
-            );
+            String toolCallId = Objects.toString(prompt.get("tool_call_id"), null);
+            if (toolCallId == null) {
+                toolCallId = Objects.toString(prompt.get("toolCallId"), null);
+            }
+            ToolMessage toolMessage = new ToolMessage("", toolCallId, name);
+            toolMessage.setContent(content == null ? "" : content);
+            message = toolMessage;
         } else if ("user".equals(role)) {
-            message = new UserMessage(Objects.toString(content, ""), name);
+            UserMessage userMessage = new UserMessage("");
+            userMessage.setContent(content == null ? "" : content);
+            userMessage.setName(name);
+            message = userMessage;
         } else {
             message = new BaseMessage(role, content);
             message.setName(name);
+        }
+        if (prompt.get("metadata") instanceof Map<?, ?> metadataMap) {
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadataMap.forEach((key, value) -> metadata.put(String.valueOf(key), value));
+            message.setMetadata(metadata);
         }
         return message;
     }
