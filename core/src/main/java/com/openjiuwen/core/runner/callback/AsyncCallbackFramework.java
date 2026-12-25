@@ -421,11 +421,11 @@ public class AsyncCallbackFramework implements DecoratorFramework {
         Function<Map<String, Object>, Object> removeTarget = callbackToRemove;
         List<CallbackInfo> removed = new ArrayList<>();
         eventCallbacks.removeIf(info -> {
-            boolean matches = info.getCallback() == removeTarget;
-            if (matches) {
+            boolean isSameCallback = info.getCallback() == removeTarget;
+            if (isSameCallback) {
                 removed.add(info);
             }
-            return matches;
+            return isSameCallback;
         });
         callbackFilters.remove(removeTarget);
         CallbackChain chain = chains.get(event);
