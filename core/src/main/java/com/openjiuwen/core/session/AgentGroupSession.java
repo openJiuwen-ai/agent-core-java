@@ -15,7 +15,7 @@ import java.util.UUID;
 /**
  * Public agent-group session facade. Same product layer as {@link AgentSession}.
  */
-public class AgentGroupSession implements AgentSessionApi {
+public class AgentGroupSession implements AgentSessionApi.Streaming {
 
     private final AgentSession inner;
     private String teamId;
@@ -198,6 +198,41 @@ public class AgentGroupSession implements AgentSessionApi {
     @Override
     public void writeStream(Object data) {
         inner.writeStream(enrichWithTeamMetadata(data));
+    }
+
+    @Override
+    public void writeProgress(Object data) {
+        inner.writeProgress(enrichWithTeamMetadata(data));
+    }
+
+    @Override
+    public void writeRoundResult(Object data) {
+        inner.writeRoundResult(enrichWithTeamMetadata(data));
+    }
+
+    @Override
+    public void writeFinalResult(Object data) {
+        inner.writeFinalResult(enrichWithTeamMetadata(data));
+    }
+
+    @Override
+    public void publishCompletedRound() {
+        inner.publishCompletedRound();
+    }
+
+    @Override
+    public void recordCheckpointFailure(RuntimeException failure) {
+        inner.recordCheckpointFailure(failure);
+    }
+
+    @Override
+    public RuntimeException checkpointFailure() {
+        return inner.checkpointFailure();
+    }
+
+    @Override
+    public boolean isCheckpointEnabled() {
+        return inner.isCheckpointEnabled();
     }
 
     @SuppressWarnings("unchecked")

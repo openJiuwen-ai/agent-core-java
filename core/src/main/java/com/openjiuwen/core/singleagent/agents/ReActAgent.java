@@ -59,10 +59,8 @@ import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
 import com.openjiuwen.core.operator.OperatorStream;
 import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.runner.resourcemanager.ResourceMgr;
-import com.openjiuwen.core.session.AgentGroupSession;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
-import com.openjiuwen.core.session.AgentTeamSession;
 import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.session.SessionContextHolder;
 import com.openjiuwen.core.session.checkpointer.Checkpointer;
@@ -81,6 +79,7 @@ import com.openjiuwen.core.session.interaction.AgentInterrupt;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.core.session.stream.StreamMode;
+import com.openjiuwen.core.session.stream.StreamCheckpoint;
 import com.openjiuwen.core.singleagent.AbilityManager;
 import com.openjiuwen.core.singleagent.BaseAgent;
 import com.openjiuwen.core.singleagent.external.ExternalToolCallRequest;
@@ -177,6 +176,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private static final String MODEL_CALL_TIMEOUT_LEASE_ID_KEY = "_model_call_timeout_lease_id";
     private static final String MODEL_CALL_IDLE_TIMEOUT_MS_KEY = "_model_call_idle_timeout_ms";
     private static final String MODEL_CALL_INVOCATION_OWNER_KEY = "_model_call_invocation_owner";
+    private static final String STREAM_CANCELLATION_KEY = "_stream_cancellation";
 
     /** Extra key that marks a cancellation requested through the stream close hook. */
     private static final String CANCEL_REQUESTED_KEY = "_cancel_requested";
@@ -780,6 +780,10 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private static void endModelCallTimeout(AgentCallbackContext ctx) {
+        endModelCallTimeout(ctx, null);
+    }
+
+    private static void endModelCallTimeout(AgentCallbackContext ctx, StreamCancellation cancellation) {
         if (ctx == null || ctx.getSession() == null
                 || !Boolean.TRUE.equals(ctx.getExtra().get("_streaming"))) {
             return;
@@ -788,7 +792,13 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (leaseId == 0L) {
             return;
         }
-        ctx.getSession().endModelCallTimeout(leaseId);
+        AgentSessionApi session = ctx.getSession();
+        if (cancellation == null) {
+            session.endModelCallTimeout(leaseId);
+        } else {
+            // The terminal output is only visible after the stream checkpoint finishes.
+            cancellation.releaseModelCallLease = () -> session.endModelCallTimeout(leaseId);
+        }
         ctx.getExtra().put(MODEL_CALL_TIMEOUT_LEASE_ID_KEY, 0L);
     }
 
@@ -2693,7 +2703,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx), ctx);
                 } else if (result instanceof List<?> list) {
                     for (Object schema : list) {
-                        session.writeStream(schema);
+                        session.writeFinalResult(schema);
                     }
                 }
             }
@@ -2762,7 +2772,9 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 }
             } finally {
                 try {
-                    endModelCallTimeout(ctx);
+                    Object streamCancellation = kwargs == null ? null : kwargs.get(STREAM_CANCELLATION_KEY);
+                    endModelCallTimeout(ctx, streamCancellation instanceof StreamCancellation cancellation
+                            ? cancellation : null);
                 } finally {
                     if (ctx != null) {
                         ctx.getExtra().remove(MODEL_CALL_INVOCATION_OWNER_KEY);
@@ -3054,7 +3066,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     Object payload = readAttribute(schema, "payload");
                     Object id = readAttribute(payload, "id");
                     if (pendingId == null || pendingId.equals(id)) {
-                        session.writeStream(schema);
+                        session.writeFinalResult(schema);
                     }
                 }
             }
@@ -3064,7 +3076,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (streamIndexRef != null) {
             streamIndexRef[0]++;
         }
-        session.writeStream(new OutputSchema(
+        session.writeFinalResult(new OutputSchema(
                 "answer",
                 0,
                 toAnswerPayload(result, ctx == null ? null : ctx.getTerminationReason())
@@ -3124,7 +3136,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         }
         session.preRun(streamPreRunPayload(inputs));
         if (!runsStreamInBackground(session)) {
-            runStreamingInvoke(inputs, session, false);
+            runStreamingInvoke(inputs, session, null, null);
             return session.streamIterator();
         }
         return startBackgroundStream(inputs, session);
@@ -3139,13 +3151,14 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private Iterator<Object> startBackgroundStream(Object inputs, AgentSessionApi session) {
         String streamThreadName = resolveStreamWorkerThreadName(inputs);
         Object cancelKey = cancelFlagKey(session);
+        StreamCheckpoint checkpoint = StreamCheckpoint.begin(session);
         StreamCancellation cancellation = new StreamCancellation();
         CANCEL_STREAMS.put(cancelKey, cancellation);
         CancellationFuture streamFuture = new CancellationFuture(
-                () -> runNamedStreamingInvoke(inputs, session, streamThreadName, cancellation),
+                () -> runNamedStreamingInvoke(inputs, session, streamThreadName, cancellation, checkpoint),
                 () -> {
                     if (CANCEL_STREAMS.remove(cancelKey, cancellation)) {
-                        finishCancelledStream(session);
+                        finishCancelledStream(session, checkpoint);
                     }
                 });
         try {
@@ -3153,11 +3166,11 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         } catch (RejectedExecutionException exception) {
             CANCEL_STREAMS.remove(cancelKey, cancellation);
             writeInvokeResultToStreamInternal(buildErrorResult(exception), session);
-            closeStreamAndCommit(session);
-            return session.streamIterator();
+            finishStreamingCheckpoint(session, checkpoint);
+            return StreamCheckpoint.ownedByProducer(session.streamIterator());
         }
         cancellation.attachWorker(streamFuture);
-        return OperatorStream.wrap(session.streamIterator(), cancellation::cancel);
+        return StreamCheckpoint.ownedByProducer(OperatorStream.wrap(session.streamIterator(), cancellation::cancel));
     }
 
     /**
@@ -3300,37 +3313,47 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private void runNamedStreamingInvoke(Object inputs, AgentSessionApi session, String streamThreadName,
-            StreamCancellation cancellation) {
+            StreamCancellation cancellation, StreamCheckpoint checkpoint) {
         Thread worker = Thread.currentThread();
         String previousName = worker.getName();
         worker.setName(streamThreadName);
         try {
-            runStreamingInvoke(inputs, session, false);
+            runStreamingInvoke(inputs, session, checkpoint, cancellation);
         } finally {
             worker.setName(previousName);
             cancellation.complete();
             CANCEL_STREAMS.remove(cancelFlagKey(session), cancellation);
+            cancellation.releaseDeferredModelCallLease();
         }
     }
 
-    private void finishCancelledStream(AgentSessionApi session) {
+    private void finishCancelledStream(AgentSessionApi session, StreamCheckpoint checkpoint) {
         try {
             writeInvokeResultToStreamInternal(cancelledInvokeResult(), session);
         } finally {
-            closeStreamAndCommit(session);
+            finishStreamingCheckpoint(session, checkpoint);
         }
     }
 
-    private void runStreamingInvoke(Object inputs, AgentSessionApi finalSession, boolean finalNeedCleanup) {
+    private void runStreamingInvoke(Object inputs, AgentSessionApi session, StreamCheckpoint checkpoint,
+            StreamCancellation cancellation) {
+        Map<String, Object> kwargs = cancellation == null
+                ? Map.of("_streaming", true)
+                : Map.of("_streaming", true, STREAM_CANCELLATION_KEY, cancellation);
         try {
-            invoke(inputs, finalSession, Map.of("_streaming", true));
+            invoke(inputs, session, kwargs);
         } catch (RuntimeException exception) {
-            writeInvokeResultToStreamInternal(buildErrorResult(exception), finalSession);
+            writeInvokeResultToStreamInternal(buildErrorResult(exception), session);
         } finally {
-            if (finalNeedCleanup) {
-                contextEngine.saveContexts(finalSession);
-            }
-            closeStreamAndCommit(finalSession);
+            finishStreamingCheckpoint(session, checkpoint);
+        }
+    }
+
+    private static void finishStreamingCheckpoint(AgentSessionApi session, StreamCheckpoint checkpoint) {
+        if (checkpoint == null) {
+            closeStreamAndCommit(session);
+        } else {
+            checkpoint.finish(() -> { });
         }
     }
 
@@ -3342,10 +3365,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private static boolean runsStreamInBackground(AgentSessionApi session) {
-        return session instanceof AgentSession
-                || session instanceof AgentTeamSession
-                || session instanceof AgentGroupSession
-                || "DeepAgentSession".equals(session.getClass().getSimpleName());
+        return session instanceof AgentSessionApi.Streaming;
     }
 
     public void clearSession(String sessionId) {
@@ -4559,6 +4579,17 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         private final Set<Runnable> toolExecutions = ConcurrentHashMap.newKeySet();
         private Future<?> worker;
         private Iterator<?> modelIterator;
+
+        // Assigned and released by the stream worker.
+        private Runnable releaseModelCallLease;
+
+        private void releaseDeferredModelCallLease() {
+            Runnable release = releaseModelCallLease;
+            releaseModelCallLease = null;
+            if (release != null) {
+                release.run();
+            }
+        }
 
         private boolean isCancelled() {
             return cancelled.get();

@@ -12,6 +12,7 @@ import com.openjiuwen.core.common.exception.ErrorHelper;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.logging.defaults.LoggingDefaults;
 import com.openjiuwen.core.common.reactive.ReactiveAdapters;
+import com.openjiuwen.core.common.utils.IsolatedActions;
 import com.openjiuwen.core.context.ModelContext;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.core.multiagent.BaseTeam;
@@ -38,6 +39,7 @@ import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.AgentTeamSession;
 import com.openjiuwen.core.session.checkpointer.CheckpointerFactory;
 import com.openjiuwen.core.session.stream.StreamMode;
+import com.openjiuwen.core.session.stream.StreamCheckpoint;
 import com.openjiuwen.core.session.WorkflowSession;
 import com.openjiuwen.core.singleagent.BaseAgent;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
@@ -835,6 +837,9 @@ public final class Runner {
         }
 
         private static Iterator<Object> postRunAfterIterator(Iterator<Object> delegate, AgentSession session) {
+            if (StreamCheckpoint.isOwnedByProducer(delegate)) {
+                return delegate;
+            }
             class PostRunIterator implements Iterator<Object>, AutoCloseable {
                 private boolean closed;
                 private final TenantContext runTenantCtx = TenantContextHolder.getCurrentTenant();
@@ -868,7 +873,14 @@ public final class Runner {
                     try {
                         hasNext = delegate != null && delegate.hasNext();
                     } catch (RuntimeException error) {
-                        closeQuietly();
+                        IsolatedActions.runIsolated(this::closeQuietly).ifPresent(cleanupFailure -> {
+                            if (cleanupFailure instanceof Error fatal) {
+                                throw fatal;
+                            }
+                            if (error != cleanupFailure) {
+                                error.addSuppressed(cleanupFailure);
+                            }
+                        });
                         throw error;
                     }
                     if (!hasNext) {

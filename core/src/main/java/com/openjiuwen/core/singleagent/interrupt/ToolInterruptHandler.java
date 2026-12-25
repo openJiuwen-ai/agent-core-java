@@ -146,7 +146,7 @@ public class ToolInterruptHandler {
         }
         for (Object schema : list) {
             if (schema instanceof OutputSchema outputSchema) {
-                session.writeStream(outputSchema);
+                session.writeFinalResult(outputSchema);
             }
         }
     }

@@ -23,6 +23,26 @@ import java.util.Optional;
  */
 public interface AgentSessionApi {
 
+    /** Built-in sessions whose stream producer owns checkpointing and stream completion. */
+    interface Streaming extends AgentSessionApi {
+        /**
+         * Returns the session that owns the stream writer.
+         *
+         * @return backing session
+         */
+        BaseSession getInner();
+
+        /**
+         * Commit once per run. Stream producers publish pending results before closing the stream.
+         */
+        default void commitPostRun() {
+            if (!isPostRunDone()) {
+                commit();
+                markPostRunDone();
+            }
+        }
+    }
+
     String getSessionId();
 
     Object getState(String key);
@@ -30,6 +50,25 @@ public interface AgentSessionApi {
     void updateState(Map<String, Object> data);
 
     void writeStream(Object data);
+
+    /** Publish a progress frame immediately. */
+    default void writeProgress(Object data) {
+        writeStream(data);
+    }
+
+    /** Publish a completed round after its checkpoint boundary. */
+    default void writeRoundResult(Object data) {
+        writeStream(data);
+    }
+
+    /** Publish a final result after the stream checkpoint succeeds. */
+    default void writeFinalResult(Object data) {
+        writeStream(data);
+    }
+
+    /** Release the producer's completed round outputs. */
+    default void publishCompletedRound() {
+    }
 
     Iterator<Object> streamIterator();
 
@@ -186,6 +225,20 @@ public interface AgentSessionApi {
     }
 
     default void commit() {
+    }
+
+    /** Record a checkpoint failure for propagation through the stream. */
+    default void recordCheckpointFailure(RuntimeException failure) {
+    }
+
+    /** Return a checkpoint failure recorded by an inner producer, if any. */
+    default RuntimeException checkpointFailure() {
+        return null;
+    }
+
+    /** Whether this session has an active checkpoint store for this run. */
+    default boolean isCheckpointEnabled() {
+        return false;
     }
 
     /**

@@ -43,6 +43,8 @@ import com.openjiuwen.core.singleagent.schema.AgentCard;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -64,6 +66,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Verifies coordination between model idle windows and session stream waits.
@@ -257,6 +260,7 @@ class ReActAgentModelTimeoutWindowTest {
         StreamWriterManager manager = new StreamWriterManager(new StreamEmitter(queue));
         ShortTimeoutSession longSession = new ShortTimeoutSession("shared-long", manager, true);
         ShortTimeoutSession shortSession = new ShortTimeoutSession("shared-short", manager, true);
+        shortSession.streamClosedLatch = longSession.streamClosedLatch;
         BlockingModelClient longClient = new BlockingModelClient();
         BlockingModelClient shortClient = new BlockingModelClient();
         ReActAgent longAgent = agentWith(longClient, 0.25D);
@@ -269,7 +273,9 @@ class ReActAgentModelTimeoutWindowTest {
 
             shortClient.releaseModel.countDown();
             shortSession.awaitLeaseEnd();
-            shortSession.awaitStreamClosed();
+            assertEquals(List.of(shortSession.renewals.get(0).renewedLeaseId()), shortSession.endedLeases);
+            assertTrue(longSession.endedLeases.isEmpty());
+            assertEquals(1L, longSession.streamClosedLatch.getCount());
             queue.drain();
             manager.streamEmitter().emit("first");
             Iterator<Object> iterator = manager.streamIterator(1000L, SUBSEQUENT_TIMEOUT_MS, false);
@@ -280,6 +286,7 @@ class ReActAgentModelTimeoutWindowTest {
             longClient.releaseModel.countDown();
             longSession.awaitLeaseEnd();
             longSession.awaitStreamClosed();
+            assertEquals(1, longSession.streamCloseCalls.get() + shortSession.streamCloseCalls.get());
             queue.drain();
             assertOriginalWaitIsRestored(iterator);
         } finally {
@@ -335,12 +342,14 @@ class ReActAgentModelTimeoutWindowTest {
         assertTerminalPauseKeepsModelError(AgentCallbackEvent.AFTER_INVOKE);
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @Timeout(8)
-    void queuedErrorWinsSliceBoundaryAndCompletesQueueAccounting() throws Exception {
+    void queuedErrorWinsSliceBoundaryAndCompletesQueueAccounting(boolean isCheckpointRejected) throws Exception {
         BlockingModelClient client = new BlockingModelClient(new ModelError(StatusCode.MODEL_CALL_TIMEOUT));
         SliceWindowQueue queue = new SliceWindowQueue();
         ShortTimeoutSession session = new ShortTimeoutSession("slice-window", queue);
+        session.isCheckpointRejected = isCheckpointRejected;
         queue.leaseReleased = session.leaseEndLatch;
         ReActAgent agent = agentWith(client, 0.05D);
         disableGuardrailRetries(agent);
@@ -351,10 +360,18 @@ class ReActAgentModelTimeoutWindowTest {
 
         client.releaseModel.countDown();
 
-        assertModelError(nextFrame.get(3L, TimeUnit.SECONDS), 181008);
+        if (isCheckpointRejected) {
+            ExecutionException exception = assertThrows(ExecutionException.class,
+                    () -> nextFrame.get(3L, TimeUnit.SECONDS));
+            BaseError failure = assertInstanceOf(BaseError.class, exception.getCause());
+            assertEquals(StatusCode.CHECKPOINTER_POST_AGENT_EXECUTION_ERROR, failure.getStatus());
+        } else {
+            assertModelError(nextFrame.get(3L, TimeUnit.SECONDS), 181008);
+        }
         session.awaitStreamClosed();
         assertFalse(stream.hasNext());
         session.awaitLeaseEnd();
+        assertEquals(List.of(session.renewals.get(0).renewedLeaseId()), session.endedLeases);
         Future<?> close = consumerExecutor.submit(() -> queue.close(5000L));
         assertDoesNotThrow(() -> close.get(1L, TimeUnit.SECONDS));
     }
@@ -568,6 +585,8 @@ class ReActAgentModelTimeoutWindowTest {
         private final List<TimeoutRenewal> renewals = new CopyOnWriteArrayList<>();
         private final List<Long> endedLeases = new CopyOnWriteArrayList<>();
         private final boolean keepStreamOpen;
+        private final AtomicInteger streamCloseCalls = new AtomicInteger();
+        private boolean isCheckpointRejected;
         private volatile CountDownLatch leaseEndLatch = new CountDownLatch(1);
         private volatile CountDownLatch streamClosedLatch = new CountDownLatch(1);
         private volatile long renewedIdleMs = -1L;
@@ -635,10 +654,22 @@ class ReActAgentModelTimeoutWindowTest {
          * {@inheritDoc}
          */
         @Override
+        public void commit() {
+            if (isCheckpointRejected) {
+                throw new IllegalStateException("checkpoint refused");
+            }
+            super.commit();
+        }
+
+        /**
+         * {@inheritDoc}
+         */
+        @Override
         public void closeStream() {
             if (!keepStreamOpen) {
                 super.closeStream();
             }
+            streamCloseCalls.incrementAndGet();
             streamClosedLatch.countDown();
         }
 

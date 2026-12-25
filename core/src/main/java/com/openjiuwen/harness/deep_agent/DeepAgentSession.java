@@ -4,11 +4,13 @@
 
 package com.openjiuwen.harness.deep_agent;
 
+import com.openjiuwen.core.controller.schema.ControllerOutputChunk;
 import com.openjiuwen.core.multitenant.TenantContext;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.stream.StreamMode;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
+import com.openjiuwen.harness.task_loop.CoreTaskLoopEventExecutor;
 
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -26,7 +28,7 @@ import java.util.Optional;
  *
  * @since 0.1.14
  */
-public class DeepAgentSession implements AgentSessionApi {
+public class DeepAgentSession implements AgentSessionApi.Streaming {
 
     private final AgentSession facade;
 
@@ -75,6 +77,10 @@ public class DeepAgentSession implements AgentSessionApi {
         this(sessionId, config, card);
     }
 
+    void forwardThroughOuterSession() {
+        facade.forwardThroughOuterSession();
+    }
+
     private static Map<String, Object> environments(Object config) {
         if (!(config instanceof Map<?, ?> values)) {
             return Map.of();
@@ -117,7 +123,38 @@ public class DeepAgentSession implements AgentSessionApi {
 
     @Override
     public void writeStream(Object data) {
+        if (data instanceof ControllerOutputChunk chunk && chunk.getControllerPayload() != null) {
+            var delivery = CoreTaskLoopEventExecutor.deliveryOf(chunk);
+            if (delivery != CoreTaskLoopEventExecutor.Delivery.PROGRESS) {
+                if (delivery == CoreTaskLoopEventExecutor.Delivery.ROUND) {
+                    facade.writeRoundResult(chunk);
+                } else {
+                    facade.writeFinalResult(chunk);
+                }
+                return;
+            }
+        }
         facade.writeStream(data);
+    }
+
+    @Override
+    public void writeProgress(Object data) {
+        facade.writeProgress(data);
+    }
+
+    @Override
+    public void writeRoundResult(Object data) {
+        facade.writeRoundResult(data);
+    }
+
+    @Override
+    public void writeFinalResult(Object data) {
+        facade.writeFinalResult(data);
+    }
+
+    @Override
+    public void publishCompletedRound() {
+        facade.publishCompletedRound();
     }
 
     @Override
@@ -200,6 +237,21 @@ public class DeepAgentSession implements AgentSessionApi {
     @Override
     public void commit() {
         facade.commit();
+    }
+
+    @Override
+    public void recordCheckpointFailure(RuntimeException failure) {
+        facade.recordCheckpointFailure(failure);
+    }
+
+    @Override
+    public RuntimeException checkpointFailure() {
+        return facade.checkpointFailure();
+    }
+
+    @Override
+    public boolean isCheckpointEnabled() {
+        return facade.isCheckpointEnabled();
     }
 
     public com.openjiuwen.core.session.internal.AgentSession getInner() {
