@@ -17,6 +17,8 @@ import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.workflow.BranchRouter;
 import com.openjiuwen.core.workflow.ComponentExecutable;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -176,20 +178,52 @@ public class IntentDetectionExecutable extends ComponentExecutable {
     }
 
     private String formatChatHistory(List<BaseMessage> chatHistory) {
+        int maxTurn = config.getChatHistoryMaxTurn();
+        if (maxTurn <= 0 || chatHistory == null) {
+            return "";
+        }
+        List<BaseMessage> visible = new ArrayList<>();
+        for (BaseMessage message : chatHistory) {
+            if (message != null && !isSyntheticForHistory(message)) {
+                visible.add(message);
+            }
+        }
+        int start = recentTurnStart(visible, maxTurn);
         Map<String, String> roleMap = "en".equals(config.getAcceptLanguage()) ? ROLE_MAP_EN : ROLE_MAP_ZH;
         StringBuilder sb = new StringBuilder();
-        int maxTurn = config.getChatHistoryMaxTurn();
-        int start = Math.max(0, chatHistory.size() - maxTurn);
-        for (int i = start; i < chatHistory.size(); i++) {
-            BaseMessage msg = chatHistory.get(i);
+        for (int i = start; i < visible.size(); i++) {
+            BaseMessage msg = visible.get(i);
             String role = msg.getRole();
             if (roleMap.containsKey(role)) {
                 sb.append(roleMap.get(role)).append(": ")
-                        .append(msg.getContent() != null ? msg.getContent().toString() : "")
+                        .append(ContextUtils.extractTextOrFallback(msg.getContent()))
                         .append("\n");
             }
         }
         return sb.toString();
+    }
+
+    private static int recentTurnStart(List<BaseMessage> visible, int maxTurn) {
+        if (maxTurn <= 0 || visible.isEmpty()) {
+            return visible.size();
+        }
+        int remainingTurns = maxTurn;
+        for (int index = visible.size() - 1; index >= 0; index--) {
+            if (ContextUtils.isRealUserMessage(visible.get(index))) {
+                remainingTurns--;
+                if (remainingTurns == 0) {
+                    return index;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static boolean isSyntheticForHistory(BaseMessage message) {
+        if (!ContextUtils.isSyntheticHistoryMessage(message)) {
+            return false;
+        }
+        return !ContextMessageOrigin.WORKFLOW_INSTRUCTION.equals(ContextMessageOrigin.origin(message));
     }
 
     private String invokeLLMAndGetResult(Map<String, Object> currentInputs) {
@@ -219,7 +253,9 @@ public class IntentDetectionExecutable extends ComponentExecutable {
         }
         String query = IntentDetectionInput.fromMap(inputs).getQuery();
         if (query != null && !query.isEmpty()) {
-            context.addMessages(List.of(new UserMessage(query))).toCompletableFuture().join();
+            context.addMessages(List.of(ContextMessageOrigin.markSynthetic(
+                    new UserMessage(query), ContextMessageOrigin.WORKFLOW_INSTRUCTION)))
+                    .toCompletableFuture().join();
         }
     }
 
@@ -227,7 +263,9 @@ public class IntentDetectionExecutable extends ComponentExecutable {
         if (!config.isEnableHistory() || context == null || content == null || content.isEmpty()) {
             return;
         }
-        context.addMessages(List.of(new AssistantMessage(content))).toCompletableFuture().join();
+        context.addMessages(List.of(ContextMessageOrigin.markSynthetic(
+                new AssistantMessage(content), ContextMessageOrigin.WORKFLOW_INSTRUCTION)))
+                .toCompletableFuture().join();
     }
 
     private Map<String, Object> parseDetectionResult(String llmOutput) {

@@ -8,6 +8,8 @@ import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -27,25 +29,33 @@ public final class MessageUtils {
     }
 
     public static boolean shouldAddUserMessage(String query, ContextEnginePort contextEngine, SessionPort session) {
+        return shouldAddUserMessage((Object) query, contextEngine, session);
+    }
+
+    private static boolean shouldAddUserMessage(Object query, ContextEnginePort contextEngine, SessionPort session) {
         AgentContextPort agentContext = contextEngine.getContext(session.getSessionId());
         List<BaseMessage> lastMessages = agentContext.getMessages(1);
         if (lastMessages.isEmpty()) {
             return true;
         }
         BaseMessage lastMessage = lastMessages.get(0);
-        return !("user".equals(lastMessage.getRole()) && Objects.equals(lastMessage.getContent(), query));
+        if (!ContextUtils.isRealUserMessage(lastMessage)) {
+            return true;
+        }
+        return !(Objects.equals(lastMessage.getContent(), query)
+                || Objects.equals(String.valueOf(lastMessage.getContent()), String.valueOf(query)));
     }
 
     public static CompletionStage<Void> addUserMessage(Object query, ContextEnginePort contextEngine,
                                                        SessionPort session) {
-        if (!shouldAddUserMessage(String.valueOf(query), contextEngine, session)) {
+        if (!shouldAddUserMessage(query, contextEngine, session)) {
             return CompletableFuture.completedFuture(null);
         }
         AgentContextPort agentContext = contextEngine.getContext(session.getSessionId());
         UserMessage userMessage = new UserMessage();
         userMessage.setRole("user");
         userMessage.setContent(query);
-        return agentContext.addMessages(userMessage);
+        return agentContext.addMessages(ContextMessageOrigin.markRealUser(userMessage));
     }
 
     public static CompletionStage<Void> addAiMessage(AssistantMessage aiMessage, ContextEnginePort contextEngine,
@@ -71,11 +81,19 @@ public final class MessageUtils {
 
     public static List<BaseMessage> getChatHistory(ContextEnginePort contextEngine, SessionPort session,
                                                    AgentConfigView config) {
-        List<BaseMessage> chatHistory = contextEngine.getContext(session.getSessionId()).getMessages();
+        List<BaseMessage> rawHistory = contextEngine.getContext(session.getSessionId()).getMessages();
+        List<BaseMessage> chatHistory = new ArrayList<>();
+        for (BaseMessage message : rawHistory == null ? List.<BaseMessage>of() : rawHistory) {
+            if (ContextUtils.isSyntheticHistoryMessage(message)) {
+                continue;
+            }
+            chatHistory.add(message);
+        }
         int maxRounds = config.constrain().reservedMaxChatRounds();
-        int windowSize = maxRounds <= 0 ? chatHistory.size() : 2 * maxRounds;
-        int fromIndex = Math.max(0, chatHistory.size() - windowSize);
-        return new ArrayList<>(chatHistory.subList(fromIndex, chatHistory.size()));
+        if (maxRounds <= 0) {
+            return chatHistory;
+        }
+        return ContextUtils.alignedTail(chatHistory, 2 * maxRounds);
     }
 
     /**

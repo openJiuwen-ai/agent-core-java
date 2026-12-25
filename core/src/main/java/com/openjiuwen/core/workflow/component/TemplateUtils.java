@@ -4,6 +4,8 @@
 
 package com.openjiuwen.core.workflow.component;
 
+import com.openjiuwen.core.context.context.ContextUtils;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -105,6 +107,12 @@ public class TemplateUtils {
     static String stringifyTemplateValue(Object value) {
         if (value instanceof String text) {
             return text;
+        }
+        if (value instanceof Map<?, ?> map && ContextUtils.isContentBlockMap(map)) {
+            return ContextUtils.extractTextContent(map);
+        }
+        if (value instanceof List<?> list && ContextUtils.isContentBlockList(list)) {
+            return ContextUtils.extractTextContent(list);
         }
         // Java-idiomatic rendering (Map/List toString); keep pythonRepr for explicit callers.
         return String.valueOf(value);

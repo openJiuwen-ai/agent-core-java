@@ -239,6 +239,19 @@ class ContextUtilsTest {
     }
 
     @Test
+    void extractToolCallsDeduplicatesSingularCopyOfPluralCall() {
+        AssistantMessage message = new AssistantMessage("plan");
+        message.setToolCallsRaw(List.of(java.util.Map.of(
+                "id", "tc-1", "name", "bash", "arguments", "{}")));
+        Map<String, Object> metadata = new java.util.LinkedHashMap<>(message.getMetadata());
+        metadata.put("tool_call", Map.of("id", "tc-1", "name", "bash", "arguments", "{}"));
+        message.setMetadata(metadata);
+
+        assertThat(ContextUtils.extractToolCalls(message)).hasSize(1);
+        assertThat(ContextUtils.extractToolCallIds(message)).containsExactly("tc-1");
+    }
+
+    @Test
     void extractToolCallsSupportsMapAndSingularForms() {
         AssistantMessage message = new AssistantMessage();
         message.setMetadata(new java.util.LinkedHashMap<>(Map.of("tool_call",
@@ -341,8 +354,46 @@ class ContextUtilsTest {
                 Map.of("type", "text", "text", "part one"),
                 Map.of("type", "image_url", "url", "data:image/png;base64,AAAA")))).isEqualTo("part one");
         assertThat(ContextUtils.extractStructuredText(Map.of("type", "text", "text", "field"))).isEqualTo("field");
+        assertThat(ContextUtils.extractStructuredText(Map.of("order_id", 12))).isEqualTo("{order_id=12}");
+        assertThat(ContextUtils.extractStructuredText(List.of(Map.of("order_id", 12)))).isEqualTo("[{order_id=12}]");
         assertThat(ContextUtils.extractStructuredText(42)).isEmpty();
         assertThat(ContextUtils.extractStructuredText(null)).isEmpty();
+    }
+
+    @Test
+    void extractTextOrFallbackKeepsStructuredPayloadsAndHidesMedia() {
+        assertThat(ContextUtils.extractTextOrFallback(null)).isEmpty();
+        assertThat(ContextUtils.extractTextOrFallback("plain")).isEqualTo("plain");
+        assertThat(ContextUtils.extractTextOrFallback(42)).isEqualTo("42");
+        assertThat(ContextUtils.extractTextOrFallback(Map.of("text", "hello"))).isEqualTo("hello");
+        assertThat(ContextUtils.extractTextOrFallback(Map.of("type", "text", "text", "hello"))).isEqualTo("hello");
+        assertThat(ContextUtils.extractTextOrFallback(Map.of("order_id", 12))).isEqualTo("{order_id=12}");
+        assertThat(ContextUtils.extractTextOrFallback(List.of(Map.of("order_id", 12), Map.of("order_id", 13))))
+                .isEqualTo("[{order_id=12}, {order_id=13}]");
+        assertThat(ContextUtils.extractTextOrFallback(List.of(
+                Map.of("type", "text", "text", "part one"),
+                Map.of("type", "image_url", "image_url",
+                        Map.of("url", "data:image/png;base64,U0VDUkVUX0lNQUdF"))))).isEqualTo("part one");
+        assertThat(ContextUtils.extractTextOrFallback(Map.of("type", "image_url", "image_url",
+                Map.of("url", "data:image/png;base64,U0VDUkVUX0lNQUdF")))).isEmpty();
+        assertThat(ContextUtils.extractTextOrFallback(List.of(Map.of(
+                "url", "data:image/png;base64,U0VDUkVUX0lNQUdF")))).isEmpty();
+        assertThat(ContextUtils.extractTextOrFallback(List.of(
+                "describe image",
+                Map.of("type", "image_url", "image_url",
+                        Map.of("url", "data:image/png;base64,U0VDUkVUX0lNQUdF")))))
+                .isEqualTo("describe image");
+        assertThat(ContextUtils.extractTextOrFallback(List.of(
+                "describe image",
+                Map.of("image_url", Map.of("url", "data:image/png;base64,U0VDUkVUX0lNQUdF")))))
+                .isEqualTo("describe image");
+        assertThat(ContextUtils.isContentBlockList(List.of("describe image",
+                Map.of("type", "image_url", "image_url",
+                        Map.of("url", "data:image/png;base64,U0VDUkVUX0lNQUdF"))))).isTrue();
+        assertThat(ContextUtils.isContentBlockList(List.of(Map.of("order_id", 12)))).isFalse();
+        assertThat(ContextUtils.isContentBlockList(List.of("a", "b"))).isFalse();
+        assertThat(ContextUtils.hasMediaPart(Map.of("image_url",
+                Map.of("url", "data:image/png;base64,U0VDUkVUX0lNQUdF")))).isTrue();
     }
 
     @Test
@@ -352,6 +403,17 @@ class ContextUtilsTest {
         assertThat(ContextUtils.isTextOrMediaMap(bareText)).isTrue();
         assertThat(ContextUtils.isTextOrMediaMap(media)).isTrue();
         assertThat(ContextUtils.isTextOrMediaMap(Map.of("type", "function", "name", "tool"))).isFalse();
+        assertThat(ContextUtils.isTextOrMediaMap(Map.of("text", "hello", "id", 1))).isFalse();
+        Map<String, Object> nullTypedText = new java.util.LinkedHashMap<>();
+        nullTypedText.put("type", null);
+        nullTypedText.put("text", "hello");
+        assertThat(ContextUtils.isTextOrMediaMap(nullTypedText)).isTrue();
+        assertThat(ContextUtils.isContentBlockMap(Map.of("text", "hello"))).isTrue();
+        assertThat(ContextUtils.isContentBlockMap(Map.of("type", "text", "text", "hello"))).isTrue();
+        assertThat(ContextUtils.isContentBlockMap(Map.of("url", "data:image/png;base64,AAAA"))).isTrue();
+        assertThat(ContextUtils.isContentBlockMap(Map.of("text", "hello", "id", 1))).isFalse();
+        assertThat(ContextUtils.isContentBlockMap(
+                Map.of("type", "text", "text", "hello", "id", 1))).isFalse();
         assertThat(ContextUtils.isContentPart(Map.of("type", "input_text", "text", "hi"))).isTrue();
         assertThat(ContextUtils.isContentPart(bareText)).isFalse();
         assertThat(ContextUtils.hasMediaParts(List.of(Map.of("type", "text", "text", "hi"), media))).isTrue();

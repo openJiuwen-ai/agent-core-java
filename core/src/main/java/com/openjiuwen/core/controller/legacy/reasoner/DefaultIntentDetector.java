@@ -16,6 +16,7 @@ import com.openjiuwen.core.controller.legacy.task.Task;
 import com.openjiuwen.core.controller.legacy.task.TaskInput;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -124,9 +125,15 @@ public class DefaultIntentDetector {
             List<BaseMessage> chatHistory = getChatHistory(intentConfig.getChatHistoryMaxTurn());
             StringBuilder chatHistoryStr = new StringBuilder();
             for (BaseMessage msg : chatHistory) {
-                String roleName = IntentDetectionConstants.ROLE_MAP.getOrDefault(msg.getRole(), "用户");
+                if (ContextUtils.isSyntheticHistoryMessage(msg)) {
+                    continue;
+                }
+                String roleName = IntentDetectionConstants.ROLE_MAP.get(msg.getRole());
+                if (roleName == null) {
+                    continue;
+                }
                 chatHistoryStr.append(roleName).append(": ")
-                        .append(msg.getContentAsString()).append("\n");
+                        .append(ContextUtils.extractTextOrFallback(msg.getContent())).append("\n");
             }
             currentInputs.put(IntentDetectionConstants.CHAT_HISTORY, chatHistoryStr.toString());
         }
@@ -196,10 +203,16 @@ public class DefaultIntentDetector {
         if (messages == null || messages.isEmpty()) {
             return Collections.emptyList();
         }
-        int limit = 2 * maxTurn;
-        if (messages.size() <= limit) {
-            return messages;
+        List<BaseMessage> visible = new ArrayList<>();
+        for (BaseMessage message : messages) {
+            if (!ContextUtils.isSyntheticHistoryMessage(message)) {
+                visible.add(message);
+            }
         }
-        return messages.subList(messages.size() - limit, messages.size());
+        int limit = 2 * maxTurn;
+        if (visible.size() <= limit) {
+            return visible;
+        }
+        return visible.subList(visible.size() - limit, visible.size());
     }
 }

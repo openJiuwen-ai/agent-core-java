@@ -40,6 +40,18 @@ class EventTest {
     }
 
     @Test
+    void createUserEventKeepsStructuredBusinessMapAsReadableQuery() {
+        Map<String, Object> order = new java.util.LinkedHashMap<>();
+        order.put("order_id", 12);
+        order.put("status", "open");
+
+        Event event = Event.createUserEvent(order, "conv-1", "user-1", null);
+
+        assertThat(event.getContent().getQuery()).isEqualTo("{order_id=12, status=open}");
+        assertThat(event.getContent().getQueryText()).contains("order_id=12", "status=open");
+    }
+
+    @Test
     void taskInterruptedUsesHighPriorityAndTaskContext() {
         Event event = Event.createTaskInterrupted(
                 "conv-1",

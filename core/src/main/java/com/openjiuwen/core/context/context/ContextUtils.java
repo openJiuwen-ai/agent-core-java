@@ -50,6 +50,9 @@ public final class ContextUtils {
     public static final Map<String, Integer> MODEL_DEFAULT_CONTEXT_WINDOW_TOKENS = buildDefaultContextWindowTokens();
 
     private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+    private static final List<String> MEDIA_WRAPPER_KEYS = List.of(
+            "image_url", "video_url", "audio_url", "image", "video", "audio",
+            "input_image", "input_video", "input_audio");
     private static final Object OPENROUTER_CACHE_LOCK = new Object();
     private static Map<String, Integer> openRouterModelContextWindowTokens = new LinkedHashMap<>();
     private static long openRouterModelContextWindowTokensFetchedAtNanos;
@@ -381,6 +384,10 @@ public final class ContextUtils {
      * Extracts text from structured query-like content while rejecting scalar values that should
      * not be coerced to strings.
      *
+     * <p>Content block maps and multimodal part lists are reduced to their text parts; structured
+     * business maps and lists keep their full string form instead of collapsing to an empty
+     * string.</p>
+     *
      * @param value candidate query value, may be {@code null}
      * @return extracted text, or an empty string when {@code value} is not text, a list or a map
      */
@@ -389,9 +396,66 @@ public final class ContextUtils {
             return text;
         }
         if (value instanceof List<?> || value instanceof Map<?, ?>) {
-            return extractTextContent(value);
+            return extractTextOrFallback(value);
         }
         return "";
+    }
+
+    /**
+     * Extracts readable text from a message or query value without dropping structured payloads.
+     *
+     * <p>Content block maps and multimodal part lists only expose text parts so media base64
+     * payloads never leak into prompts, summaries or memory. Structured business maps and lists
+     * fall back to {@link String#valueOf(Object)} so readable fields are preserved instead of
+     * being silently cleared.</p>
+     *
+     * @param value candidate value, may be {@code null}
+     * @return readable text, never {@code null}
+     */
+    public static String extractTextOrFallback(Object value) {
+        if (value == null) {
+            return "";
+        }
+        if (value instanceof String text) {
+            return text;
+        }
+        if (value instanceof Map<?, ?> map) {
+            return isContentBlockMap(map) ? extractTextContent(map) : String.valueOf(map);
+        }
+        if (value instanceof List<?> list) {
+            return isContentBlockList(list) ? extractTextContent(list) : String.valueOf(list);
+        }
+        return String.valueOf(value);
+    }
+
+    /**
+     * Returns whether {@code list} is a content part list rather than a structured business list.
+     *
+     * <p>A list qualifies when it contains at least one content block and every other element is
+     * either text or another map; mixed text/media lists therefore stay text-only without
+     * expanding media base64 payloads.</p>
+     *
+     * @param list candidate value, may be {@code null}
+     * @return {@code true} when {@code list} is a content part list
+     */
+    public static boolean isContentBlockList(List<?> list) {
+        if (list == null || list.isEmpty()) {
+            return false;
+        }
+        boolean hasContentBlock = false;
+        for (Object item : list) {
+            if (item instanceof String) {
+                continue;
+            }
+            if (item instanceof Map<?, ?> map) {
+                if (isContentBlockMap(map)) {
+                    hasContentBlock = true;
+                }
+                continue;
+            }
+            return false;
+        }
+        return hasContentBlock;
     }
 
     /**
@@ -404,13 +468,24 @@ public final class ContextUtils {
         if (!(part instanceof Map<?, ?> map)) {
             return false;
         }
-        Object type = map.get("type");
-        if (isMediaContentType(type)) {
+        if (isMediaContentType(map.get("type"))) {
             return true;
         }
-        Object url = map.get("url");
-        return url instanceof String text && (text.startsWith("data:image/") || text.startsWith("data:video/")
-                || text.startsWith("data:audio/"));
+        if (isMediaDataUrl(map.get("url"))) {
+            return true;
+        }
+        for (String key : MEDIA_WRAPPER_KEYS) {
+            Object nested = map.get(key);
+            if (nested instanceof Map<?, ?> nestedMap && isMediaDataUrl(nestedMap.get("url"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isMediaDataUrl(Object value) {
+        return value instanceof String text && (text.startsWith("data:image/")
+                || text.startsWith("data:video/") || text.startsWith("data:audio/"));
     }
 
     /**
@@ -444,9 +519,53 @@ public final class ContextUtils {
         }
         Object type = map.get("type");
         if (type == null) {
-            return map.get("text") instanceof String;
+            if (!(map.get("text") instanceof String)) {
+                return false;
+            }
+            for (Object key : map.keySet()) {
+                if ("text".equals(key)) {
+                    continue;
+                }
+                if ("type".equals(key) && map.get("type") == null) {
+                    continue;
+                }
+                return false;
+            }
+            return true;
         }
         return hasMediaPart(map) || "text".equals(type) || "input_text".equals(type);
+    }
+
+    /**
+     * Returns whether {@code map} is a genuine text or media content block rather than a
+     * business map that merely carries a {@code text} key.
+     *
+     * <p>Media payloads are accepted as content blocks. Text content blocks must only contain
+     * {@code type}/{@code text} fields so that structured business maps keep all their fields.</p>
+     *
+     * @param map candidate value, may be {@code null}
+     * @return {@code true} when {@code map} is a text or media content block
+     */
+    public static boolean isContentBlockMap(Map<?, ?> map) {
+        if (map == null || map.isEmpty()) {
+            return false;
+        }
+        if (hasMediaPart(map)) {
+            return true;
+        }
+        Object type = map.get("type");
+        if (type != null && !"text".equals(type) && !"input_text".equals(type)) {
+            return false;
+        }
+        if (!(map.get("text") instanceof String)) {
+            return false;
+        }
+        for (Object key : map.keySet()) {
+            if (!"type".equals(key) && !"text".equals(key)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -818,13 +937,35 @@ public final class ContextUtils {
             singular = metadata == null ? null : metadata.get("tool_call");
         }
         if (singular != null) {
-            if (singular instanceof List<?> list) {
-                candidates.addAll(list);
-            } else {
-                candidates.add(singular);
-            }
+            addToolCallCandidates(candidates, singular);
         }
         return candidates;
+    }
+
+    private static void addToolCallCandidates(List<Object> candidates, Object singular) {
+        if (singular instanceof List<?> list) {
+            for (Object call : list) {
+                addToolCallCandidate(candidates, call);
+            }
+            return;
+        }
+        addToolCallCandidate(candidates, singular);
+    }
+
+    private static void addToolCallCandidate(List<Object> candidates, Object candidate) {
+        String candidateId = extractToolCallId(candidate);
+        if (candidateId != null && !candidateId.isBlank()) {
+            for (Object existing : candidates) {
+                if (candidateId.equals(extractToolCallId(existing))) {
+                    return;
+                }
+            }
+            candidates.add(candidate);
+            return;
+        }
+        if (!candidates.contains(candidate)) {
+            candidates.add(candidate);
+        }
     }
 
     public static Optional<String> resolveToolNameFromMessage(BaseMessage message, List<BaseMessage> contextMessages) {
