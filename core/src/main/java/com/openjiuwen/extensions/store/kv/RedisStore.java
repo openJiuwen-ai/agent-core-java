@@ -392,7 +392,15 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
         }
         Object pipeline = null;
         try {
-            InvocationOutcome pipelineOutcome = tryInvoke(redisClient, new String[]{"pipeline", "pipelined"});
+            InvocationOutcome pipelineOutcome;
+            try {
+                pipelineOutcome = tryInvoke(redisClient, new String[]{"pipeline", "pipelined"});
+            } catch (IllegalStateException failure) {
+                if (failure.getCause() instanceof UnsupportedOperationException) {
+                    return null;
+                }
+                throw failure;
+            }
             if (!pipelineOutcome.handled() || pipelineOutcome.value() == null) {
                 return null;
             }

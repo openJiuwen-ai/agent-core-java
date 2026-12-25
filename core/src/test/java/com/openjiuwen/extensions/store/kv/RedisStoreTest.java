@@ -190,6 +190,29 @@ class RedisStoreTest {
         assertEquals(0, client.syncs);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void onlyUnsupportedPipelineAcquisitionFallsBack(boolean unsupported) {
+        RuntimeException failure = unsupported ? new UnsupportedOperationException("no pipeline")
+                : new IllegalStateException("connection failed");
+        FakeRedisClient client = new FakeRedisClient() {
+            @Override
+            public FakeRedisPipeline pipeline() {
+                throw failure;
+            }
+        };
+        var batch = new RedisStore(client).pipeline();
+        batch.set("type", "json", null).join();
+        if (unsupported) {
+            batch.execute().join();
+            assertEquals("json", client.get("type"));
+        } else {
+            CompletionException error = assertThrows(CompletionException.class, () -> batch.execute().join());
+            assertEquals(failure, error.getCause().getCause());
+            assertTrue(client.values.isEmpty());
+        }
+    }
+
     static class BatchClient extends FakeRedisClient {
         private final String fault;
         private int commands;
