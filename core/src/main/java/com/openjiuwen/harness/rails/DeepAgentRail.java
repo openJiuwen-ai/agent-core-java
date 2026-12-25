@@ -276,6 +276,9 @@ public abstract class DeepAgentRail extends AgentRail {
     private static void putUserMessageInputs(Map<String, Object> values, UserMessageInputs userInputs) {
         values.put("user_message_parts", userInputs.getParts());
         values.put("user_message_source", userInputs.getSource());
+        if (userInputs.getMessageOrigin() != null) {
+            values.put("message_origin", userInputs.getMessageOrigin());
+        }
     }
 
     /**

@@ -15,6 +15,7 @@ import com.openjiuwen.agentteams.schema.events.EventMessage;
 import com.openjiuwen.agentteams.schema.events.TeamEvent;
 import com.openjiuwen.agentteams.schema.team.TeamRole;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 
 import java.util.LinkedHashMap;
@@ -64,7 +65,7 @@ public class AgentLifecycleHandler extends BaseCoordinationHandler {
         if (event instanceof InnerEventMessage inner) {
             Object c = inner.getPayload() != null
                     ? inner.getPayload().getOrDefault("content", "") : "";
-            content = c != null ? String.valueOf(c) : "";
+            content = ContextUtils.extractTextContent(c);
         }
         Loggers.AGENT.info("user_input -> deliver_input");
         // USER_INPUT reflects explicit user intent: even when the team is

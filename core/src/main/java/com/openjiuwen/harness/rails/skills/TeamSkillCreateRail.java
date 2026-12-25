@@ -4,6 +4,7 @@
 
 package com.openjiuwen.harness.rails.skills;
 
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.harness.rails.CallbackContext;
 import com.openjiuwen.harness.rails.evolution.EvolutionRail;
 import com.openjiuwen.harness.rails.evolution.EvolutionTriggerPoint;
@@ -133,7 +134,8 @@ public class TeamSkillCreateRail extends EvolutionRail {
         String prompt = buildFollowUpPrompt();
         ctx.put("team_skill_create_follow_up", prompt);
         if (ctx.getAgent() != null) {
-            ctx.getAgent().loopController().enqueueFollowUp(prompt);
+            ctx.getAgent().loopController().enqueueFollowUpWithOrigin(prompt,
+                ContextMessageOrigin.INTERNAL_MESSAGE);
         }
         proposedSpawnCounts.put(sessionId, spawnCount);
         if (sessionId.equals(completedSessionId)) {

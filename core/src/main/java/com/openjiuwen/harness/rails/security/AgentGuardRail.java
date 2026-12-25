@@ -286,6 +286,10 @@ public class AgentGuardRail extends DeepAgentRail {
                 || rawParts.isEmpty()) {
             return;
         }
+        Object origin = ctx.get("message_origin");
+        if (origin != null && !"user".equals(String.valueOf(origin))) {
+            return;
+        }
         StringBuilder body = new StringBuilder();
         for (Object part : rawParts) {
             if (body.length() > 0) {
@@ -723,6 +727,9 @@ public class AgentGuardRail extends DeepAgentRail {
         }
         if (content instanceof List<?> parts) {
             return joinTextParts(parts);
+        }
+        if (content instanceof Map<?, ?>) {
+            return partText(content);
         }
         return content == null ? "" : String.valueOf(content);
     }

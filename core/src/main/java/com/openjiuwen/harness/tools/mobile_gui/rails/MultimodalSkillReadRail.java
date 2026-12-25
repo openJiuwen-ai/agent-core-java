@@ -6,8 +6,10 @@ package com.openjiuwen.harness.tools.mobile_gui.rails;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
@@ -230,6 +232,9 @@ public class MultimodalSkillReadRail extends DeepAgentRail {
             if (MULTIMODAL_SKILL_USER_MESSAGE_NAME.equals(userMessage.getName())) {
                 continue;
             }
+            if (ContextMessageOrigin.REAL_USER.equals(ContextMessageOrigin.origin(userMessage))) {
+                continue;
+            }
             List<Object> blocks = userMessage.getContentAsList();
             if (blocks == null || blocks.size() < 2 || !(blocks.get(0) instanceof Map<?, ?> firstBlock)) {
                 continue;
@@ -253,6 +258,7 @@ public class MultimodalSkillReadRail extends DeepAgentRail {
             AssistantMessage assistant = nearestAssistantBeforeIdx(messages, idx);
             String caption = assistant == null ? null : matchingReadFileCaption(assistant, resolved);
             userMessage.setName(MULTIMODAL_SKILL_USER_MESSAGE_NAME);
+            ContextMessageOrigin.markSynthetic(userMessage, ContextMessageOrigin.SKILL_OUTPUT);
             blocks.set(0, textBlock(buildSkillBundleImageLeadText(resolved.toString(), caption)));
         }
     }
@@ -312,17 +318,19 @@ public class MultimodalSkillReadRail extends DeepAgentRail {
     private static Map<String, String> collectToolSources(List<?> messages) {
         Map<String, String> toolSources = new LinkedHashMap<>();
         for (Object message : messages) {
-            if (!(message instanceof AssistantMessage assistant) || assistant.getToolCalls() == null) {
+            if (!(message instanceof AssistantMessage assistant)) {
                 continue;
             }
-            for (ToolCall toolCall : assistant.getToolCalls()) {
-                if (toolCall.getId() == null) {
+            for (Object toolCall : ContextUtils.extractToolCalls(assistant)) {
+                String id = ContextUtils.extractToolCallId(toolCall);
+                String name = ContextUtils.extractToolName(toolCall).orElse(null);
+                if (id == null || id.isBlank()) {
                     continue;
                 }
-                if ("read_file".equals(toolCall.getName())) {
-                    toolSources.put(toolCall.getId(), "read_file");
-                } else if ("skill_tool".equals(toolCall.getName())) {
-                    toolSources.put(toolCall.getId(), "skill_tool");
+                if ("read_file".equals(name)) {
+                    toolSources.put(id, "read_file");
+                } else if ("skill_tool".equals(name)) {
+                    toolSources.put(id, "skill_tool");
                 }
             }
         }
@@ -438,14 +446,13 @@ public class MultimodalSkillReadRail extends DeepAgentRail {
     }
 
     private static String matchingReadFileCaption(AssistantMessage assistant, Path resolvedTarget) {
-        if (assistant.getToolCalls() == null) {
-            return null;
-        }
-        for (ToolCall toolCall : assistant.getToolCalls()) {
-            if (!"read_file".equals(toolCall.getName())) {
+        for (Object toolCall : ContextUtils.extractToolCalls(assistant)) {
+            String toolName = ContextUtils.extractToolName(toolCall).orElse(null);
+            if (!"read_file".equals(toolName)) {
                 continue;
             }
-            Map<String, Object> args = parseToolCallArguments(toolCall.getArguments());
+            Map<String, Object> args = parseToolCallArguments(
+                    ContextUtils.extractToolArguments(toolCall).orElse(null));
             Object rawPath = args.getOrDefault("path", args.get("file_path"));
             if (rawPath == null) {
                 continue;
@@ -532,9 +539,9 @@ public class MultimodalSkillReadRail extends DeepAgentRail {
             }
             mergedBlocks.addAll(imageBlocks);
         }
-        return UserMessage.builder()
+        return ContextMessageOrigin.markSynthetic(UserMessage.builder()
                 .content(mergedBlocks)
                 .name(MULTIMODAL_SKILL_USER_MESSAGE_NAME)
-                .build();
+                .build(), ContextMessageOrigin.SKILL_OUTPUT);
     }
 }

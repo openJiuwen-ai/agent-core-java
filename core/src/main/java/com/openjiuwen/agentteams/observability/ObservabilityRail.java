@@ -9,6 +9,7 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UsageMetadata;
 import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.singleagent.BaseAgent;
@@ -18,6 +19,7 @@ import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -732,8 +734,8 @@ public class ObservabilityRail extends AgentRail {
      */
     private static void stampToolCalls(Span llmSpan, Object rawResponse) {
         if (rawResponse instanceof AssistantMessage assistantMsg) {
-            List<ToolCall> toolCalls = assistantMsg.getToolCalls();
-            if (toolCalls != null && !toolCalls.isEmpty()) {
+            List<Object> toolCalls = ContextUtils.extractToolCalls(assistantMsg);
+            if (!toolCalls.isEmpty()) {
                 try {
                     llmSpan.setAttribute(ObservabilitySemConv.GEN_AI_TOOL_CALLS,
                             MAPPER.writeValueAsString(toolCalls));
@@ -793,9 +795,29 @@ public class ObservabilityRail extends AgentRail {
         if (msg instanceof BaseMessage baseMsg) {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("role", baseMsg.getRole() != null ? baseMsg.getRole() : "");
-            map.put("content", baseMsg.getContentAsString());
+            map.put("content", ContextUtils.extractTextContent(baseMsg.getContent()));
             if (baseMsg.getName() != null && !baseMsg.getName().isEmpty()) {
                 map.put("name", baseMsg.getName());
+            }
+            if (baseMsg.getMetadata() != null && !baseMsg.getMetadata().isEmpty()) {
+                map.put("metadata", new LinkedHashMap<>(baseMsg.getMetadata()));
+            }
+            if (baseMsg instanceof AssistantMessage assistantMessage) {
+                List<Object> toolCalls = ContextUtils.extractToolCalls(assistantMessage);
+                if (!toolCalls.isEmpty()) {
+                    map.put("tool_calls", toolCalls);
+                }
+                if (assistantMessage.getReasoningContent() != null) {
+                    map.put("reasoning_content", assistantMessage.getReasoningContent());
+                }
+                if (assistantMessage.getFinishReason() != null) {
+                    map.put("finish_reason", assistantMessage.getFinishReason());
+                }
+            }
+            if (baseMsg instanceof ToolMessage toolMessage) {
+                if (toolMessage.getToolCallId() != null) {
+                    map.put("tool_call_id", toolMessage.getToolCallId());
+                }
             }
             return map;
         }
@@ -852,7 +874,7 @@ public class ObservabilityRail extends AgentRail {
             return "";
         }
         if (msg instanceof BaseMessage baseMsg) {
-            return baseMsg.getContentAsString();
+            return ContextUtils.extractTextContent(baseMsg.getContent());
         }
         if (msg instanceof Map<?, ?> map) {
             Object content = map.get("content");
@@ -861,6 +883,9 @@ public class ObservabilityRail extends AgentRail {
             }
             if (content instanceof String s) {
                 return s;
+            }
+            if (content instanceof List<?> || content instanceof Map<?, ?>) {
+                return ContextUtils.extractTextContent(content);
             }
             try {
                 return MAPPER.writeValueAsString(content);

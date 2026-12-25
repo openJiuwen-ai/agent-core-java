@@ -18,6 +18,7 @@ import com.openjiuwen.agentteams.tools.TeamBackend;
 import com.openjiuwen.agentteams.tools.TeamTask;
 import com.openjiuwen.agentteams.tools.TeamTaskManager;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.List;
 import java.util.Map;
@@ -102,7 +103,7 @@ public class TaskBoardHandler extends BaseCoordinationHandler {
                 : I18n.t("dispatcher.task_assigned_to_self", taskId != null ? taskId : "");
         Loggers.AGENT.info("[{}] received TASK_CLAIMED for self, task_id={}, human_agent={}",
                 memberName, taskId, isSelfHuman);
-        round.deliverInput(content);
+        round.deliverInput(content, true, ContextMessageOrigin.INTERNAL_MESSAGE);
     }
 
     private String renderHumanSelfClaim(String taskId) {
@@ -167,7 +168,7 @@ public class TaskBoardHandler extends BaseCoordinationHandler {
         String key = isApproved
                 ? "dispatcher.task_plan_approved_to_self"
                 : "dispatcher.task_plan_rejected_to_self";
-        round.deliverInput(I18n.t(key, taskId, feedback));
+        round.deliverInput(I18n.t(key, taskId, feedback), true, ContextMessageOrigin.INTERNAL_MESSAGE);
     }
 
     /**
@@ -234,10 +235,11 @@ public class TaskBoardHandler extends BaseCoordinationHandler {
                 String prompt = "persistent".equalsIgnoreCase(lifecycle)
                         ? I18n.t("dispatcher.all_done_persistent")
                         : I18n.t("dispatcher.all_done_temporary");
-                round.deliverInput(prompt);
+                round.deliverInput(prompt, true, ContextMessageOrigin.INTERNAL_MESSAGE);
                 return;
             }
-            round.deliverInput(Format.renderTaskBoard(incomplete, true, nowMs));
+            round.deliverInput(Format.renderTaskBoard(incomplete, true, nowMs), true,
+                    ContextMessageOrigin.INTERNAL_MESSAGE);
             return;
         }
         List<TeamTask> claimable = incomplete.stream()
@@ -247,6 +249,7 @@ public class TaskBoardHandler extends BaseCoordinationHandler {
         if (claimable.isEmpty() && incomplete.isEmpty()) {
             return;
         }
-        round.deliverInput(Format.renderTaskBoard(incomplete, false, nowMs));
+        round.deliverInput(Format.renderTaskBoard(incomplete, false, nowMs), true,
+                ContextMessageOrigin.INTERNAL_MESSAGE);
     }
 }

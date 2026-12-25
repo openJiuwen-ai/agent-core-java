@@ -158,6 +158,18 @@ public class TaskLoopController extends Controller {
     }
 
     /**
+     * Enqueue a follow-up message carrying an explicit message-origin tag.
+     *
+     * @param message follow-up message text
+     * @param origin origin constant, or {@code null} for genuine user input
+     */
+    public void enqueueFollowUpWithOrigin(String message, String origin) {
+        if (message != null && !message.isBlank()) {
+            interactionQueues.pushFollowUp(message, origin);
+        }
+    }
+
+    /**
      * Enqueue a follow-up message with an associated session id.
      *
      * @param sessionId the session id (ignored in this implementation)
@@ -166,6 +178,29 @@ public class TaskLoopController extends Controller {
     public void enqueueFollowUp(String sessionId, String message) {
         trackSession(sessionId);
         enqueueFollowUp(message);
+    }
+
+    /**
+     * Enqueue a follow-up message for a session with an explicit origin tag.
+     *
+     * @param sessionId the session id
+     * @param message follow-up message text
+     * @param origin origin constant, or {@code null} for genuine user input
+     */
+    public void enqueueFollowUp(String sessionId, String message, String origin) {
+        trackSession(sessionId);
+        enqueueFollowUpWithOrigin(message, origin);
+    }
+
+    /**
+     * Atomically drains follow-up messages and origins for a session.
+     *
+     * @param sessionId the session id
+     * @return paired follow-up snapshot
+     */
+    public LoopQueues.FollowUpSnapshot drainFollowUpSnapshot(String sessionId) {
+        trackSession(sessionId);
+        return interactionQueues.drainFollowUpSnapshot();
     }
 
     /**

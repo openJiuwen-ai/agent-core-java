@@ -21,7 +21,10 @@ import com.openjiuwen.core.singleagent.interrupt.ToolExecutionState;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptEntry;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptionState;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
+import com.openjiuwen.core.context.context.ContextUtils;
 
+import java.util.AbstractList;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -100,6 +103,51 @@ public class StreamController {
 
     private final Queue<InteractiveInput> pendingInterruptResumes = new ArrayDeque<>();
     private final List<Object> pendingInputs = new ArrayList<>();
+    private final List<String> pendingInputOrigins = new ArrayList<>();
+    private final List<Object> pendingInputsView = new AbstractList<>() {
+        @Override
+        public Object get(int index) {
+            synchronized (StreamController.this) {
+                return pendingInputs.get(index);
+            }
+        }
+
+        @Override
+        public int size() {
+            synchronized (StreamController.this) {
+                return pendingInputs.size();
+            }
+        }
+
+        @Override
+        public boolean add(Object element) {
+            addPendingInput(element, null);
+            return true;
+        }
+
+        @Override
+        public void clear() {
+            clearPendingInputs();
+        }
+
+        @Override
+        public Object remove(int index) {
+            synchronized (StreamController.this) {
+                Object removed = pendingInputs.remove(index);
+                if (index < pendingInputOrigins.size()) {
+                    pendingInputOrigins.remove(index);
+                }
+                return removed;
+            }
+        }
+
+        @Override
+        public Object set(int index, Object element) {
+            synchronized (StreamController.this) {
+                return pendingInputs.set(index, element);
+            }
+        }
+    };
     private LinkedBlockingQueue<Object> streamQueue = new LinkedBlockingQueue<>();
     private boolean isStreamingActiveLegacy;
     private boolean isStreamingActive;
@@ -247,7 +295,7 @@ public class StreamController {
      * @since 0.1.7
      */
     public List<Object> getPendingInputs() {
-        return pendingInputs;
+        return pendingInputsView;
     }
 
     /**
@@ -286,6 +334,17 @@ public class StreamController {
      * @since 0.1.7
      */
     public void startRound(Object content) {
+        startRound(content, null);
+    }
+
+    /**
+     * Start a new streaming round carrying an explicit message-origin tag.
+     *
+     * @param content the input to feed into the round
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     * @since 0.1.19
+     */
+    public void startRound(Object content, String origin) {
         if (isTeamTerminated) {
             Loggers.AGENT.info("StreamController.startRound: team terminated, refusing new round for member={}",
                     memberNameGetter != null ? memberNameGetter.get() : "null");
@@ -294,7 +353,49 @@ public class StreamController {
         if (deepAgentGetter.get() == null || streamQueue == null) {
             return;
         }
-        runOneRound(content);
+        runOneRound(content, origin);
+    }
+
+    /**
+     * Queue an input to be drained into the next round together with its origin tag.
+     *
+     * @param content pending input content
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     * @since 0.1.19
+     */
+    public synchronized void addPendingInput(Object content, String origin) {
+        pendingInputs.add(content);
+        pendingInputOrigins.add(origin);
+    }
+
+    /**
+     * Clears all pending inputs together with their parallel origin tags.
+     */
+    public synchronized void clearPendingInputs() {
+        pendingInputs.clear();
+        pendingInputOrigins.clear();
+    }
+
+    private synchronized PendingInputDrain drainPendingInputs() {
+        List<Object> drainedInputs = new ArrayList<>(pendingInputs);
+        List<String> drainedOrigins = new ArrayList<>(pendingInputOrigins);
+        pendingInputs.clear();
+        pendingInputOrigins.clear();
+        return new PendingInputDrain(drainedInputs, drainedOrigins);
+    }
+
+    private boolean drainPendingInputsIfAny() {
+        PendingInputDrain drained = drainPendingInputs();
+        if (drained.inputs().isEmpty()) {
+            return false;
+        }
+        Loggers.AGENT.info("StreamController.runOneRound finally: starting round from pendingInputs count={}",
+                drained.inputs().size());
+        startRound(combinePendingInputs(drained.inputs()), combinePendingOrigin(drained.origins()));
+        return true;
+    }
+
+    private record PendingInputDrain(List<Object> inputs, List<String> origins) {
     }
 
     /**
@@ -317,9 +418,19 @@ public class StreamController {
      * @since 0.1.7
      */
     public void isFollowUp(Object content) {
+        isFollowUp(content, null);
+    }
+
+    /**
+     * Ask the running deep agent whether the content is a follow-up, carrying its message origin.
+     *
+     * @param content the content to test
+     * @param origin origin constant, or {@code null} for genuine user input
+     */
+    public void isFollowUp(Object content, String origin) {
         Object deepAgent = deepAgentGetter.get();
         if (deepAgent instanceof DeepAgent agent) {
-            agent.isFollowUp(stringify(content), resolveAgentSessionApi());
+            agent.isFollowUp(stringify(content), resolveAgentSessionApi(), origin);
         }
     }
 
@@ -435,11 +546,22 @@ public class StreamController {
      * @since 0.1.7
      */
     public void runOneRound(Object message) {
+        runOneRound(message, null);
+    }
+
+    /**
+     * Run one full round with an explicit message-origin tag.
+     *
+     * @param message the input to feed into the round
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     * @since 0.1.19
+     */
+    public void runOneRound(Object message, String origin) {
         isInFlightRound = true;
         statusUpdater.accept(MemberStatus.READY);
         statusUpdater.accept(MemberStatus.BUSY);
         try {
-            executeRound(message);
+            executeRound(message, origin);
             statusUpdater.accept(MemberStatus.READY);
         } catch (RuntimeException runtimeException) {
             // Safety net: executeRound delegates to deep-agent code that can throw
@@ -469,7 +591,7 @@ public class StreamController {
                 + " isCloseStreamAfterCurrentRound={} pendingInputs={} hasWakeCallback={}",
                 memberNameGetter != null ? memberNameGetter.get() : "null",
                 currentStatus, isCloseStreamAfterCurrentRound,
-                pendingInputs.size(), wakeMailboxCallback != null);
+                pendingInputsView.size(), wakeMailboxCallback != null);
         if (currentStatus == MemberStatus.SHUTDOWN_REQUESTED) {
             // Latch isTeamTerminated so subsequent startRound() refuses new
             // rounds and deliverInput() drops queued POLL_MAILBOX events.
@@ -508,17 +630,13 @@ public class StreamController {
         if (nextResume != null) {
             Loggers.AGENT.info("StreamController.runOneRound finally: starting round from interruptResume");
             startRound(nextResume);
-        } else if (!pendingInputs.isEmpty()) {
-            List<Object> drained = new ArrayList<>(pendingInputs);
-            pendingInputs.clear();
-            Loggers.AGENT.info("StreamController.runOneRound finally: starting round"
-                    + " from pendingInputs count={}", drained.size());
-            startRound(combinePendingInputs(drained));
-        } else if (wakeMailboxCallback != null) {
-            Loggers.AGENT.info("StreamController.runOneRound finally: calling wakeMailboxCallback");
-            wakeMailboxCallback.run();
-        } else {
-            Loggers.AGENT.debug("StreamController.runOneRound finally: no pending inputs or callback");
+        } else if (!drainPendingInputsIfAny()) {
+            if (wakeMailboxCallback != null) {
+                Loggers.AGENT.info("StreamController.runOneRound finally: calling wakeMailboxCallback");
+                wakeMailboxCallback.run();
+            } else {
+                Loggers.AGENT.debug("StreamController.runOneRound finally: no pending inputs or callback");
+            }
         }
         if (isCloseStreamAfterCurrentRound) {
             isCloseStreamAfterCurrentRound = false;
@@ -535,10 +653,21 @@ public class StreamController {
      * @since 0.1.7
      */
     public void executeRound(Object message) {
+        executeRound(message, null);
+    }
+
+    /**
+     * Execute a single round with an explicit message-origin tag.
+     *
+     * @param message the input to feed into the round
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     * @since 0.1.19
+     */
+    public void executeRound(Object message, String origin) {
         executionUpdater.accept(ExecutionStatus.STARTING);
         executionUpdater.accept(ExecutionStatus.RUNNING);
         try {
-            runRetryingStream(message);
+            runRetryingStream(message, origin);
             executionUpdater.accept(ExecutionStatus.COMPLETING);
             executionUpdater.accept(ExecutionStatus.COMPLETED);
         } catch (RuntimeException runtimeException) {
@@ -565,10 +694,22 @@ public class StreamController {
      * @since 0.1.7
      */
     public void runRetryingStream(Object initialQuery) {
+        runRetryingStream(initialQuery, null);
+    }
+
+    /**
+     * Run the streaming round with an explicit message-origin tag.
+     *
+     * @param initialQuery the first input to feed into the round
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     * @since 0.1.19
+     */
+    public void runRetryingStream(Object initialQuery, String origin) {
         Object currentQuery = initialQuery;
+        String currentOrigin = origin;
         int attempt = 0;
         while (true) {
-            TaskFailure failure = streamOneRound(currentQuery);
+            TaskFailure failure = streamOneRound(currentQuery, currentOrigin);
             if (failure == null) {
                 return;
             }
@@ -577,6 +718,7 @@ public class StreamController {
                     && attempt < MAX_RETRY_ATTEMPTS) {
                 attempt += 1;
                 currentQuery = RETRY_QUERY;
+                currentOrigin = ContextMessageOrigin.INTERNAL_MESSAGE;
                 continue;
             }
             throw buildStreamingTaskFailed(attempt, failure);
@@ -591,12 +733,27 @@ public class StreamController {
      * @since 0.1.7
      */
     public TaskFailure streamOneRound(Object query) {
+        return streamOneRound(query, null);
+    }
+
+    /**
+     * Drive one streaming round with an explicit message-origin tag.
+     *
+     * @param query the input to feed into the round
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     * @return the detected {@link TaskFailure}, or {@code null} when the round completed cleanly
+     * @since 0.1.19
+     */
+    public TaskFailure streamOneRound(Object query, String origin) {
         Object deepAgent = deepAgentGetter.get();
         if (deepAgent == null) {
             return nullValue();
         }
         Map<String, Object> inputs = new LinkedHashMap<>();
         inputs.put("query", query);
+        if (origin != null && !origin.isBlank()) {
+            inputs.put(ContextMessageOrigin.METADATA_KEY, origin);
+        }
         isStreamingActive = true;
         isStreamingActiveLegacy = true;
 
@@ -689,6 +846,27 @@ public class StreamController {
         return nullValue();
     }
 
+    private static String combinePendingOrigin(List<String> drainedOrigins) {
+        if (drainedOrigins == null || drainedOrigins.isEmpty()) {
+            return null;
+        }
+        boolean hasRealUser = false;
+        String combined = null;
+        for (String origin : drainedOrigins) {
+            if (origin == null || ContextMessageOrigin.REAL_USER.equals(origin)) {
+                hasRealUser = true;
+            } else if (combined == null) {
+                combined = origin;
+            } else if (!combined.equals(origin)) {
+                combined = ContextMessageOrigin.INTERNAL_MESSAGE;
+            }
+        }
+        if (hasRealUser) {
+            return null;
+        }
+        return combined;
+    }
+
     private static String combinePendingInputs(List<Object> drained) {
         if (drained.size() == 1) {
             return stringify(drained.get(0));
@@ -700,7 +878,13 @@ public class StreamController {
     }
 
     private static String stringify(Object item) {
-        return item instanceof String text ? text : String.valueOf(item);
+        if (item instanceof String text) {
+            return text;
+        }
+        if (item instanceof List<?> || item instanceof Map<?, ?>) {
+            return ContextUtils.extractTextContent(item);
+        }
+        return String.valueOf(item);
     }
 
     private static ControllerOutputPayload extractPayload(Object chunk) {
