@@ -6,6 +6,9 @@ package com.openjiuwen.retrieval.workflow.component.resource;
 
 import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.exception.StatusCode;
+import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.retrieval.common.EmbeddingConfig;
 import com.openjiuwen.core.graph.Executable;
 import com.openjiuwen.core.graph.Graph;
@@ -333,6 +336,59 @@ class T01177KnowledgeRetrievalComponentTest {
         additional.put("timeout", 2);
 
         assertEquals(1, config.getEmbedAdditionalConfig().get("timeout"));
+    }
+
+    @Test
+    void messageFromMapDefaultsMissingOrEmptyRoleToUser() throws Exception {
+        Method method = messageFromMapMethod();
+
+        Object missingRole = method.invoke(null, Map.of("content", "hello"));
+        Object emptyRole = method.invoke(null, Map.of("role", "", "content", "hello"));
+
+        UserMessage missingUser = assertInstanceOf(UserMessage.class, missingRole);
+        UserMessage emptyUser = assertInstanceOf(UserMessage.class, emptyRole);
+        assertEquals("hello", missingUser.getContentAsString());
+        assertEquals("hello", emptyUser.getContentAsString());
+    }
+
+    @Test
+    void messageFromMapKeepsUnknownRoleAsBaseMessage() throws Exception {
+        Method method = messageFromMapMethod();
+
+        Object rawMessage = method.invoke(null, Map.of("role", "observer", "content", "hi"));
+
+        BaseMessage message = assertInstanceOf(BaseMessage.class, rawMessage);
+        assertEquals("observer", message.getRole());
+        assertEquals("hi", message.getContentAsString());
+    }
+
+    @Test
+    void messageFromMapWrapsSingleToolCallMap() throws Exception {
+        Method method = messageFromMapMethod();
+
+        Object rawMessage = method.invoke(null, Map.of(
+                "role", "assistant",
+                "content", "",
+                "tool_call", Map.of(
+                        "id", "call_1",
+                        "type", "function",
+                        "function", Map.of("name", "search", "arguments", "{}"))
+        ));
+
+        AssistantMessage assistant = assertInstanceOf(AssistantMessage.class, rawMessage);
+        Object toolCalls = assistant.modelDump().get("tool_calls");
+        assertTrue(toolCalls instanceof List<?> list && list.size() == 1);
+    }
+
+    private static Method messageFromMapMethod() throws Exception {
+        for (Class<?> nested : KnowledgeRetrievalExecutable.class.getDeclaredClasses()) {
+            if ("ModelBackedModelClient".equals(nested.getSimpleName())) {
+                Method method = nested.getDeclaredMethod("messageFromMap", Map.class);
+                method.setAccessible(true);
+                return method;
+            }
+        }
+        throw new IllegalStateException("ModelBackedModelClient not found");
     }
 
     private KnowledgeRetrievalCompConfig baseConfig() {

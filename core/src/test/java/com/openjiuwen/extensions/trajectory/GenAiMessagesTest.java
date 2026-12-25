@@ -97,6 +97,36 @@ class GenAiMessagesTest {
     }
 
     @Test
+    void serializesMapMessagesWithMultimodalTextAndNestedToolCalls() throws Exception {
+        Map<String, Object> assistant = Map.of(
+                "role", "assistant",
+                "content", List.of(
+                        Map.of("type", "text", "text", "checking"),
+                        Map.of("type", "image_url", "image_url", Map.of("url", "data:image/png;base64,AAAA"))),
+                "tool_calls", List.of(Map.of(
+                        "id", "call-9",
+                        "function", Map.of("name", "bash", "arguments", "{\"cmd\":\"ls\"}"))));
+        Map<String, Object> tool = Map.of(
+                "role", "tool",
+                "content", "{\"exit\":0}",
+                "tool_call_id", "call-9",
+                "name", "bash");
+        JsonNode messages = MAPPER.readTree(
+                GenAiMessages.serializeInput(List.of(assistant, tool)));
+        JsonNode assistantParts = messages.get(0).get("parts");
+        assertThat(assistantParts.get(0).get("content").asText()).isEqualTo("checking");
+        assertThat(assistantParts.size()).isEqualTo(2);
+        assertThat(assistantParts.get(1).get("type").asText()).isEqualTo("tool_call");
+        assertThat(assistantParts.get(1).get("id").asText()).isEqualTo("call-9");
+        assertThat(assistantParts.get(1).get("name").asText()).isEqualTo("bash");
+        JsonNode toolPart = messages.get(1).get("parts").get(0);
+        assertThat(toolPart.get("type").asText()).isEqualTo("tool_call_response");
+        assertThat(toolPart.get("id").asText()).isEqualTo("call-9");
+        assertThat(toolPart.get("response").get("exit").asInt()).isZero();
+        assertThat(messages.toString()).doesNotContain("base64");
+    }
+
+    @Test
     void emptyInputSerializesToEmptyArray() {
         assertThat(GenAiMessages.serializeInput(null)).isEqualTo("[]");
         assertThat(GenAiMessages.serializeInput(List.of())).isEqualTo("[]");

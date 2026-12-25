@@ -7,6 +7,7 @@ package com.openjiuwen.agentevolving.agent_rl.online.rail;
 import com.openjiuwen.agentevolving.trajectory.LLMCallDetail;
 import com.openjiuwen.agentevolving.trajectory.Trajectory;
 import com.openjiuwen.agentevolving.trajectory.TrajectoryStep;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -151,8 +152,11 @@ public class OnlineTrajectoryConverter {
                     continue;
                 }
                 String rawUserText = TrajectoryConverterHelper.extractText(msg.get("content")).strip();
+                if (isSyntheticUserMessage(msg, rawUserText)) {
+                    continue;
+                }
                 if (rawUserText.isEmpty()) {
-                    return null;
+                    continue;
                 }
                 Map<String, Object> feedback = new LinkedHashMap<>();
                 feedback.put("raw_user_text", rawUserText);
@@ -233,5 +237,9 @@ public class OnlineTrajectoryConverter {
             }
         }
         return out.isEmpty() ? null : out;
+    }
+
+    private static boolean isSyntheticUserMessage(Map<String, Object> message, String content) {
+        return ContextUtils.isSyntheticUserPayload(message.get("name"), message.get("metadata"), content);
     }
 }

@@ -17,6 +17,7 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.memory.config.MemoryScopeConfig;
 import com.openjiuwen.memory.prompts.PromptApplier;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
@@ -28,6 +29,7 @@ import java.time.temporal.TemporalAdjusters;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -136,10 +138,14 @@ public final class LongTermMemoryExtractor {
             return;
         }
         for (BaseMessage message : messages) {
-            String name = message.getName() == null ? message.getRole() : message.getName();
-            String line = name + ": " + message.getContentAsString() + "\n";
+            String defaultName = ContextUtils.isSyntheticUserMessage(message) ? "context" : message.getRole();
+            String name = message.getName() == null ? defaultName : message.getName();
+            Object rawContent = message.getContent();
+            String content = rawContent == null ? "" : Objects.requireNonNullElse(
+                    ContextUtils.extractTextContent(rawContent), "");
+            String line = name + ": " + content + "\n";
             referenceStr.append(line);
-            if (collectUserMessages && "user".equals(message.getRole())) {
+            if (collectUserMessages && ContextUtils.isRealUserMessage(message)) {
                 inputMsgStr.append(line);
             }
         }

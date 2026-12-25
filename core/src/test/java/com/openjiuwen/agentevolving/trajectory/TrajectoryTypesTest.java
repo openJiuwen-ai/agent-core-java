@@ -134,6 +134,68 @@ class TrajectoryTypesTest {
     }
 
     @Test
+    void trajectoryToMessagesOmitsEmptyToolCallsAndWrapsSingleToolCall() {
+        RuntimeMessage emptyTools = new RuntimeMessage("assistant", "empty", null, null, List.of());
+        SingleToolCallMessage singleTool = new SingleToolCallMessage("assistant", "call",
+                Map.of("name", "search"));
+        Trajectory trajectory = makeTrajectory(
+                "case-tool-calls",
+                List.of(makeLLMStep("gpt-4", List.of(emptyTools, singleTool), null, null, null)),
+                null);
+
+        List<Map<String, Object>> messages = trajectory.toMessages();
+
+        assertFalse(messages.get(0).containsKey("tool_calls"));
+        assertEquals(List.of(Map.of("name", "search")), messages.get(1).get("tool_calls"));
+    }
+
+    @Test
+    void trajectoryToMessagesFlattensNestedToolCallsFromMapMessages() {
+        Map<String, Object> message = new HashMap<>();
+        message.put("role", "assistant");
+        message.put("content", "");
+        message.put("tool_calls", List.of(Map.of(
+                "id", "call_1",
+                "type", "function",
+                "function", Map.of("name", "search", "arguments", "{}"))));
+        Trajectory trajectory = makeTrajectory(
+                "case-map",
+                List.of(makeLLMStep("gpt-4", List.of(message), null, null, null)),
+                null);
+
+        List<Map<String, Object>> messages = trajectory.toMessages();
+
+        assertEquals(
+                List.of(Map.of(
+                        "id", "call_1",
+                        "type", "function",
+                        "name", "search",
+                        "arguments", "{}")),
+                messages.get(0).get("tool_calls"));
+    }
+
+    @Test
+    void trajectoryToMessagesPreservesUnknownFieldsOnMapMessages() {
+        Map<String, Object> message = new HashMap<>();
+        message.put("role", "assistant");
+        message.put("content", "ok");
+        message.put("extra_field", "kept");
+        message.put("toolCalls", Map.of("id", "call_1", "name", "search", "arguments", "{}"));
+        Trajectory trajectory = makeTrajectory(
+                "case-map-extra",
+                List.of(makeLLMStep("gpt-4", List.of(message), null, null, null)),
+                null);
+
+        List<Map<String, Object>> messages = trajectory.toMessages();
+
+        assertEquals("kept", messages.get(0).get("extra_field"));
+        assertFalse(messages.get(0).containsKey("toolCalls"));
+        assertEquals(
+                List.of(Map.of("id", "call_1", "name", "search", "arguments", "{}")),
+                messages.get(0).get("tool_calls"));
+    }
+
+    @Test
     void trajectoryToMessagesFallsBackToModelDumpAndStringConversion() {
         Trajectory trajectory = makeTrajectory(
                 "case-2",
@@ -346,6 +408,9 @@ class TrajectoryTypesTest {
             String name,
             Map<String, Object> metadata,
             List<Map<String, Object>> toolCalls) {
+    }
+
+    private record SingleToolCallMessage(String role, Object content, Map<String, Object> toolCalls) {
     }
 
     private record DumpOnlyValue(Map<String, Object> payload) {

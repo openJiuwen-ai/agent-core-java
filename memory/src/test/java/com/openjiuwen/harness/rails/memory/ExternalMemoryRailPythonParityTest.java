@@ -4,6 +4,7 @@
 
 package com.openjiuwen.harness.rails.memory;
 
+import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.memory.external.MemoryProvider;
 import com.openjiuwen.core.singleagent.rail.RunKind;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
@@ -59,6 +60,26 @@ class ExternalMemoryRailPythonParityTest {
                 "content", List.of(Map.of("type", "text", "text", "hello world"))))));
 
         assertEquals("hello world", ExternalMemoryRail.resolveUserTextForMemory(ctx));
+    }
+
+    @Test
+    void messagesWithMissingOrOnlyMediaContentAreSkipped() {
+        CallbackContext ctx = ctx(Map.of("messages", List.of(
+                Map.of("role", "user"),
+                Map.of("role", "user", "content", List.of(Map.of("type", "image_url",
+                        "image_url", Map.of("url", "data:image/png;base64,AAAA")))))));
+
+        assertEquals("", ExternalMemoryRail.resolveUserTextForMemory(ctx));
+    }
+
+    @Test
+    void baseMessageWithOnlyMediaContentIsSkipped() {
+        UserMessage message = new UserMessage();
+        message.setContent(List.of(Map.of("type", "image_url",
+                "image_url", Map.of("url", "data:image/png;base64,AAAA"))));
+        CallbackContext ctx = ctx(Map.of("messages", List.of(message)));
+
+        assertEquals("", ExternalMemoryRail.resolveUserTextForMemory(ctx));
     }
 
     @Test

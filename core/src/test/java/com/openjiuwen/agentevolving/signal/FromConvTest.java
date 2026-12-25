@@ -74,6 +74,26 @@ class FromConvTest {
     }
 
     @Test
+    void singularToolCallIsReadForToolNameResolution() {
+        Map<String, Object> assistantMessage = new LinkedHashMap<>();
+        assistantMessage.put("role", "assistant");
+        assistantMessage.put("content", "I'll run it");
+        assistantMessage.put("tool_call", toolCall("tc_single", "bash", "{}"));
+        Map<String, Object> toolMessage = new LinkedHashMap<>();
+        toolMessage.put("role", "tool");
+        toolMessage.put("tool_call_id", "tc_single");
+        toolMessage.put("content", "Error: command failed with exit code 1");
+        List<Map<String, Object>> messages = List.of(
+                message("user", "Run the code"), assistantMessage, toolMessage);
+
+        List<EvolutionSignal> signals = new ConversationSignalDetector().detect(messages);
+
+        assertEquals(1, signals.size());
+        assertEquals(Map.of("source", "passive_conversation", "tool_name", "bash"),
+                signals.get(0).getContext());
+    }
+
+    @Test
     void scriptArtifactSignal() {
         List<Map<String, Object>> messages = List.of(
                 message("user", "Write a script"),

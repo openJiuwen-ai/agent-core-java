@@ -60,6 +60,35 @@ class RailBatchIngestorTest {
     }
 
     @Test
+    void normalizeRailSampleWrapsSingleMapToolCall() {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("session_id", "session-single");
+        payload.put("trajectory_id", "traj-single");
+        payload.put("tenant_id", "tenant-single");
+
+        Map<String, Object> sample = new LinkedHashMap<>();
+        sample.put("messages", List.of(Map.of("role", "user", "content", "hello")));
+        sample.put("response", Map.of(
+                "content", "calling tool",
+                "usage", Map.of(),
+                "finish_reason", "tool_calls",
+                "tool_call", Map.of("id", "call-1", "name", "search", "arguments", "{}")
+        ));
+        sample.put("prompt_ids", List.of(1));
+        sample.put("response_tokens", List.of(2));
+
+        Map<String, Object> normalized = RailBatchIngestor.normalizeRailSample(payload, sample, "");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> trajectory = (Map<String, Object>) normalized.get("trajectory");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> toolCalls = (List<Map<String, Object>>) trajectory.get("tool_calls");
+        assertEquals(1, toolCalls.size());
+        assertEquals("call-1", toolCalls.get(0).get("id"));
+        assertEquals("search", toolCalls.get(0).get("name"));
+    }
+
+    @Test
     void normalizeRailSampleFallsBackFromPythonFalsyValues() {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("session_id", "session-from-payload");

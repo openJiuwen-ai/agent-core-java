@@ -161,35 +161,12 @@ public class Trajectory {
 
     private static Map<String, Object> messageToDict(Object message) {
         if (message instanceof Map<?, ?> map) {
-            return castMap(jsonSafe(map));
+            return mapMessageToDict(map);
         }
-
         Object role = nestedValue(message, "role");
         if (role != null) {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("role", role);
-            item.put("content", jsonSafe(defaultIfNull(nestedValue(message, "content"), "")));
-
-            Object name = nestedValue(message, "name");
-            if (name != null) {
-                item.put("name", name);
-            }
-
-            Object metadata = nestedValue(message, "metadata");
-            if (metadata instanceof Map<?, ?> metadataMap && !metadataMap.isEmpty()) {
-                item.put("metadata", jsonSafe(metadataMap));
-            }
-
-            Object toolCalls = nestedValue(message, "toolCalls");
-            if (toolCalls == null) {
-                toolCalls = nestedValue(message, "tool_calls");
-            }
-            if (toolCalls instanceof List<?> toolCallList && !toolCallList.isEmpty()) {
-                item.put("tool_calls", jsonSafe(toolCallList));
-            }
-            return item;
+            return roleMessageToDict(message, role);
         }
-
         Object dumped = invokeNoArg(message, "modelDump");
         if (dumped == null) {
             dumped = invokeNoArg(message, "model_dump");
@@ -197,11 +174,150 @@ public class Trajectory {
         if (dumped instanceof Map<?, ?> dumpedMap) {
             return castMap(jsonSafe(dumpedMap));
         }
-
         Map<String, Object> fallback = new LinkedHashMap<>();
         fallback.put("role", "unknown");
         fallback.put("content", String.valueOf(message));
         return fallback;
+    }
+
+    private static Map<String, Object> mapMessageToDict(Map<?, ?> map) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            result.put(String.valueOf(entry.getKey()), jsonSafe(entry.getValue()));
+        }
+        Object mapRole = map.get("role");
+        if (mapRole == null) {
+            return result;
+        }
+        for (String key : List.of(
+                "role", "content", "name", "metadata",
+                "toolCalls", "tool_calls", "tool_call",
+                "toolCallId", "tool_call_id",
+                "reasoningContent", "reasoning_content",
+                "finishReason", "finish_reason",
+                "usageMetadata", "usage_metadata")) {
+            result.remove(key);
+        }
+        result.putAll(roleMessageToDict(map, mapRole));
+        return result;
+    }
+
+    private static Map<String, Object> roleMessageToDict(Object message, Object role) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("role", role);
+        item.put("content", jsonSafe(defaultIfNull(nestedValue(message, "content"), "")));
+        putIfPresent(item, "name", nestedValue(message, "name"));
+        putMetadata(item, message);
+        putToolCalls(item, message);
+        putToolCallId(item, message);
+        putReasoning(item, message);
+        putFinishReason(item, message);
+        putUsage(item, message);
+        return item;
+    }
+
+    private static void putIfPresent(Map<String, Object> item, String key, Object value) {
+        if (value != null) {
+            item.put(key, value);
+        }
+    }
+
+    private static void putMetadata(Map<String, Object> item, Object message) {
+        Object metadata = nestedValue(message, "metadata");
+        if (metadata instanceof Map<?, ?> metadataMap && !metadataMap.isEmpty()) {
+            item.put("metadata", jsonSafe(metadataMap));
+        }
+    }
+
+    private static void putToolCalls(Map<String, Object> item, Object message) {
+        Object toolCalls = nestedValue(message, "toolCalls");
+        if (toolCalls == null) {
+            toolCalls = nestedValue(message, "tool_calls");
+        }
+        if (toolCalls == null) {
+            toolCalls = nestedValue(message, "tool_call");
+        }
+        if (toolCalls instanceof List<?> toolCallList) {
+            putToolCallList(item, toolCallList);
+            return;
+        }
+        if (toolCalls != null) {
+            item.put("tool_calls", List.of(toolCallToDict(toolCalls)));
+        }
+    }
+
+    private static void putToolCallList(Map<String, Object> item, List<?> toolCallList) {
+        if (toolCallList.isEmpty()) {
+            return;
+        }
+        List<Object> serializedCalls = new ArrayList<>();
+        for (Object call : toolCallList) {
+            serializedCalls.add(toolCallToDict(call));
+        }
+        item.put("tool_calls", serializedCalls);
+    }
+
+    private static void putToolCallId(Map<String, Object> item, Object message) {
+        Object toolCallId = nestedValue(message, "toolCallId");
+        if (toolCallId == null) {
+            toolCallId = nestedValue(message, "tool_call_id");
+        }
+        putIfPresent(item, "tool_call_id", toolCallId);
+    }
+
+    private static void putReasoning(Map<String, Object> item, Object message) {
+        Object reasoning = nestedValue(message, "reasoningContent");
+        if (reasoning == null) {
+            reasoning = nestedValue(message, "reasoning_content");
+        }
+        if (reasoning != null) {
+            item.put("reasoning_content", jsonSafe(reasoning));
+        }
+    }
+
+    private static void putFinishReason(Map<String, Object> item, Object message) {
+        Object finishReason = nestedValue(message, "finishReason");
+        if (finishReason == null) {
+            finishReason = nestedValue(message, "finish_reason");
+        }
+        putIfPresent(item, "finish_reason", finishReason);
+    }
+
+    private static void putUsage(Map<String, Object> item, Object message) {
+        Object usage = nestedValue(message, "usageMetadata");
+        if (usage == null) {
+            usage = nestedValue(message, "usage_metadata");
+        }
+        if (usage != null) {
+            item.put("usage_metadata", jsonSafe(usage));
+        }
+    }
+
+    private static Object toolCallToDict(Object call) {
+        if (call == null) {
+            return jsonSafe(call);
+        }
+        Object function = nestedValue(call, "function");
+        Object id = nestedValue(call, "id");
+        Object name = resolveToolCallField(call, function, "name");
+        Object arguments = resolveToolCallField(call, function, "arguments");
+        if (id == null && name == null && arguments == null) {
+            return jsonSafe(call);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        putIfPresent(result, "id", id);
+        putIfPresent(result, "type", nestedValue(call, "type"));
+        putIfPresent(result, "name", name);
+        putIfPresent(result, "arguments", arguments);
+        return result;
+    }
+
+    private static Object resolveToolCallField(Object call, Object function, String field) {
+        Object value = nestedValue(call, field);
+        if (value == null && function != null) {
+            value = nestedValue(function, field);
+        }
+        return value;
     }
 
     private static Object jsonSafe(Object value) {

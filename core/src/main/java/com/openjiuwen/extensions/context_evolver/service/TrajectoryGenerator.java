@@ -4,10 +4,13 @@
 
 package com.openjiuwen.extensions.context_evolver.service;
 
+import com.openjiuwen.core.context.context.ContextUtils;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -95,17 +98,27 @@ public final class TrajectoryGenerator {
         List<String> transcript = new ArrayList<>();
         for (Map<String, Object> message : messages) {
             String role = String.valueOf(message.get("role"));
-            String content = stringValue(message.get("content"));
+            Object rawContent = message.get("content");
+            String content = rawContent == null ? "" : Objects.requireNonNullElse(
+                    ContextUtils.extractTextContent(rawContent), "");
 
             switch (role) {
                 case "assistant":
                     if (!content.isBlank()) {
                         transcript.add("THOUGHT: " + content);
                     }
-                    appendToolCalls(transcript, message.get("tool_calls"));
+                    Object toolCalls = message.get("tool_calls");
+                    if (toolCalls == null) {
+                        toolCalls = message.get("tool_call");
+                    }
+                    appendToolCalls(transcript, toolCalls);
                     break;
                 case "user":
-                    transcript.add("USER: " + cleanUserContent(content));
+                    if (ContextUtils.isSyntheticUserMap(message)) {
+                        transcript.add("CONTEXT: " + content);
+                    } else {
+                        transcript.add("USER: " + cleanUserContent(content));
+                    }
                     break;
                 case "tool":
                     transcript.add("OBSERVATION: " + content);
@@ -299,12 +312,22 @@ public final class TrajectoryGenerator {
     }
 
     private static void appendToolCalls(List<String> transcript, Object value) {
-        if (!(value instanceof List<?> calls)) {
+        if (value == null) {
             return;
         }
+        List<?> calls = value instanceof List<?> list ? list : List.of(value);
         for (Object call : calls) {
             Object name = readValue(call, "name");
             Object arguments = readValue(call, "arguments");
+            Object function = readValue(call, "function");
+            if ((name == null || arguments == null) && function != null) {
+                if (name == null) {
+                    name = readValue(function, "name");
+                }
+                if (arguments == null) {
+                    arguments = readValue(function, "arguments");
+                }
+            }
             transcript.add("ACTION: " + stringValue(name) + "(" + stringValue(arguments) + ")");
         }
     }

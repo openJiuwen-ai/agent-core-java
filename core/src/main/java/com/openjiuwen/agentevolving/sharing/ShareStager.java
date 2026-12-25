@@ -8,11 +8,13 @@ import com.openjiuwen.agentevolving.checkpointing.EvolutionPatch;
 import com.openjiuwen.agentevolving.checkpointing.EvolutionRecord;
 import com.openjiuwen.agentevolving.checkpointing.UsageStats;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -119,7 +121,8 @@ public class ShareStager {
                 continue;
             }
             Object rawContent = message.get("content");
-            String content = rawContent == null ? "" : String.valueOf(rawContent);
+            String content = rawContent == null ? "" : Objects.requireNonNullElse(
+                    ContextUtils.extractTextContent(rawContent), "");
             if (content.strip().isEmpty()) {
                 continue;
             }
