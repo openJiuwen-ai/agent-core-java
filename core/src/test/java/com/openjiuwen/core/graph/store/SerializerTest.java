@@ -5,6 +5,11 @@
 package com.openjiuwen.core.graph.store;
 
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
+import com.openjiuwen.core.context.schema.OffloadMessage;
+import com.openjiuwen.core.context.schema.OffloadUserMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.graph.pregel.GraphInterrupt;
@@ -244,6 +249,69 @@ class SerializerTest {
                 restoredMap.get("__react_agent_external_tool_pending__"));
         assertEquals("call-browser-1", restoredPending.getPendingToolCalls().get(0).getId());
         assertEquals("call-browser-1", restoredPending.getExternalToolCalls().get(0).getToolCallId());
+    }
+
+    @Test
+    void jsonSerializerPreservesMessageMetadataAndAssistantTokenFields() {
+        Serializer serializer = Serializer.create("json");
+        UserMessage user = new UserMessage("question");
+        user.getMetadata().put("context_message_id", "cid-9");
+        user.getMetadata().put(ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.STEERING);
+        AssistantMessage assistant = AssistantMessage.builder()
+                .content("answer")
+                .promptTokenIds(List.of(1, 2, 3))
+                .completionTokenIds(List.of(4, 5))
+                .logprobs(List.of(-0.1, -0.2))
+                .build();
+        ToolMessage tool = new ToolMessage("tool output", "call-1", "bash");
+        tool.getMetadata().put("tool_output", Boolean.TRUE);
+
+        Object restored = serializer.loadsTyped(serializer.dumpsTyped(
+                Map.of("messages", List.of(user, assistant, tool))));
+
+        Map<?, ?> restoredMap = assertInstanceOf(Map.class, restored);
+        List<?> messages = assertInstanceOf(List.class, restoredMap.get("messages"));
+        UserMessage restoredUser = assertInstanceOf(UserMessage.class, messages.get(0));
+        AssistantMessage restoredAssistant = assertInstanceOf(AssistantMessage.class, messages.get(1));
+        ToolMessage restoredTool = assertInstanceOf(ToolMessage.class, messages.get(2));
+        assertEquals("cid-9", restoredUser.getMetadata().get("context_message_id"));
+        assertEquals(ContextMessageOrigin.STEERING, restoredUser.getMetadata().get(ContextMessageOrigin.METADATA_KEY));
+        assertEquals(List.of(1, 2, 3), restoredAssistant.getPromptTokenIds());
+        assertEquals(List.of(4, 5), restoredAssistant.getCompletionTokenIds());
+        assertEquals(List.of(-0.1, -0.2), restoredAssistant.getLogprobs());
+        assertEquals(Boolean.TRUE, restoredTool.getMetadata().get("tool_output"));
+    }
+
+    @Test
+    void jsonSerializerRoundTripsGenericBaseMessage() {
+        Serializer serializer = Serializer.create("json");
+        BaseMessage message = new BaseMessage("user", "plain");
+        message.getMetadata().put("origin", "steering");
+
+        Object restored = serializer.loadsTyped(serializer.dumpsTyped(Map.of("messages", List.of(message))));
+
+        Map<?, ?> restoredMap = assertInstanceOf(Map.class, restored);
+        List<?> messages = assertInstanceOf(List.class, restoredMap.get("messages"));
+        BaseMessage restoredMessage = assertInstanceOf(BaseMessage.class, messages.get(0));
+        assertEquals(BaseMessage.class, restoredMessage.getClass());
+        assertEquals("user", restoredMessage.getRole());
+        assertEquals("plain", restoredMessage.getContentAsString());
+        assertEquals("steering", restoredMessage.getMetadata().get("origin"));
+    }
+
+    @Test
+    void jsonSerializerPreservesOffloadMessageFields() {
+        Serializer serializer = Serializer.create("json");
+        OffloadUserMessage offloadUser = new OffloadUserMessage("truncated...", "handle-1", "filesystem");
+
+        Object restored = serializer.loadsTyped(serializer.dumpsTyped(Map.of("messages", List.of(offloadUser))));
+
+        Map<?, ?> restoredMap = assertInstanceOf(Map.class, restored);
+        List<?> messages = assertInstanceOf(List.class, restoredMap.get("messages"));
+        OffloadMessage restoredMessage = assertInstanceOf(OffloadMessage.class, messages.get(0));
+        assertEquals("handle-1", restoredMessage.getOffloadHandle());
+        assertEquals("filesystem", restoredMessage.getOffloadType());
+        assertEquals("truncated...", ((BaseMessage) restoredMessage).getContentAsString());
     }
 
     @Test
