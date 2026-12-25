@@ -6,12 +6,15 @@ package com.openjiuwen.extensions.store.kv;
 
 import com.openjiuwen.core.foundation.store.BasedKVStorePipeline;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -20,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -133,6 +137,95 @@ class RedisStoreTest {
         store.close();
 
         assertEquals(1, redisClient.closeCount());
+    }
+
+    @Test
+    void fallbackWritesBinaryValueWithExpiryExactlyOnce() {
+        class Client extends FakeRedisClient {
+            int writes;
+
+            public void set(byte[] key, byte[] value, int ttl) {
+                writes++;
+                super.set(new String(key, StandardCharsets.UTF_8), value, false, ttl);
+            }
+
+            @Override
+            public void set(String key, Object value) {
+                writes++;
+                super.set(key, value);
+            }
+        }
+        Client client = new Client();
+        var batch = new RedisStore(client).pipeline();
+        batch.set("blob", new byte[]{1, 2}, 60).join();
+        batch.execute().join();
+        assertEquals(1, client.writes);
+        assertArrayEquals(new byte[]{1, 2}, (byte[]) client.get("blob"));
+        assertTrue(((FakeRedisClient) client).expiryAt.containsKey("blob"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"first", "second", "both", "sync", "missing"})
+    void pipelineRejectsInvalidRepliesWithoutReplayingCommands(String fault) {
+        var client = new BatchClient(fault);
+        var batch = new RedisStore(client).pipeline();
+        batch.set("type", "json", null).join();
+        batch.set("blob", new byte[]{1}, 30).join();
+
+        CompletionException error = assertThrows(CompletionException.class, () -> batch.execute().join());
+        assertTrue(error.getCause() instanceof IllegalStateException);
+        assertEquals(2, client.commands);
+        assertEquals(1, client.syncs);
+        assertTrue(((FakeRedisClient) client).values.isEmpty());
+    }
+
+    @Test
+    void unsupportedOperationFallsBackBeforeEnqueueingFirstCommand() {
+        var client = new BatchClient("unused");
+        var batch = new RedisStore(client).pipeline();
+        batch.set("type", "json", null).join();
+        batch.exists("type").join();
+        assertEquals(Arrays.asList(null, true), batch.execute().join());
+        assertEquals(0, client.commands);
+        assertEquals(0, client.syncs);
+    }
+
+    static class BatchClient extends FakeRedisClient {
+        private final String fault;
+        private int commands;
+        private int syncs;
+
+        BatchClient(String fault) {
+            this.fault = fault;
+        }
+
+        @Override
+        public FakeRedisPipeline pipeline() {
+            return new FakeRedisPipeline(this) {
+                public void set(String key, String value) {
+                    commands++;
+                }
+
+                public void setex(byte[] key, int ttl, byte[] value) {
+                    assertEquals(30, ttl);
+                    commands++;
+                }
+
+                @Override
+                public List<Object> execute() {
+                    syncs++;
+                    var refused = new IllegalStateException("refused");
+                    return switch (fault) {
+                        case "first" -> List.of(refused, "OK");
+                        case "second" -> List.of("OK", refused);
+                        case "both" -> List.of(refused, refused);
+                        case "missing" -> List.of("OK");
+                        case "sync" -> throw refused;
+                        default -> throw new AssertionError("pipeline should not run");
+                    };
+                }
+            };
+        }
     }
 
     static class FakeRedisClient {
