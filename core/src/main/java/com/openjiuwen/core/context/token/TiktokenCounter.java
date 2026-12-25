@@ -8,6 +8,7 @@ import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
+import com.openjiuwen.core.context.context.ContextUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -85,10 +86,11 @@ public class TiktokenCounter implements TokenCounter {
         int total = 0;
         for (BaseMessage message : messages) {
             Objects.requireNonNull(message, "message");
-            String piece = "<|start|>" + message.getRole() + "\n" + message.getContent() + "<|end|>";
+            String piece = "<|start|>" + message.getRole() + "\n"
+                    + ContextUtils.extractTextContent(message.getContent()) + "<|end|>";
             total += count(piece, model, kwargs);
-            if (message instanceof AssistantMessage assistantMessage) {
-                List<Map<String, Object>> toolCalls = toolCallsForCounting(assistantMessage);
+            if (message instanceof AssistantMessage) {
+                List<Object> toolCalls = ContextUtils.extractToolCalls(message);
                 if (!toolCalls.isEmpty()) {
                     total += count(jsonDumps(toolCalls, false), model, kwargs);
                 }

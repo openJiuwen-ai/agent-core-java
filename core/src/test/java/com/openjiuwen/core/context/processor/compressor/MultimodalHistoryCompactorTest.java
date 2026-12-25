@@ -11,6 +11,7 @@ import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.context.SessionModelContext;
 import com.openjiuwen.core.context.schema.ContextEngineConfig;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 
 import org.junit.jupiter.api.Test;
@@ -43,6 +44,33 @@ class MultimodalHistoryCompactorTest {
 
         assertThat(fullResolutionMediaCount(context.getMessages())).isEqualTo(2);
         assertThat(markerCount(context.getMessages())).isEqualTo(3);
+    }
+
+    @Test
+    void syntheticToolImagesDoNotEvictRealUserImagesOrFreshToolScreenshots() {
+        MultimodalHistoryCompactorConfig config = new MultimodalHistoryCompactorConfig();
+        config.setKeepRecentTurns(2);
+        config.setTriggerThreshold(1);
+        MultimodalHistoryCompactor processor = new MultimodalHistoryCompactor(config);
+        SessionModelContext context = contextWith(processor);
+
+        context.addMessages(mediaMessage("image_url", "data:image/png;base64,real-0"))
+                .toCompletableFuture()
+                .join();
+        context.addMessages(syntheticMediaMessage("image_url", "data:image/png;base64,tool-1"))
+                .toCompletableFuture()
+                .join();
+        context.addMessages(syntheticMediaMessage("image_url", "data:image/png;base64,tool-2"))
+                .toCompletableFuture()
+                .join();
+        context.addMessages(mediaMessage("image_url", "data:image/png;base64,real-3"))
+                .toCompletableFuture()
+                .join();
+
+        List<BaseMessage> messages = context.getMessages();
+        // real-0 and real-3 are two retained real-user turns; tool-1/tool-2 stay with real-0's turn.
+        assertThat(markerCount(messages)).isZero();
+        assertThat(fullResolutionMediaCount(messages)).isEqualTo(4);
     }
 
     @Test
@@ -146,6 +174,11 @@ class MultimodalHistoryCompactorTest {
         UserMessage message = new UserMessage();
         message.setContent(List.of(mediaPart));
         return message;
+    }
+
+    private static UserMessage syntheticMediaMessage(String blockType, String dataUrl) {
+        UserMessage message = mediaMessage(blockType, dataUrl);
+        return ContextMessageOrigin.markSynthetic(message, ContextMessageOrigin.TOOL_RESULT);
     }
 
     private static int fullResolutionMediaCount(List<BaseMessage> messages) {

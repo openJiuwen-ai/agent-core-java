@@ -13,6 +13,7 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -42,6 +43,13 @@ public final class CompressorUtils {
         if (content instanceof String text) {
             return text;
         }
+        if (content instanceof List<?> parts && ContextUtils.hasMediaParts(parts)) {
+            // Never expand multimodal/base64 payloads into compressor prompts.
+            return ContextUtils.extractTextContent(content);
+        }
+        if (content instanceof Map<?, ?> map && ContextUtils.isTextOrMediaMap(map)) {
+            return ContextUtils.extractTextContent(content);
+        }
         try {
             return JSON_MAPPER.writeValueAsString(content);
         } catch (JsonProcessingException ex) {
@@ -49,13 +57,14 @@ public final class CompressorUtils {
         }
     }
 
+    /**
+     * Builds a stable comparison signature for a message from its role, text and tool call ids.
+     *
+     * @param message message to sign, may be {@code null}
+     * @return signature string identifying the message content for round matching
+     */
     public static String messageSignature(BaseMessage message) {
-        List<String> toolCallIds = new ArrayList<>();
-        if (message instanceof AssistantMessage assistantMessage && assistantMessage.getToolCalls() != null) {
-            for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-                toolCallIds.add(toolCall.getId() == null ? "" : toolCall.getId());
-            }
-        }
+        List<String> toolCallIds = message == null ? List.of() : ContextUtils.extractToolCallIds(message);
         return (message == null ? "" : message.getRole())
                 + "|" + messageToText(message)
                 + "|" + String.join("|", toolCallIds);
@@ -63,15 +72,14 @@ public final class CompressorUtils {
 
     public static boolean roundContainsSkillRead(List<BaseMessage> messages) {
         for (BaseMessage message : messages == null ? List.<BaseMessage>of() : messages) {
-            if (!(message instanceof AssistantMessage assistantMessage) || assistantMessage.getToolCalls() == null) {
-                continue;
-            }
-            for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-                if (!"read_file".equals(toolCall.getName())) {
+            for (Object toolCall : ContextUtils.extractToolCalls(message)) {
+                String name = ContextUtils.extractToolName(toolCall).orElse(null);
+                if (!"read_file".equals(name)) {
                     continue;
                 }
-                String filePath = extractArgumentValue(parseToolArguments(toolCall.getArguments()),
-                        toolCall.getArguments(), List.of("file_path"));
+                String arguments = ContextUtils.extractToolArguments(toolCall).orElse(null);
+                String filePath = extractArgumentValue(parseToolArguments(arguments),
+                        arguments, List.of("file_path"));
                 if (isSkillFilePath(filePath)) {
                     return true;
                 }
@@ -208,7 +216,7 @@ public final class CompressorUtils {
     }
 
     public static boolean isSummaryMessage(BaseMessage message, String summaryMarker) {
-        return message instanceof UserMessage
+        return message != null && "user".equals(message.getRole())
                 && message.getContent() instanceof String text
                 && text.startsWith(summaryMarker);
     }

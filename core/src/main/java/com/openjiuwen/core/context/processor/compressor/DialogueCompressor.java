@@ -18,6 +18,7 @@ import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
 import com.openjiuwen.core.foundation.llm.output_parsers.JsonOutputParser;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
@@ -266,14 +267,15 @@ public class DialogueCompressor extends ContextProcessor {
         List<BaseMessage> safeMessages = messages == null ? List.of() : messages;
         for (int index = 0; index < safeMessages.size(); index++) {
             BaseMessage message = safeMessages.get(index);
-            if (message instanceof UserMessage) {
-                if (currentUser == -1) {
-                    currentUser = index;
-                }
+            if (ContextUtils.isRealUserMessage(message)) {
+                // Contiguous real user messages form one input group; anchor at the latest one so
+                // compression never swallows an earlier user prompt from the same turn.
+                currentUser = index;
                 continue;
             }
-            if (message instanceof AssistantMessage assistantMessage
-                    && (assistantMessage.getToolCalls() == null || assistantMessage.getToolCalls().isEmpty())
+            if (message instanceof AssistantMessage
+                    && !ContextUtils.hasToolCalls(message)
+                    && !ContextMessageOrigin.isSynthetic(message)
                     && currentUser != -1) {
                 if (index - currentUser >= 1) {
                     result.add(new CompressPair(currentUser, index));
@@ -350,8 +352,8 @@ public class DialogueCompressor extends ContextProcessor {
     private static Integer findLastFinalAssistantIdx(List<BaseMessage> messages) {
         for (int index = messages.size() - 1; index >= 0; index--) {
             BaseMessage message = messages.get(index);
-            if (message instanceof AssistantMessage assistantMessage
-                    && (assistantMessage.getToolCalls() == null || assistantMessage.getToolCalls().isEmpty())) {
+            if (message instanceof AssistantMessage && !ContextUtils.hasToolCalls(message)
+                    && !ContextMessageOrigin.isSynthetic(message)) {
                 return index;
             }
         }
@@ -482,13 +484,8 @@ public class DialogueCompressor extends ContextProcessor {
     private String serializeMessage(int index, BaseMessage message) {
         List<String> parts = new ArrayList<>();
         parts.add("[" + index + "] role=" + message.getRole());
-        if (message instanceof AssistantMessage assistantMessage
-                && assistantMessage.getToolCalls() != null
-                && !assistantMessage.getToolCalls().isEmpty()) {
-            String names = String.join(", ", assistantMessage.getToolCalls().stream()
-                    .map(call -> call.getName() == null ? "" : call.getName())
-                    .toList());
-            parts.add("tool_calls=" + names);
+        if (message instanceof AssistantMessage && ContextUtils.hasToolCalls(message)) {
+            parts.add("tool_calls=" + String.join(", ", ContextUtils.extractToolCallNames(message)));
         }
         if (message instanceof ToolMessage toolMessage) {
             parts.add("tool_call_id=" + toolMessage.getToolCallId());
@@ -561,7 +558,8 @@ public class DialogueCompressor extends ContextProcessor {
     }
 
     private BaseMessage buildMemoryMessage(String summary) {
-        return new UserMessage(wrapMemoryBlock(summary.strip()));
+        return ContextMessageOrigin.markSynthetic(new UserMessage(wrapMemoryBlock(summary.strip())),
+                ContextMessageOrigin.MEMORY_BLOCK);
     }
 
     /**

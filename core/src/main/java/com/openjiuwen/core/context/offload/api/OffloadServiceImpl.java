@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.context.offload.api;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.context.offload.cleanup.SessionOffloadGate;
 import com.openjiuwen.core.context.offload.model.OffloadConfig;
 import com.openjiuwen.core.context.offload.model.OffloadNamespace;
@@ -231,7 +232,7 @@ public class OffloadServiceImpl implements OffloadService {
         long tokens = 0L;
         for (Map<String, Object> dump : payload.messages()) {
             Object content = dump == null ? null : dump.get("content");
-            String text = content == null ? "" : String.valueOf(content);
+            String text = ContextUtils.extractTextContent(content);
             tokens += Math.max(text.length() / 3, 1);
         }
         return tokens;

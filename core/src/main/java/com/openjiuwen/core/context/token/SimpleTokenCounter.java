@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -105,12 +106,13 @@ public class SimpleTokenCounter implements TokenCounter {
         }
         int total = 0;
         for (BaseMessage msg : messages) {
-            String piece = "<|start|>" + msg.getRole() + "\n" + msg.getContentAsString() + "<|end|>";
+            String contentText = ContextUtils.extractTextContent(msg.getContent());
+            String piece = "<|start|>" + msg.getRole() + "\n" + contentText + "<|end|>";
             total += count(piece, model);
 
-            if (msg instanceof AssistantMessage assistantMsg) {
-                List<?> toolCalls = assistantMsg.getToolCalls();
-                if (toolCalls != null && !toolCalls.isEmpty()) {
+            if (msg instanceof AssistantMessage) {
+                List<Object> toolCalls = ContextUtils.extractToolCalls(msg);
+                if (!toolCalls.isEmpty()) {
                     try {
                         String toolCallsJson = MAPPER.writeValueAsString(toolCalls);
                         total += count(toolCallsJson, model);

@@ -12,6 +12,7 @@ import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
+import com.openjiuwen.core.context.context.ContextUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -292,9 +293,7 @@ public class SessionMemoryManager {
     public static int countToolCalls(List<BaseMessage> messages) {
         int total = 0;
         for (BaseMessage message : messages == null ? List.<BaseMessage>of() : messages) {
-            if (message instanceof AssistantMessage assistantMessage && assistantMessage.getToolCalls() != null) {
-                total += assistantMessage.getToolCalls().size();
-            }
+            total += ContextUtils.extractToolCalls(message).size();
         }
         return total;
     }

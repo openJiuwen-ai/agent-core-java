@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.context.processor.compressor;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -81,7 +82,7 @@ public final class OffloadMarkerUtils {
         Set<String> handles = new LinkedHashSet<>();
         for (com.openjiuwen.core.foundation.llm.schema.BaseMessage message : messages) {
             if (message != null && message.getContent() != null) {
-                handles.addAll(extractHandles(String.valueOf(message.getContent())));
+                handles.addAll(extractHandles(ContextUtils.extractTextContent(message.getContent())));
             }
         }
         return handles;
