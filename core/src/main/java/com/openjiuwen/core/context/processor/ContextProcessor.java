@@ -7,10 +7,12 @@ package com.openjiuwen.core.context.processor;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.context.ContextWindow;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.context.context.SessionMemorySupport;
 import com.openjiuwen.core.context.context.SessionModelContext;
 import com.openjiuwen.core.context.schema.OffloadMessages;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -198,8 +200,19 @@ public abstract class ContextProcessor implements SessionModelContext.ContextPro
         if (messages == null || messages.isEmpty()) {
             return false;
         }
+        int effectiveSize = messages.size();
+        while (effectiveSize > 0) {
+            BaseMessage tail = messages.get(effectiveSize - 1);
+            boolean isSyntheticTail = tail != null && (ContextUtils.isSyntheticUserMessage(tail)
+                    || ("assistant".equals(tail.getRole())
+                    && ContextMessageOrigin.isSynthetic(tail)));
+            if (!isSyntheticTail) {
+                break;
+            }
+            effectiveSize--;
+        }
         List<SessionMemorySupport.ApiRound> completedRounds = SessionMemorySupport.groupCompletedApiRounds(messages);
-        return !completedRounds.isEmpty() && completedRounds.get(completedRounds.size() - 1).end() == messages.size();
+        return !completedRounds.isEmpty() && completedRounds.get(completedRounds.size() - 1).end() == effectiveSize;
     }
 
     public static Map<String, Object> extractUsageMetadata(Object response) {

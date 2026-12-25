@@ -204,8 +204,7 @@ public class ContextProcessorStateRecorder {
         }
         int totalChars = 0;
         for (BaseMessage message : messages) {
-            Object content = message.getContent();
-            totalChars += String.valueOf(content == null ? "" : content).length();
+            totalChars += ContextUtils.extractTextContent(message.getContent()).length();
         }
         return (int) Math.ceil(totalChars / 4.0d);
     }

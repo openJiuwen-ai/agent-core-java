@@ -6,10 +6,10 @@ package com.openjiuwen.core.context.context;
 
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
-import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
-import com.openjiuwen.core.foundation.llm.schema.UserMessage;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -287,24 +287,29 @@ public final class SessionMemorySupport {
 
         for (int index = 0; index < safeMessages.size(); index++) {
             BaseMessage message = safeMessages.get(index);
-            if (currentStart == null) {
-                currentStart = index;
-            } else if (message instanceof UserMessage && pendingToolCallIds == null) {
+            if (ContextUtils.isSyntheticUserMessage(message)) {
+                // Runtime-internal role=user messages never open or split an API round.
+                continue;
+            }
+            boolean shouldStartNewRound = currentStart == null
+                    || (ContextUtils.isRealUserMessage(message) && pendingToolCallIds == null);
+            if (shouldStartNewRound) {
                 currentStart = index;
             }
 
-            if (message instanceof AssistantMessage assistantMessage) {
-                List<ToolCall> toolCalls = assistantMessage.getToolCalls();
-                if (toolCalls != null && !toolCalls.isEmpty()) {
-                    pendingToolCallIds = new LinkedHashSet<>();
-                    for (ToolCall toolCall : toolCalls) {
-                        if (toolCall.getId() != null && !toolCall.getId().isBlank()) {
-                            pendingToolCallIds.add(toolCall.getId());
-                        }
-                    }
+            if (message instanceof AssistantMessage) {
+                if (ContextMessageOrigin.isSynthetic(message)) {
+                    // Runtime-internal assistant instructions (intent/workflow prompts) never close a round.
+                    continue;
+                }
+                if (ContextUtils.hasToolCalls(message)) {
+                    pendingToolCallIds = new LinkedHashSet<>(ContextUtils.extractToolCallIds(message));
                     if (pendingToolCallIds.isEmpty()) {
-                        rounds.add(new ApiRound(currentStart, index + 1));
+                        if (currentStart != null) {
+                            rounds.add(new ApiRound(currentStart, index + 1));
+                        }
                         currentStart = null;
+                        pendingToolCallIds = null;
                     }
                     continue;
                 }
@@ -320,7 +325,9 @@ public final class SessionMemorySupport {
                     pendingToolCallIds.remove(toolCallId);
                 }
                 if (pendingToolCallIds.isEmpty()) {
-                    rounds.add(new ApiRound(currentStart, index + 1));
+                    if (currentStart != null) {
+                        rounds.add(new ApiRound(currentStart, index + 1));
+                    }
                     currentStart = null;
                     pendingToolCallIds = null;
                 }

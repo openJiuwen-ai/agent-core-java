@@ -26,6 +26,7 @@ import com.openjiuwen.core.context.offload.model.OffloadNamespace;
 import com.openjiuwen.core.context.offload.model.OffloadPayload;
 import com.openjiuwen.core.context.processor.offloader.MessageOffloader;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
+import com.openjiuwen.core.context.schema.OffloadMessages;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -950,7 +951,7 @@ public class SessionModelContext implements ModelContext {
     }
 
     private static boolean isUserMessage(BaseMessage message) {
-        return message != null && "user".equals(message.getRole());
+        return ContextUtils.isRealUserMessage(message);
     }
 
     private static boolean isQuestionerPrompt(BaseMessage message) {
@@ -1112,8 +1113,9 @@ public class SessionModelContext implements ModelContext {
         Object content = map.getOrDefault("content", "");
         BaseMessage message;
         if ("assistant".equals(role)) {
-            AssistantMessage assistantMessage = new AssistantMessage(stringValue(content, ""));
-            if (map.get("tool_calls") instanceof List<?> toolCalls) {
+            AssistantMessage assistantMessage = new AssistantMessage();
+            assistantMessage.setContent(content == null ? "" : content);
+            if (OffloadMessages.rawToolCalls(map) instanceof List<?> toolCalls) {
                 assistantMessage.setToolCallsRaw(toolCalls);
             }
             message = assistantMessage;
@@ -1122,11 +1124,15 @@ public class SessionModelContext implements ModelContext {
             toolMessage.setContent(content == null ? "" : content);
             message = toolMessage;
         } else if ("system".equals(role)) {
-            message = new SystemMessage(stringValue(content, ""));
-        } else {
+            SystemMessage systemMessage = new SystemMessage();
+            systemMessage.setContent(content == null ? "" : content);
+            message = systemMessage;
+        } else if ("user".equals(role)) {
             UserMessage userMessage = new UserMessage();
             userMessage.setContent(content == null ? "" : content);
             message = userMessage;
+        } else {
+            message = new BaseMessage(role, content == null ? "" : content);
         }
         if (map.get("name") instanceof String name) {
             message.setName(name);
@@ -1136,7 +1142,10 @@ public class SessionModelContext implements ModelContext {
             metadataMap.forEach((key, metadataValue) -> metadata.put(String.valueOf(key), metadataValue));
             message.setMetadata(metadata);
         }
-        return message;
+        if (message instanceof AssistantMessage assistantMessage) {
+            OffloadMessages.restoreAssistantFields(assistantMessage, map);
+        }
+        return OffloadMessages.rebuildOffloadMessage(message, map);
     }
 
     private static Map<String, List<BaseMessage>> asOffloadMessages(Object value) {

@@ -18,6 +18,7 @@ import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.runner.Runner;
 
@@ -198,7 +199,7 @@ public class CurrentRoundCompressor extends ContextProcessor {
         List<BaseMessage> safeMessages = messages == null ? List.of() : messages;
         int compressedIdx = -1;
         for (int index = safeMessages.size() - 1; index >= 0; index--) {
-            if (safeMessages.get(index) instanceof UserMessage) {
+            if (ContextUtils.isRealUserMessage(safeMessages.get(index))) {
                 compressedIdx = index;
                 break;
             }
@@ -281,7 +282,7 @@ public class CurrentRoundCompressor extends ContextProcessor {
             if (!summaryIndices.isEmpty()) {
                 List<String> parts = new ArrayList<>();
                 for (Integer index : summaryIndices) {
-                    parts.add(String.valueOf(allContextMessages.get(index).getContent()));
+                    parts.add(CompressorUtils.contentToText(allContextMessages.get(index).getContent()));
                 }
                 priorSummaries = String.join("\n---\n", parts);
             }
@@ -310,7 +311,8 @@ public class CurrentRoundCompressor extends ContextProcessor {
                 return null;
             }
         }
-        return new UserMessage(wrapMemoryBlock(summary));
+        return ContextMessageOrigin.markSynthetic(new UserMessage(wrapMemoryBlock(summary)),
+                ContextMessageOrigin.MEMORY_BLOCK);
     }
 
     private Optional<AssistantMessage> invokeCompressionModel(String filledPrompt) {
@@ -342,7 +344,8 @@ public class CurrentRoundCompressor extends ContextProcessor {
         List<String> blocks = new ArrayList<>();
         List<BaseMessage> safeMessages = oldCompressedMessages == null ? List.of() : oldCompressedMessages;
         for (int index = 0; index < safeMessages.size(); index++) {
-            blocks.add("[MEMORY_BLOCK_" + (index + 1) + "]\n" + safeMessages.get(index).getContentAsString());
+            blocks.add("[MEMORY_BLOCK_" + (index + 1) + "]\n"
+                    + CompressorUtils.contentToText(safeMessages.get(index).getContent()));
         }
         String filledPrompt = CLEAN_PROMPT
                 .replace("{compress_len}", String.valueOf(summaryMergeTargetTokens))
@@ -363,7 +366,8 @@ public class CurrentRoundCompressor extends ContextProcessor {
         if (summaryText.isEmpty()) {
             return null;
         }
-        return new UserMessage(wrapMemoryBlock(summaryText));
+        return ContextMessageOrigin.markSynthetic(new UserMessage(wrapMemoryBlock(summaryText)),
+                ContextMessageOrigin.MEMORY_BLOCK);
     }
 
     String wrapMemoryBlock(String summary) {
@@ -439,11 +443,12 @@ public class CurrentRoundCompressor extends ContextProcessor {
         List<BaseMessage> priorMessages = new ArrayList<>();
         if (currentQueryIdx > 0) {
             for (BaseMessage message : allContextMessages.subList(0, currentQueryIdx)) {
-                boolean plainUser = message instanceof UserMessage
+                boolean isPlainUser = ContextUtils.isRealUserMessage(message)
                         && !CompressorUtils.isSummaryMessage(message, SUMMARY_MARKER);
-                boolean plainAssistant = message instanceof AssistantMessage assistantMessage
-                        && (assistantMessage.getToolCalls() == null || assistantMessage.getToolCalls().isEmpty());
-                if (plainUser || plainAssistant) {
+                boolean isPlainAssistant = message instanceof AssistantMessage
+                        && !ContextUtils.hasToolCalls(message)
+                        && !ContextMessageOrigin.isSynthetic(message);
+                if (isPlainUser || isPlainAssistant) {
                     priorMessages.add(message);
                 }
             }
