@@ -47,6 +47,7 @@ import com.openjiuwen.core.foundation.llm.multimodal.MultimodalContentResolver;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
@@ -1847,6 +1848,14 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                                          AgentCallbackContext ctx, String source) {
         String text = extractUserText(userInput);
         UserMessageInputs messageInputs = new UserMessageInputs(text, source);
+        String messageOrigin = "";
+        if (inputs instanceof Map<?, ?> invokeMap) {
+            Object rawOrigin = invokeMap.get(ContextMessageOrigin.METADATA_KEY);
+            if (rawOrigin instanceof String origin && !origin.isBlank()) {
+                messageInputs.setMessageOrigin(origin);
+                messageOrigin = origin;
+            }
+        }
         Object previousInputs = ctx.getInputs();
         ctx.setInputs(messageInputs);
         try {
@@ -1855,10 +1864,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             ctx.setInputs(previousInputs);
         }
         String joined = String.join("\n", messageInputs.getParts());
+        UserMessage message;
         if (joined.equals(text) || isMultimodalContentInput(inputs, userInput)) {
-            return buildEntryUserMessage(inputs, userInput);
+            message = buildEntryUserMessage(inputs, userInput);
+        } else {
+            message = new UserMessage(joined);
         }
-        return new UserMessage(joined);
+        if (!messageOrigin.isEmpty() && !ContextMessageOrigin.REAL_USER.equals(messageOrigin)) {
+            ContextMessageOrigin.markSynthetic(message, messageOrigin);
+        }
+        return message;
     }
 
     private UserMessage buildEntryUserMessage(Object inputs, Object userInput) {
@@ -2542,7 +2557,10 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                         }
                         List<String> steering = ctx.drainSteering();
                         if (!steering.isEmpty()) {
-                            context.addMessages(new UserMessage("[STEERING] " + String.join("\n", steering)))
+                            UserMessage steeringMessage =
+                                    new UserMessage("[STEERING] " + String.join("\n", steering));
+                            ContextMessageOrigin.markSynthetic(steeringMessage, ContextMessageOrigin.STEERING);
+                            context.addMessages(steeringMessage)
                                     .toCompletableFuture()
                                     .join();
                         }

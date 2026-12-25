@@ -4,6 +4,7 @@
 
 package com.openjiuwen.harness.superagent.runtime;
 
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.harness.superagent.api.AgentInput;
 import com.openjiuwen.harness.superagent.api.DispatchDecision;
 import com.openjiuwen.harness.superagent.api.DispatchResult;
@@ -203,6 +204,10 @@ public final class MasterSession implements MasterControlSink, AutoCloseable {
     private String runTurnInputs(AgentInput input) {
         Map<String, Object> inputs = new LinkedHashMap<>();
         inputs.put("query", render(input));
+        inputs.put(ContextMessageOrigin.METADATA_KEY,
+                input instanceof AgentInput.UserRequest
+                        ? ContextMessageOrigin.REAL_USER
+                        : ContextMessageOrigin.INTERNAL_MESSAGE);
         inputs.put("conversation_id", session.getSessionId());
         Map<String, Object> result = streamTurn(inputs);
         Object output = result == null ? null : result.get("output");

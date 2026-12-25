@@ -724,6 +724,9 @@ public class AgentGuardRail extends DeepAgentRail {
         if (content instanceof List<?> parts) {
             return joinTextParts(parts);
         }
+        if (content instanceof Map<?, ?>) {
+            return partText(content);
+        }
         return content == null ? "" : String.valueOf(content);
     }
 

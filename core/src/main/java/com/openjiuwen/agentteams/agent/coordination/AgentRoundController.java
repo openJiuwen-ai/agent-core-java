@@ -74,6 +74,21 @@ public interface AgentRoundController {
     void deliverInput(Object content, boolean shouldUseSteer);
 
     /**
+     * Deliver input with an explicit message-origin tag for downstream conversation history.
+     *
+     * <p>Coordination handlers use this to mark runtime-injected messages (mailbox, task board,
+     * stale reminders, workflow notices) as non-user turns, while explicit user input keeps
+     * using the two-argument form.</p>
+     *
+     * @param content content to deliver
+     * @param shouldUseSteer when {@code true}, use steer; when {@code false}, queue as follow-up
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     */
+    default void deliverInput(Object content, boolean shouldUseSteer, String origin) {
+        deliverInput(content, shouldUseSteer);
+    }
+
+    /**
      * Resume the agent after a tool interrupt with the given input.
      *
      * @param input structured interactive input carrying the tool-call decision

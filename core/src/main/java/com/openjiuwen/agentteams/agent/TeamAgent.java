@@ -52,6 +52,8 @@ import com.openjiuwen.harness.schema.config.DeepAgentConfig;
 import com.openjiuwen.harness.tools.FilesystemTool;
 import com.openjiuwen.harness.tools.ToolOutput;
 import com.openjiuwen.harness.workspace.Workspace;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import lombok.Getter;
 
@@ -352,7 +354,8 @@ public class TeamAgent implements DispatcherHost {
                 ? inputs.getOrDefault("query", inputs.getOrDefault("data", ""))
                 : "";
         context.setLifecycle(TeamLifecycle.RUNNING);
-        pendingUserQuery = rawQuery != null ? String.valueOf(rawQuery) : "";
+        pendingUserQuery = rawQuery == null ? ""
+                : ContextUtils.extractTextContent(rawQuery);
         context.getMetadata().put("last_query", pendingUserQuery);
         context.getMetadata().put("last_dispatch_at", Instant.now().toString());
         context.getMetadata().put("last_route", "stream_round");
@@ -375,7 +378,10 @@ public class TeamAgent implements DispatcherHost {
         // task/message/broadcast events from spawned members.
         coordinationManager.subscribeTransport();
         coordinationKernel.start();
-        coordinationKernel.enqueueUserInput(pendingUserQuery);
+        String messageOrigin = inputs != null
+                && inputs.get(ContextMessageOrigin.METADATA_KEY) instanceof String origin
+                && !origin.isBlank() ? origin : "";
+        coordinationKernel.enqueueUserInput(pendingUserQuery, messageOrigin);
         return new CoordinationStreamIterator(queue);
     }
 
@@ -416,6 +422,34 @@ public class TeamAgent implements DispatcherHost {
      * @since 0.1.7
      */
     public void deliverInput(String content, boolean isUseSteer) {
+        deliverInput(content, isUseSteer, null);
+    }
+
+    /**
+     * Deliver arbitrary content to the agent, extracting text from multimodal values first.
+     *
+     * @param content arbitrary input content, may be {@code null}
+     * @param shouldUseSteer when {@code true} use steer; when {@code false} use follow-up
+     * @param origin message-origin constant; {@code null} for genuine user input
+     */
+    @Override
+    public void deliverInput(Object content, boolean shouldUseSteer, String origin) {
+        String text = content == null ? "" : ContextUtils.extractTextContent(content);
+        deliverInput(text, shouldUseSteer, origin);
+    }
+
+    /**
+     * Deliver input with an explicit message-origin tag. Coordination handlers pass
+     * {@code ContextMessageOrigin.INTERNAL_MESSAGE} so runtime-injected messages are not mistaken
+     * for genuine user turns; explicit user input passes {@code null}. Steering delivery keeps
+     * the steer route and the injected history turn is tagged with {@code STEERING} origin.
+     *
+     * @param content the input string to deliver
+     * @param isUseSteer when {@code true} use {@code DeepAgent.steer}; when {@code false} use {@code isFollowUp}
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     * @since 0.1.19
+     */
+    public void deliverInput(String content, boolean isUseSteer, String origin) {
         ensureConfigured();
 
         // Sync thread-local SpawnContext with context's session ID.
@@ -444,20 +478,20 @@ public class TeamAgent implements DispatcherHost {
                 streamController.steer(content);
                 context.getMetadata().put("last_running_input_route", "steer");
             } else {
-                streamController.isFollowUp(content);
+                streamController.isFollowUp(content, origin);
                 context.getMetadata().put("last_running_input_route", "follow_up");
             }
             return;
         }
         if (isStreamingCoordinationActive()) {
             pendingUserQuery = content != null ? content : "";
-            streamController.startRound(pendingUserQuery);
+            streamController.startRound(pendingUserQuery, origin);
             context.getMetadata().put("last_route", "stream_round");
             context.getMetadata().put("last_target", resolveLocalMemberName());
             return;
         }
         if (hasInFlightRound()) {
-            streamController.getPendingInputs().add(content);
+            streamController.addPendingInput(content, origin);
             context.getMetadata().put("pending_input_count", streamController.getPendingInputs().size());
             return;
         }
@@ -465,7 +499,7 @@ public class TeamAgent implements DispatcherHost {
         // Match Python: start own agent round instead of routing to leader
         pendingUserQuery = content != null ? content : "";
         Loggers.AGENT.info("deliverInput: starting own agent round for member={}", resolveLocalMemberName());
-        startAgent(pendingUserQuery);
+        startAgent(pendingUserQuery, origin);
     }
 
     /**
@@ -474,8 +508,19 @@ public class TeamAgent implements DispatcherHost {
      * @param content the input content for the round; may be {@code null}
      */
     public void startAgent(String content) {
+        startAgent(content, null);
+    }
+
+    /**
+     * Start a round on this member's own DeepAgent carrying a message-origin tag.
+     *
+     * @param content the input content for the round; may be {@code null}
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; {@code null} for user input
+     * @since 0.1.19
+     */
+    public void startAgent(String content, String origin) {
         if (streamController != null) {
-            streamController.startRound(content != null ? content : "");
+            streamController.startRound(content != null ? content : "", origin);
         }
     }
 
@@ -536,7 +581,7 @@ public class TeamAgent implements DispatcherHost {
                 coordinationKernel.stop();
             }
             if (streamController != null) {
-                streamController.getPendingInputs().clear();
+                streamController.clearPendingInputs();
             }
             finalizeRound();
         }
@@ -1679,12 +1724,16 @@ public class TeamAgent implements DispatcherHost {
 
     @Override
     public void deliverInput(Object content) {
-        deliverInput(content != null ? String.valueOf(content) : "");
+        String text = content == null ? ""
+                : ContextUtils.extractTextContent(content);
+        deliverInput(text);
     }
 
     @Override
     public void deliverInput(Object content, boolean shouldUseSteer) {
-        deliverInput(content != null ? String.valueOf(content) : "", shouldUseSteer);
+        String text = content == null ? ""
+                : ContextUtils.extractTextContent(content);
+        deliverInput(text, shouldUseSteer);
     }
 
     /**

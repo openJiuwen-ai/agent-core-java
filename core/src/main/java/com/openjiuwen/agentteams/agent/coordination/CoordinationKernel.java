@@ -17,7 +17,9 @@ import com.openjiuwen.agentteams.schema.events.EventMessage;
 import com.openjiuwen.agentteams.schema.events.TeamEvent;
 import com.openjiuwen.agentteams.schema.team.TeamRole;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -186,9 +188,25 @@ public class CoordinationKernel {
      * @param content the user input content
      */
     public void enqueueUserInput(String content) {
+        enqueueUserInput(content, "");
+    }
+
+    /**
+     * Convenience: enqueue a USER_INPUT inner event carrying a message-origin tag.
+     *
+     * @param content the user input content
+     * @param origin message-origin constant from {@code ContextMessageOrigin}; blank for genuine user input
+     * @since 0.1.19
+     */
+    public void enqueueUserInput(String content, String origin) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("content", content != null ? content : "");
+        if (origin != null && !origin.isBlank()) {
+            payload.put(ContextMessageOrigin.METADATA_KEY, origin);
+        }
         eventBus.enqueue(InnerEventMessage.builder()
                 .eventType(InnerEventType.USER_INPUT)
-                .payload(Map.of("content", content != null ? content : ""))
+                .payload(payload)
                 .build());
     }
 

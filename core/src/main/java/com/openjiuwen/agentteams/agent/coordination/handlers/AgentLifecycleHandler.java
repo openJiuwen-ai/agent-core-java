@@ -15,6 +15,8 @@ import com.openjiuwen.agentteams.schema.events.EventMessage;
 import com.openjiuwen.agentteams.schema.events.TeamEvent;
 import com.openjiuwen.agentteams.schema.team.TeamRole;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 
 import java.util.LinkedHashMap;
@@ -61,10 +63,16 @@ public class AgentLifecycleHandler extends BaseCoordinationHandler {
      */
     public void onUserInput(CoordinationEvent event) {
         String content = "";
+        String origin = "";
         if (event instanceof InnerEventMessage inner) {
             Object c = inner.getPayload() != null
                     ? inner.getPayload().getOrDefault("content", "") : "";
-            content = c != null ? String.valueOf(c) : "";
+            content = c == null ? "" : ContextUtils.extractTextContent(c);
+            if (inner.getPayload() != null
+                    && inner.getPayload().get(ContextMessageOrigin.METADATA_KEY) instanceof String originText
+                    && !originText.isBlank()) {
+                origin = originText;
+            }
         }
         Loggers.AGENT.info("user_input -> deliver_input");
         // USER_INPUT reflects explicit user intent: even when the team is
@@ -82,7 +90,11 @@ public class AgentLifecycleHandler extends BaseCoordinationHandler {
                     teamAgent.resolveLocalMemberName());
             teamAgent.getStreamController().resetTeamTerminated();
         }
-        round.deliverInput(content);
+        if (origin.isEmpty()) {
+            round.deliverInput(content);
+        } else {
+            round.deliverInput(content, true, origin);
+        }
     }
 
     /**

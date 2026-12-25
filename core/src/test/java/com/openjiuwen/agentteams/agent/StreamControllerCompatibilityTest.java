@@ -16,6 +16,7 @@ import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.interrupt.ToolExecutionState;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptEntry;
@@ -157,6 +158,57 @@ class StreamControllerCompatibilityTest {
         assertThat(callInputs.get(1)).containsEntry("query", "follow-up one\n\n---\n\nfollow-up two");
         assertThat(controller.getPendingInputs()).isEmpty();
         assertThat(wakeCount.get()).isEqualTo(1);
+    }
+
+    @Test
+    void pendingInputsViewShouldSupportIndexedAdd() {
+        StreamController controller = controller(ignored -> {
+        }, execution -> {
+        }, null, scriptedExecutor(new ArrayList<>(), List.of(List.of(answerChunk("ok")))));
+        controller.addPendingInput("first", ContextMessageOrigin.INTERNAL_MESSAGE);
+        controller.getPendingInputs().add(0, "inserted");
+        controller.getPendingInputs().addAll(2, List.of("third", "fourth"));
+
+        assertThat(controller.getPendingInputs()).containsExactly("inserted", "first", "third", "fourth");
+    }
+
+    @Test
+    void pendingInputsWithMixedOriginShouldMergeAsInternal() {
+        List<Map<String, Object>> callInputs = new ArrayList<>();
+        AtomicInteger wakeCount = new AtomicInteger();
+        StreamController controller = controller(ignored -> {
+        }, execution -> {
+        }, wakeCount::incrementAndGet, scriptedExecutor(callInputs,
+                List.of(List.of(answerChunk("round-1")), List.of(answerChunk("round-2")))));
+        controller.addPendingInput("user follow-up", null);
+        controller.addPendingInput("internal follow-up", ContextMessageOrigin.INTERNAL_MESSAGE);
+
+        controller.runOneRound("initial query");
+
+        assertThat(callInputs).hasSize(2);
+        Map<String, Object> followUp = callInputs.get(1);
+        assertThat(followUp)
+                .containsEntry("query", "user follow-up\n\n---\n\ninternal follow-up")
+                .containsEntry(ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.INTERNAL_MESSAGE);
+    }
+
+    @Test
+    void pendingInputsSetShouldResetOriginToRealUser() {
+        List<Map<String, Object>> callInputs = new ArrayList<>();
+        AtomicInteger wakeCount = new AtomicInteger();
+        StreamController controller = controller(ignored -> {
+        }, execution -> {
+        }, wakeCount::incrementAndGet, scriptedExecutor(callInputs,
+                List.of(List.of(answerChunk("round-1")), List.of(answerChunk("round-2")))));
+        controller.addPendingInput("old internal", ContextMessageOrigin.INTERNAL_MESSAGE);
+        controller.getPendingInputs().set(0, "replacement input");
+
+        controller.runOneRound("initial query");
+
+        assertThat(callInputs).hasSize(2);
+        Map<String, Object> followUp = callInputs.get(1);
+        assertThat(followUp).containsEntry("query", "replacement input");
+        assertThat(followUp).doesNotContainKey(ContextMessageOrigin.METADATA_KEY);
     }
 
     @Test
