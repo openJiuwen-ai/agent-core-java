@@ -10,6 +10,7 @@ import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -136,11 +137,8 @@ public class EditSafetyRail extends AgentRail {
     }
 
     private static String toolCallId(ToolCallInputs inputs) {
-        Object toolCall = inputs.getToolCall();
-        if (toolCall instanceof Map<?, ?> map && map.get("id") != null) {
-            return String.valueOf(map.get("id"));
-        }
-        return "";
+        String id = ContextUtils.extractToolCallId(inputs.getToolCall());
+        return id == null ? "" : id;
     }
 
     private static String stringValue(Object value) {

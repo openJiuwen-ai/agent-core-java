@@ -85,6 +85,22 @@ class MessageManagerTest {
     }
 
     @Test
+    void addPreservesOriginMetadataOnStoredMessage() {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("message_origin", "steering");
+        messageManager.add(MessageAddRequest.builder()
+                .userId("user-1")
+                .scopeId("scope-1")
+                .sessionId("session-1")
+                .role("user")
+                .content("injected")
+                .metadata(metadata)
+                .build()).join();
+        BaseMessage stored = (BaseMessage) messageStore.messages.get(0).get("message");
+        assertEquals("steering", stored.getMetadata().get("message_origin"));
+    }
+
+    @Test
     void getRequiresPositiveMessageLength() {
         assertThrows(BaseError.class, () -> messageManager.get("user-1", "scope-1", "session-1", 0));
     }

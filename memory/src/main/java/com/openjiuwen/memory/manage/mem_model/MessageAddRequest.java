@@ -6,7 +6,11 @@ package com.openjiuwen.memory.manage.mem_model;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.time.ZonedDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Mirrors Python's {@code MessageAddRequest} in
@@ -32,6 +36,10 @@ public class MessageAddRequest {
     @JsonProperty("timestamp")
     private ZonedDateTime timestamp = ZonedDateTime.now();
 
+    @JsonProperty("metadata")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, Object> metadata;
+
     public MessageAddRequest() {
     }
 
@@ -42,6 +50,7 @@ public class MessageAddRequest {
         this.role = builder.role;
         this.sessionId = builder.sessionId;
         this.timestamp = builder.timestampSet ? builder.timestamp : ZonedDateTime.now();
+        this.metadata = builder.metadata == null ? null : new LinkedHashMap<>(builder.metadata);
     }
 
     public static Builder builder() {
@@ -96,6 +105,14 @@ public class MessageAddRequest {
         this.timestamp = timestamp;
     }
 
+    public Map<String, Object> getMetadata() {
+        return metadata;
+    }
+
+    public void setMetadata(Map<String, Object> metadata) {
+        this.metadata = metadata == null ? null : new LinkedHashMap<>(metadata);
+    }
+
     public static final class Builder {
         private String userId;
         private String scopeId;
@@ -104,6 +121,7 @@ public class MessageAddRequest {
         private String sessionId;
         private ZonedDateTime timestamp;
         private boolean timestampSet;
+        private Map<String, Object> metadata;
 
         private Builder() {
         }
@@ -136,6 +154,11 @@ public class MessageAddRequest {
         public Builder timestamp(ZonedDateTime timestamp) {
             this.timestamp = timestamp;
             this.timestampSet = true;
+            return this;
+        }
+
+        public Builder metadata(Map<String, Object> metadata) {
+            this.metadata = metadata == null ? null : new LinkedHashMap<>(metadata);
             return this;
         }
 

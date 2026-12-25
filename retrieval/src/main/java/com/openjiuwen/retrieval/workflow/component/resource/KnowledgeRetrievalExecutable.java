@@ -20,6 +20,8 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ImageGenerationResponse;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.llm.schema.VideoGenerationResponse;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
+import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.store.EmbeddingConfig;
 import com.openjiuwen.retrieval.GraphKnowledgeBase;
 import com.openjiuwen.retrieval.KnowledgeBase;
@@ -472,16 +474,51 @@ public class KnowledgeRetrievalExecutable extends ComponentExecutable<Object, Ob
         }
 
         private static BaseMessage messageFromMap(Map<?, ?> rawMap) {
-            String role = rawMap.get("role") == null ? "user" : String.valueOf(rawMap.get("role"));
+            Object roleValue = rawMap.get("role");
+            String role = roleValue == null ? "" : String.valueOf(roleValue);
             Object content = rawMap.containsKey("content") ? rawMap.get("content") : "";
-            String text = content == null ? "" : String.valueOf(content);
+            BaseMessage message;
             if ("assistant".equals(role)) {
-                return new AssistantMessage(text);
+                AssistantMessage assistant = new AssistantMessage();
+                assistant.setContent(content == null ? "" : content);
+                Object toolCalls = rawMap.containsKey("tool_calls")
+                        ? rawMap.get("tool_calls") : rawMap.get("toolCalls");
+                if (toolCalls == null) {
+                    toolCalls = rawMap.get("tool_call");
+                }
+                if (toolCalls instanceof List<?> calls) {
+                    assistant.setToolCallsRaw(calls);
+                } else if (toolCalls instanceof Map<?, ?> singleCall) {
+                    assistant.setToolCallsRaw(List.of(singleCall));
+                }
+                message = assistant;
+            } else if ("user".equals(role)) {
+                UserMessage user = new UserMessage();
+                user.setContent(content == null ? "" : content);
+                message = user;
+            } else if ("tool".equals(role)) {
+                String toolCallId = rawMap.get("tool_call_id") == null
+                        ? (rawMap.get("toolCallId") == null ? "" : String.valueOf(rawMap.get("toolCallId")))
+                        : String.valueOf(rawMap.get("tool_call_id"));
+                ToolMessage tool = new ToolMessage("", toolCallId);
+                tool.setContent(content == null ? "" : content);
+                message = tool;
+            } else if ("system".equals(role)) {
+                SystemMessage system = new SystemMessage();
+                system.setContent(content == null ? "" : content);
+                message = system;
+            } else {
+                message = new BaseMessage(role, content == null ? "" : content);
             }
-            if ("user".equals(role)) {
-                return new UserMessage(text);
+            if (rawMap.get("name") != null) {
+                message.setName(String.valueOf(rawMap.get("name")));
             }
-            return new BaseMessage(role, text);
+            if (rawMap.get("metadata") instanceof Map<?, ?> metadataMap) {
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                metadataMap.forEach((key, value) -> metadata.put(String.valueOf(key), value));
+                message.setMetadata(metadata);
+            }
+            return message;
         }
     }
 }

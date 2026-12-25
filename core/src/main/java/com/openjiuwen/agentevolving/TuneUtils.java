@@ -11,6 +11,7 @@ import com.openjiuwen.agentevolving.dataset.Case;
 import com.openjiuwen.agentevolving.dataset.EvaluatedCase;
 import com.openjiuwen.core.common.exception.ErrorHelper;
 import com.openjiuwen.core.common.exception.StatusCode;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
@@ -164,19 +165,19 @@ public final class TuneUtils {
 
     public static String getOutputStringFromMessage(BaseMessage message) {
         BaseMessage resolvedMessage = Objects.requireNonNull(message, "message");
-        if (resolvedMessage instanceof AssistantMessage assistant
-                && assistant.getToolCalls() != null
-                && !assistant.getToolCalls().isEmpty()) {
-            return assistant.getToolCalls().stream()
-                    .map(TuneUtils::serializeToolCallForOutput)
+        List<Object> toolCalls = ContextUtils.extractToolCalls(resolvedMessage);
+        if (!toolCalls.isEmpty()) {
+            return toolCalls.stream()
+                    .map(call -> serializeToolCallForOutput(call))
                     .collect(Collectors.joining());
         }
-        return resolvedMessage.getContentAsString();
+        return ContextUtils.extractTextContent(resolvedMessage.getContent());
     }
 
     public static String getContentStringFromTemplate(PromptTemplate template) {
         return Objects.requireNonNull(template, "template").toMessages().stream()
-                .map(BaseMessage::getContentAsString)
+                .map(message -> ContextUtils.extractTextContent(
+                        message.getContent()))
                 .collect(Collectors.joining("\n"));
     }
 
@@ -265,10 +266,17 @@ public final class TuneUtils {
         return 0;
     }
 
-    private static String serializeToolCallForOutput(ToolCall toolCall) {
+    private static String serializeToolCallForOutput(Object rawToolCall) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("name", toolCall.getName());
-        data.put("arguments", toolCall.getArguments());
+        if (rawToolCall instanceof ToolCall toolCall) {
+            data.put("name", toolCall.getName());
+            data.put("arguments", toolCall.getArguments());
+        } else {
+            data.put("name", ContextUtils.extractToolName(rawToolCall)
+                    .orElse(""));
+            data.put("arguments", ContextUtils.extractToolArguments(rawToolCall)
+                    .orElse(""));
+        }
         try {
             return OBJECT_MAPPER.writeValueAsString(data);
         } catch (JsonProcessingException exception) {

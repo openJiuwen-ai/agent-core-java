@@ -53,8 +53,12 @@ public class MessageManager {
             throw new IllegalArgumentException("role must not be null");
         }
 
+        BaseMessage message = new BaseMessage(request.getRole(), request.getContent());
+        if (request.getMetadata() != null && !request.getMetadata().isEmpty()) {
+            message.setMetadata(new LinkedHashMap<>(request.getMetadata()));
+        }
         Map<String, Object> messageAdd = new LinkedHashMap<>();
-        messageAdd.put("message", new BaseMessage(request.getRole(), request.getContent()));
+        messageAdd.put("message", message);
         messageAdd.put("user_id", request.getUserId());
         messageAdd.put("scope_id", request.getScopeId());
         messageAdd.put("session_id", request.getSessionId());

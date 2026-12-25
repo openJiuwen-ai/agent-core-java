@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -83,13 +85,13 @@ public final class GenAiMessages {
             return message(ROLE_USER, List.of(textPart(text)));
         }
         if (raw instanceof Map<?, ?> map) {
-            Object content = map.get("content");
+            String role = stringField(map, "role").orElse(ROLE_USER);
             List<Map<String, Object>> parts = new ArrayList<>();
-            if (content instanceof String text && !text.isEmpty()) {
-                parts.add(textPart(text));
-            }
-            appendToolCalls(map.get("tool_calls"), parts);
-            return message(stringField(map, "role").orElse(ROLE_USER), parts);
+            appendContentParts(map.get("content"), role, map, parts);
+            appendToolCalls(toolCallsFromMap(map), parts);
+            Map<String, Object> structured = message(role, parts);
+            appendMetadata(structured, map.get("metadata"));
+            return structured;
         }
         if (raw instanceof BaseMessage baseMessage) {
             return structuredBaseMessage(baseMessage, false);
@@ -105,13 +107,13 @@ public final class GenAiMessages {
             return structuredBaseMessage(baseMessage, true);
         }
         if (raw instanceof Map<?, ?> map) {
-            Object content = map.get("content");
+            String role = stringField(map, "role").orElse(ROLE_ASSISTANT);
             List<Map<String, Object>> parts = new ArrayList<>();
-            if (content instanceof String text && !text.isEmpty()) {
-                parts.add(textPart(text));
-            }
-            appendToolCalls(map.get("tool_calls"), parts);
-            return message(stringField(map, "role").orElse(ROLE_ASSISTANT), parts);
+            appendContentParts(map.get("content"), role, map, parts);
+            appendToolCalls(toolCallsFromMap(map), parts);
+            Map<String, Object> structured = message(role, parts);
+            appendMetadata(structured, map.get("metadata"));
+            return structured;
         }
         if (raw instanceof String text) {
             return message(ROLE_ASSISTANT, List.of(textPart(text)));
@@ -130,7 +132,7 @@ public final class GenAiMessages {
                 && !assistantMessage.getReasoningContent().isEmpty()) {
             parts.add(reasoningPart(assistantMessage.getReasoningContent()));
         }
-        String content = baseMessage.getContentAsString();
+        String content = ContextUtils.extractTextContent(baseMessage.getContent());
         if (content != null && !content.isEmpty()) {
             if ("tool".equals(role)) {
                 parts.add(toolCallResponsePart(content, baseMessage));
@@ -138,28 +140,130 @@ public final class GenAiMessages {
                 parts.add(textPart(content));
             }
         }
-        if (baseMessage instanceof AssistantMessage assistantMessage) {
-            appendTypedToolCalls(assistantMessage.getToolCalls(), parts);
+        if (baseMessage instanceof AssistantMessage) {
+            for (Object candidate : ContextUtils.extractToolCalls(baseMessage)) {
+                parts.add(toolCallPart(
+                        ContextUtils.extractToolCallId(candidate),
+                        ContextUtils.extractToolName(candidate).orElse(null),
+                        ContextUtils.extractToolArguments(candidate).orElse(null)));
+            }
         }
         Map<String, Object> message = message(role, parts);
         if (baseMessage.getName() != null && !baseMessage.getName().isEmpty()) {
             message.put("name", baseMessage.getName());
         }
+        appendMetadata(message, baseMessage.getMetadata());
         return message;
     }
 
+    private static void appendMetadata(Map<String, Object> target, Object metadata) {
+        if (!(metadata instanceof Map<?, ?> metadataMap) || metadataMap.isEmpty()) {
+            return;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>();
+        metadataMap.forEach((key, value) -> copy.put(String.valueOf(key), value));
+        if (!copy.isEmpty()) {
+            target.put("metadata", copy);
+        }
+    }
+
+    private static Object toolCallsFromMap(Map<?, ?> map) {
+        Object plural = map.get("tool_calls");
+        if (plural == null) {
+            plural = map.get("toolCalls");
+        }
+        if (plural != null) {
+            return plural;
+        }
+        Object singular = map.get("tool_call");
+        return singular;
+    }
+
+    private static void appendContentParts(Object content, String role, Map<?, ?> map,
+                                           List<Map<String, Object>> parts) {
+        if (content instanceof String text) {
+            appendTextPart(text, role, map, parts);
+            return;
+        }
+        if (content instanceof Map<?, ?> singleBlock) {
+            content = List.of(singleBlock);
+        }
+        if (!(content instanceof List<?> blocks)) {
+            return;
+        }
+        for (Object block : blocks) {
+            if (block instanceof String text) {
+                appendTextPart(text, role, map, parts);
+            } else if (block instanceof Map<?, ?> blockMap) {
+                Object type = blockMap.get("type");
+                if (type == null || "text".equals(type) || "input_text".equals(type)) {
+                    Object text = blockMap.get("text");
+                    if (text instanceof String textValue) {
+                        appendTextPart(textValue, role, map, parts);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void appendTextPart(String content, String role, Map<?, ?> map,
+                                       List<Map<String, Object>> parts) {
+        if (content == null || content.isEmpty()) {
+            return;
+        }
+        if ("tool".equals(role)) {
+            parts.add(toolCallResponsePartFromMap(content, map));
+        } else {
+            parts.add(textPart(content));
+        }
+    }
+
+    private static Map<String, Object> toolCallResponsePartFromMap(String content, Map<?, ?> map) {
+        Map<String, Object> part = new LinkedHashMap<>();
+        part.put("type", PART_TYPE_TOOL_CALL_RESPONSE);
+        part.put("response", parseJsonIfPossible(content).orElse(null));
+        Optional<String> toolCallId = stringField(map, "tool_call_id");
+        if (toolCallId.isEmpty()) {
+            toolCallId = stringField(map, "toolCallId");
+        }
+        toolCallId.filter(id -> !id.isEmpty()).ifPresent(id -> part.put("id", id));
+        Optional<String> name = stringField(map, "name");
+        name.filter(value -> !value.isEmpty()).ifPresent(value -> part.put("name", value));
+        return part;
+    }
+
     private static void appendToolCalls(Object rawToolCalls, List<Map<String, Object>> parts) {
+        if (rawToolCalls instanceof Map<?, ?> single) {
+            appendToolCall(single, parts);
+            return;
+        }
         if (!(rawToolCalls instanceof List<?> calls)) {
             return;
         }
         for (Object call : calls) {
             if (call instanceof Map<?, ?> map) {
-                parts.add(toolCallPart(stringField(map, "id").orElse(null),
-                        stringField(map, "name").orElse(null),
-                        map.get("arguments") instanceof String arguments
-                                ? arguments : String.valueOf(map.get("arguments"))));
+                appendToolCall(map, parts);
             }
         }
+    }
+
+    private static void appendToolCall(Map<?, ?> map, List<Map<String, Object>> parts) {
+        Map<?, ?> source = map;
+        Object function = map.get("function");
+        if (function instanceof Map<?, ?> functionMap) {
+            source = functionMap;
+        }
+        Optional<String> id = stringField(map, "id");
+        Optional<String> name = stringField(source, "name");
+        if (name.isEmpty()) {
+            name = stringField(map, "name");
+        }
+        Object rawArguments = source.get("arguments");
+        if (rawArguments == null) {
+            rawArguments = map.get("arguments");
+        }
+        parts.add(toolCallPart(id.orElse(null), name.orElse(null),
+                rawArguments instanceof String arguments ? arguments : String.valueOf(rawArguments)));
     }
 
     private static void appendTypedToolCalls(List<ToolCall> toolCalls,
@@ -214,6 +318,10 @@ public final class GenAiMessages {
         Optional<String> toolCallId = baseMessage.getMetadata() == null
                 ? Optional.empty()
                 : stringField(baseMessage.getMetadata(), "tool_call_id");
+        if (toolCallId.isEmpty() && baseMessage instanceof ToolMessage toolMessage
+                && toolMessage.getToolCallId() != null) {
+            toolCallId = Optional.of(toolMessage.getToolCallId());
+        }
         toolCallId.filter(id -> !id.isEmpty()).ifPresent(id -> part.put("id", id));
         if (baseMessage.getName() != null && !baseMessage.getName().isEmpty()) {
             part.put("name", baseMessage.getName());

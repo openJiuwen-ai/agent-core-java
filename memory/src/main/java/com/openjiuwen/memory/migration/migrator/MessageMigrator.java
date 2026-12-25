@@ -254,7 +254,9 @@ public class MessageMigrator {
             String userId,
             String scopeId,
             String sessionId,
-            ZonedDateTime timestamp
+            ZonedDateTime timestamp,
+            String name,
+            Map<String, Object> metadata
     ) {
         private static BackupRecord from(Map.Entry<BaseMessage, MessageMetadata> entry) {
             BaseMessage message = entry == null ? null : entry.getKey();
@@ -265,13 +267,21 @@ public class MessageMigrator {
                     metadata == null ? "" : nullToEmpty(metadata.getUserId()),
                     metadata == null ? "" : nullToEmpty(metadata.getScopeId()),
                     metadata == null ? "" : nullToEmpty(metadata.getSessionId()),
-                    metadata == null ? null : metadata.getTimestamp()
+                    metadata == null ? null : metadata.getTimestamp(),
+                    message == null ? null : message.getName(),
+                    message == null || message.getMetadata() == null
+                            ? null : new LinkedHashMap<>(message.getMetadata())
             );
         }
 
         private Map<String, Object> toAddRequest() {
             Map<String, Object> addRequest = new LinkedHashMap<>();
-            addRequest.put("message", new BaseMessage(role, content));
+            BaseMessage backupMessage = new BaseMessage(role, content);
+            backupMessage.setName(name);
+            if (metadata != null && !metadata.isEmpty()) {
+                backupMessage.setMetadata(new LinkedHashMap<>(metadata));
+            }
+            addRequest.put("message", backupMessage);
             addRequest.put("user_id", userId);
             addRequest.put("scope_id", scopeId);
             addRequest.put("session_id", sessionId);
