@@ -32,7 +32,7 @@ import java.util.Optional;
 public class DeepAgentSession implements AgentSessionApi.Streaming {
 
     private final AgentSession facade;
-    private boolean taskLoopOwnsCompletion;
+    private boolean shouldDeferTaskLoopCompletion;
 
     public DeepAgentSession(String sessionId) {
         this.facade = new AgentSession(sessionId, null, null);
@@ -80,7 +80,7 @@ public class DeepAgentSession implements AgentSessionApi.Streaming {
     }
 
     void deferCompletionToTaskLoop() {
-        taskLoopOwnsCompletion = true;
+        shouldDeferTaskLoopCompletion = true;
     }
 
     void forwardThroughOuterSession() {
@@ -131,7 +131,7 @@ public class DeepAgentSession implements AgentSessionApi.Streaming {
     public void writeStream(Object data) {
         if (data instanceof ControllerOutputChunk chunk && chunk.getControllerPayload() != null) {
             // The scheduler can report an empty queue between rounds or after an interrupt.
-            if (taskLoopOwnsCompletion
+            if (shouldDeferTaskLoopCompletion
                     && ControllerOutputPayload.ALL_TASKS_PROCESSED.equals(chunk.getControllerPayload().getType())) {
                 return;
             }

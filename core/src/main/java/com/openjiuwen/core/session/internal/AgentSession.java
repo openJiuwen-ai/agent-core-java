@@ -36,7 +36,7 @@ public class AgentSession extends BaseSession {
     private final Config config;
     private final Object card;
     private final AgentStateCollection state = new AgentStateCollection();
-    private final boolean ownsStream;
+    private final boolean isStreamOwner;
     private volatile StreamWriterManager streamWriterManager;
     private final Tracer tracer;
     private final Checkpointer checkpointer;
@@ -56,8 +56,8 @@ public class AgentSession extends BaseSession {
         this.sessionId = sessionId;
         this.config = config == null ? new Config() : config;
         this.card = card;
-        this.ownsStream = streamWriterManager == null;
-        this.streamWriterManager = ownsStream
+        this.isStreamOwner = streamWriterManager == null;
+        this.streamWriterManager = isStreamOwner
                 ? new StreamWriterManager(new StreamEmitter())
                 : streamWriterManager;
         this.tracer = new Tracer(sessionId);
@@ -87,7 +87,7 @@ public class AgentSession extends BaseSession {
      * @return true if a closed, session-owned stream was replaced
      */
     public synchronized boolean renewClosedStream() {
-        if (!ownsStream || !streamWriterManager.streamEmitter().isClosed()) {
+        if (!isStreamOwner || !streamWriterManager.streamEmitter().isClosed()) {
             return false;
         }
         streamWriterManager = new StreamWriterManager(new StreamEmitter());

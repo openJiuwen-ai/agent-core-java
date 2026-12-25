@@ -1836,12 +1836,12 @@ public class DeepAgent implements AutoCloseable {
                     normalized,
                     () -> runTaskLoop(normalized, effectiveSession, lastRoundForwardedAnswer)
             );
-            boolean completed = isSuccessfulTaskLoopResult(result);
-            if (completed) {
+            boolean isCompleted = isSuccessfulTaskLoopResult(result);
+            if (isCompleted) {
                 effectiveSession.writeFinalResult(new ControllerOutputChunk(0,
                         ControllerOutputPayload.allTasksProcessed("All tasks have been successfully processed"), true));
             }
-            if (!lastRoundForwardedAnswer.get() || !completed || !"answer".equals(result.get("result_type"))) {
+            if (!lastRoundForwardedAnswer.get() || !isCompleted || !"answer".equals(result.get("result_type"))) {
                 writeTopLevelStreamResult(effectiveSession, 0, result, true);
             }
         } catch (Error error) {
@@ -2879,14 +2879,20 @@ public class DeepAgent implements AutoCloseable {
         }
     }
 
-    /** Preserve the producer's progress/final distinction when forwarding an inner stream. */
-    private static void forwardInnerOutput(AgentSessionApi session, OutputSchema output, boolean round) {
+    /**
+     * Forward inner output according to its delivery boundary.
+     *
+     * @param session destination session
+     * @param output frame from the inner agent
+     * @param isRound whether the answer belongs to a task loop round
+     */
+    private static void forwardInnerOutput(AgentSessionApi session, OutputSchema output, boolean isRound) {
         String type = output.getType();
         if ("llm_output".equals(type) || "llm_reasoning".equals(type)
                 || "llm_usage".equals(type) || "model_retry".equals(type)
                 || "tool_call".equals(type) || "tool_result".equals(type)) {
             session.writeProgress(output);
-        } else if (round && "answer".equals(type)) {
+        } else if (isRound && "answer".equals(type)) {
             session.writeRoundResult(output);
         } else {
             session.writeFinalResult(output);
@@ -3035,8 +3041,8 @@ public class DeepAgent implements AutoCloseable {
             return false;
         }
         Object type = result.get("result_type");
-        boolean forcedOutput = "".equals(type) && result.containsKey("output");
-        if (!"answer".equals(type) && !forcedOutput) {
+        boolean isForcedOutput = "".equals(type) && result.containsKey("output");
+        if (!"answer".equals(type) && !isForcedOutput) {
             return false;
         }
         Object finalResult = result.get("final_result");
