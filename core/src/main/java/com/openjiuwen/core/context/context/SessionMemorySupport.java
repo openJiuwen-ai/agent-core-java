@@ -6,6 +6,7 @@ package com.openjiuwen.core.context.context;
 
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
@@ -287,21 +288,23 @@ public final class SessionMemorySupport {
 
         for (int index = 0; index < safeMessages.size(); index++) {
             BaseMessage message = safeMessages.get(index);
+            if (ContextUtils.isSyntheticUserMessage(message)) {
+                // Runtime-internal role=user messages never open or split an API round.
+                continue;
+            }
             if (currentStart == null) {
                 currentStart = index;
-            } else if (message instanceof UserMessage && pendingToolCallIds == null) {
+            } else if (ContextUtils.isRealUserMessage(message) && pendingToolCallIds == null) {
                 currentStart = index;
             }
 
-            if (message instanceof AssistantMessage assistantMessage) {
-                List<ToolCall> toolCalls = assistantMessage.getToolCalls();
-                if (toolCalls != null && !toolCalls.isEmpty()) {
-                    pendingToolCallIds = new LinkedHashSet<>();
-                    for (ToolCall toolCall : toolCalls) {
-                        if (toolCall.getId() != null && !toolCall.getId().isBlank()) {
-                            pendingToolCallIds.add(toolCall.getId());
-                        }
-                    }
+            if (message instanceof AssistantMessage) {
+                if (ContextMessageOrigin.isSynthetic(message)) {
+                    // Runtime-internal assistant instructions (intent/workflow prompts) never close a round.
+                    continue;
+                }
+                if (ContextUtils.hasToolCalls(message)) {
+                    pendingToolCallIds = new LinkedHashSet<>(ContextUtils.extractToolCallIds(message));
                     if (pendingToolCallIds.isEmpty()) {
                         rounds.add(new ApiRound(currentStart, index + 1));
                         currentStart = null;

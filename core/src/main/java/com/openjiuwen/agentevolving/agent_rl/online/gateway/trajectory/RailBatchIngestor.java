@@ -183,12 +183,20 @@ public class RailBatchIngestor {
                 responseText,
                 responseIds,
                 responseLogprobs,
-                listOfMaps(response.get("tool_calls")),
+                responseToolCalls(response),
                 null,
                 trajectoryId + ":" + stepIndex,
                 null,
                 extraFields
         );
+    }
+
+    private static List<Map<String, Object>> responseToolCalls(Map<String, Object> response) {
+        Object toolCalls = response.get("tool_calls");
+        if (toolCalls == null) {
+            toolCalls = response.get("tool_call");
+        }
+        return listOfMaps(toolCalls);
     }
 
     @SuppressWarnings("unchecked")

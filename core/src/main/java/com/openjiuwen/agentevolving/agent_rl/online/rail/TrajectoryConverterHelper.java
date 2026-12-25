@@ -82,8 +82,29 @@ public final class TrajectoryConverterHelper {
                 out.put("metadata", jsonValue(metadata));
             }
             Object toolCalls = firstTruthy(getAttribute(message, "tool_calls"), getAttribute(message, "toolCalls"));
+            if (!truthy(toolCalls)) {
+                toolCalls = getAttribute(message, "tool_call");
+            }
             if (truthy(toolCalls)) {
-                out.put("tool_calls", jsonValue(toolCalls));
+                out.put("tool_calls", jsonValue(normalizeToolCalls(toolCalls)));
+            }
+            Object toolCallId = firstTruthy(getAttribute(message, "tool_call_id"), getAttribute(message, "toolCallId"));
+            if (truthy(toolCallId)) {
+                out.put("tool_call_id", String.valueOf(toolCallId));
+            }
+            Object reasoning = firstTruthy(getAttribute(message, "reasoning_content"),
+                    getAttribute(message, "reasoningContent"));
+            if (truthy(reasoning)) {
+                out.put("reasoning_content", jsonValue(reasoning));
+            }
+            Object finishReason = firstTruthy(getAttribute(message, "finish_reason"),
+                    getAttribute(message, "finishReason"));
+            if (truthy(finishReason)) {
+                out.put("finish_reason", String.valueOf(finishReason));
+            }
+            Object usage = firstTruthy(getAttribute(message, "usage_metadata"), getAttribute(message, "usageMetadata"));
+            if (truthy(usage)) {
+                out.put("usage_metadata", jsonValue(usage));
             }
             return out;
         }
@@ -91,6 +112,30 @@ public final class TrajectoryConverterHelper {
         fallback.put("role", "unknown");
         fallback.put("content", String.valueOf(message));
         return fallback;
+    }
+
+    private static Object normalizeToolCalls(Object toolCalls) {
+        List<?> calls = toolCalls instanceof List<?> list ? list : List.of(toolCalls);
+        List<Object> normalized = new ArrayList<>(calls.size());
+        for (Object call : calls) {
+            if (call instanceof Map<?, ?> map) {
+                Object function = map.get("function");
+                if (function instanceof Map<?, ?> functionMap) {
+                    Map<String, Object> flattened = new LinkedHashMap<>();
+                    map.forEach((key, value) -> flattened.put(String.valueOf(key), value));
+                    if (flattened.get("name") == null && functionMap.get("name") != null) {
+                        flattened.put("name", functionMap.get("name"));
+                    }
+                    if (flattened.get("arguments") == null && functionMap.get("arguments") != null) {
+                        flattened.put("arguments", functionMap.get("arguments"));
+                    }
+                    normalized.add(flattened);
+                    continue;
+                }
+            }
+            normalized.add(call);
+        }
+        return normalized;
     }
 
     @SuppressWarnings("unchecked")
@@ -111,8 +156,11 @@ public final class TrajectoryConverterHelper {
         out.put("content", attributeOrDefault(response, "content", ""));
 
         Object toolCalls = firstTruthy(getAttribute(response, "tool_calls"), getAttribute(response, "toolCalls"));
+        if (toolCalls == null) {
+            toolCalls = getAttribute(response, "tool_call");
+        }
         if (toolCalls != null) {
-            out.put("tool_calls", jsonValue(toolCalls));
+            out.put("tool_calls", jsonValue(normalizeToolCalls(toolCalls)));
         }
         Object usage = firstTruthy(getAttribute(response, "usage_metadata"),
                 getAttribute(response, "usageMetadata"),

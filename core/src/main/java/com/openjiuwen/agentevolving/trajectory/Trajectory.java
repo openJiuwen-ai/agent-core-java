@@ -184,8 +184,45 @@ public class Trajectory {
             if (toolCalls == null) {
                 toolCalls = nestedValue(message, "tool_calls");
             }
+            if (toolCalls == null) {
+                toolCalls = nestedValue(message, "tool_call");
+            }
             if (toolCalls instanceof List<?> toolCallList && !toolCallList.isEmpty()) {
-                item.put("tool_calls", jsonSafe(toolCallList));
+                List<Object> serializedCalls = new ArrayList<>();
+                for (Object call : toolCallList) {
+                    serializedCalls.add(toolCallToDict(call));
+                }
+                item.put("tool_calls", serializedCalls);
+            } else if (toolCalls != null) {
+                item.put("tool_calls", List.of(toolCallToDict(toolCalls)));
+            }
+            Object toolCallId = nestedValue(message, "toolCallId");
+            if (toolCallId == null) {
+                toolCallId = nestedValue(message, "tool_call_id");
+            }
+            if (toolCallId != null) {
+                item.put("tool_call_id", toolCallId);
+            }
+            Object reasoning = nestedValue(message, "reasoningContent");
+            if (reasoning == null) {
+                reasoning = nestedValue(message, "reasoning_content");
+            }
+            if (reasoning != null) {
+                item.put("reasoning_content", jsonSafe(reasoning));
+            }
+            Object finishReason = nestedValue(message, "finishReason");
+            if (finishReason == null) {
+                finishReason = nestedValue(message, "finish_reason");
+            }
+            if (finishReason != null) {
+                item.put("finish_reason", finishReason);
+            }
+            Object usage = nestedValue(message, "usageMetadata");
+            if (usage == null) {
+                usage = nestedValue(message, "usage_metadata");
+            }
+            if (usage != null) {
+                item.put("usage_metadata", jsonSafe(usage));
             }
             return item;
         }
@@ -202,6 +239,45 @@ public class Trajectory {
         fallback.put("role", "unknown");
         fallback.put("content", String.valueOf(message));
         return fallback;
+    }
+
+    private static Object toolCallToDict(Object call) {
+        if (call == null) {
+            return null;
+        }
+        if (call instanceof Map<?, ?>) {
+            return jsonSafe(call);
+        }
+        Object id = nestedValue(call, "id");
+        Object name = nestedValue(call, "name");
+        Object arguments = nestedValue(call, "arguments");
+        Object function = nestedValue(call, "function");
+        if (function != null) {
+            if (name == null) {
+                name = nestedValue(function, "name");
+            }
+            if (arguments == null) {
+                arguments = nestedValue(function, "arguments");
+            }
+        }
+        if (id == null && name == null && arguments == null) {
+            return jsonSafe(call);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (id != null) {
+            result.put("id", id);
+        }
+        Object type = nestedValue(call, "type");
+        if (type != null) {
+            result.put("type", type);
+        }
+        if (name != null) {
+            result.put("name", name);
+        }
+        if (arguments != null) {
+            result.put("arguments", arguments);
+        }
+        return result;
     }
 
     private static Object jsonSafe(Object value) {

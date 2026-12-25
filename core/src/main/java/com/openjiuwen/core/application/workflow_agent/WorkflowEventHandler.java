@@ -12,6 +12,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.controller.ControllerConfig;
 import com.openjiuwen.core.controller.modules.EventHandler;
 import com.openjiuwen.core.controller.modules.EventHandlerInput;
@@ -78,6 +79,12 @@ public class WorkflowEventHandler extends EventHandler {
         Intent intent = result.intent();
 
         Object displayContent = extractDisplayValue(event);
+        if (displayContent == null || displayContent instanceof String text && text.isEmpty()) {
+            String queryText = extractMultimodalQueryText(event);
+            if (!queryText.isEmpty()) {
+                displayContent = queryText;
+            }
+        }
         addUserMessage(displayContent, session);
 
         IntentType intentType = intent.getIntentType();
@@ -596,6 +603,17 @@ public class WorkflowEventHandler extends EventHandler {
         return false;
     }
 
+    private String extractMultimodalQueryText(Event event) {
+        if (!(event instanceof InputEvent inputEvent) || inputEvent.getInputData().isEmpty()) {
+            return "";
+        }
+        DataFrame firstData = inputEvent.getInputData().get(0);
+        if (!(firstData instanceof DataFrame.JsonDataFrame jsonDataFrame)) {
+            return "";
+        }
+        return ContextUtils.extractStructuredText(jsonDataFrame.data().get("query"));
+    }
+
     private Object extractDisplayValue(Event event) {
         if (!(event instanceof InputEvent inputEvent) || inputEvent.getInputData().isEmpty()) {
             return "";
@@ -609,6 +627,10 @@ public class WorkflowEventHandler extends EventHandler {
             if (query instanceof InteractiveInput interactiveInput) {
                 Iterator<Object> values = interactiveInput.getUserInputs().values().iterator();
                 return values.hasNext() ? values.next() : "";
+            }
+            String multimodalText = extractMultimodalQueryText(event);
+            if (!multimodalText.isEmpty()) {
+                return multimodalText;
             }
         }
         return "";

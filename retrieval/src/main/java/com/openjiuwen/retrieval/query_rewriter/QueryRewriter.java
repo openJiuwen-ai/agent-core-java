@@ -25,6 +25,7 @@ import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -137,7 +138,10 @@ public class QueryRewriter {
         }
         List<String> lines = new ArrayList<>(source.size());
         for (BaseMessage message : source) {
-            lines.add(message.getRole() + ": " + stringifyContent(message.getContent()));
+            if (ContextUtils.isSyntheticHistoryMessage(message)) {
+                continue;
+            }
+            lines.add(message.getRole() + ": " + plainContent(message.getContent()));
         }
         return String.join("\n", lines).trim();
     }
@@ -181,8 +185,11 @@ public class QueryRewriter {
 
         String promptTemplate = loadTemplate("intention_completion");
         List<BaseMessage> historyFull = safeMessages(context.getMessages(null, true));
+        long visibleHistoryCount = historyFull.stream()
+                .filter(message -> !ContextUtils.isSyntheticHistoryMessage(message))
+                .count();
 
-        if (historyFull.size() >= compressRange) {
+        if (visibleHistoryCount >= compressRange) {
             try {
                 Map<String, Object> compressedJson = compress(historyFull);
                 String historyText = writeJson(compressedJson);
@@ -196,7 +203,12 @@ public class QueryRewriter {
             }
         }
 
-        List<BaseMessage> historyForRewrite = safeMessages(context.getMessages(compressRange, true));
+        List<BaseMessage> visibleHistory = safeMessages(context.getMessages(null, true)).stream()
+                .filter(message -> !ContextUtils.isSyntheticHistoryMessage(message))
+                .toList();
+        int visibleStart = Math.max(0, visibleHistory.size() - compressRange);
+        List<BaseMessage> historyForRewrite = new ArrayList<>(
+                visibleHistory.subList(visibleStart, visibleHistory.size()));
         String historyText = msgToText(historyForRewrite);
         String completionPrompt = fillTemplate(
                 promptTemplate,
@@ -516,6 +528,16 @@ public class QueryRewriter {
 
     private static List<BaseMessage> safeMessages(List<BaseMessage> messages) {
         return messages == null ? List.of() : new ArrayList<>(messages);
+    }
+
+    private static String plainContent(Object content) {
+        if (content instanceof List<?> parts && ContextUtils.hasMediaParts(parts)) {
+            return ContextUtils.extractTextContent(content);
+        }
+        if (content instanceof Map<?, ?> map && ContextUtils.isTextOrMediaMap(map)) {
+            return ContextUtils.extractTextContent(content);
+        }
+        return stringifyContent(content);
     }
 
     private static String stringifyContent(Object content) {

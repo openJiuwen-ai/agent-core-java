@@ -26,7 +26,9 @@ public final class DeepAgentState {
     private TaskPlan taskPlan;
     private Map<String, Object> stopConditionState;
     private final List<String> pendingFollowUps;
+    private final List<String> pendingFollowUpOrigins;
     private PlanModeState planMode;
+    private String lastPolledFollowUpOrigin;
 
     public DeepAgentState() {
         this(0, null, null, List.of(), new PlanModeState());
@@ -43,6 +45,10 @@ public final class DeepAgentState {
         this.taskPlan = taskPlan;
         this.stopConditionState = stopConditionState == null ? null : new LinkedHashMap<>(stopConditionState);
         this.pendingFollowUps = pendingFollowUps == null ? new ArrayList<>() : new ArrayList<>(pendingFollowUps);
+        this.pendingFollowUpOrigins = new ArrayList<>();
+        for (int index = 0; index < this.pendingFollowUps.size(); index++) {
+            this.pendingFollowUpOrigins.add(null);
+        }
         this.planMode = planMode == null ? new PlanModeState() : planMode;
     }
 
@@ -81,6 +87,27 @@ public final class DeepAgentState {
         for (String followUp : followUps) {
             if (followUp != null && !followUp.isBlank()) {
                 pendingFollowUps.add(followUp);
+                pendingFollowUpOrigins.add(null);
+            }
+        }
+    }
+
+    /**
+     * Adds pending follow-ups together with parallel origin tags.
+     *
+     * @param followUps follow-up texts
+     * @param origins origin values parallel to {@code followUps}; missing entries become {@code null}
+     */
+    public void addPendingFollowUps(List<String> followUps, List<String> origins) {
+        if (followUps == null) {
+            return;
+        }
+        for (int index = 0; index < followUps.size(); index++) {
+            String followUp = followUps.get(index);
+            if (followUp != null && !followUp.isBlank()) {
+                pendingFollowUps.add(followUp);
+                String origin = origins != null && index < origins.size() ? origins.get(index) : null;
+                pendingFollowUpOrigins.add(origin);
             }
         }
     }
@@ -90,7 +117,20 @@ public final class DeepAgentState {
     }
 
     public String pollPendingFollowUp() {
-        return pendingFollowUps.isEmpty() ? null : pendingFollowUps.remove(0);
+        if (pendingFollowUps.isEmpty()) {
+            return null;
+        }
+        lastPolledFollowUpOrigin = pendingFollowUpOrigins.isEmpty() ? null : pendingFollowUpOrigins.remove(0);
+        return pendingFollowUps.remove(0);
+    }
+
+    /**
+     * Returns the origin tag of the most recently polled follow-up.
+     *
+     * @return origin constant, or {@code null} for genuine user input
+     */
+    public String getLastPolledFollowUpOrigin() {
+        return lastPolledFollowUpOrigin;
     }
 
     public PlanModeState getPlanMode() {
@@ -107,6 +147,9 @@ public final class DeepAgentState {
         map.put("task_plan", taskPlan == null ? null : taskPlan.toMap());
         map.put("stop_condition_state", stopConditionState == null ? null : new LinkedHashMap<>(stopConditionState));
         map.put("pending_follow_ups", new ArrayList<>(pendingFollowUps));
+        if (!pendingFollowUpOrigins.isEmpty()) {
+            map.put("pending_follow_up_origins", new ArrayList<>(pendingFollowUpOrigins));
+        }
         map.put("plan_mode", planMode.toMap());
         return map;
     }
@@ -140,13 +183,25 @@ public final class DeepAgentState {
             }
         }
         PlanModeState modeState = PlanModeState.fromMap(castMap(data.get("plan_mode")));
-        return new DeepAgentState(
+        DeepAgentState restored = new DeepAgentState(
                 intValue(data.get("iteration"), 0),
                 plan,
                 stopState,
                 followUps,
                 modeState
         );
+        Object rawOrigins = data.get("pending_follow_up_origins");
+        if (rawOrigins instanceof Iterable<?> values) {
+            List<String> origins = new ArrayList<>();
+            for (Object value : values) {
+                origins.add(value == null ? null : String.valueOf(value));
+            }
+            restored.pendingFollowUpOrigins.clear();
+            for (int index = 0; index < restored.pendingFollowUps.size(); index++) {
+                restored.pendingFollowUpOrigins.add(index < origins.size() ? origins.get(index) : null);
+            }
+        }
+        return restored;
     }
 
     private static Map<String, Object> castMap(Object value) {

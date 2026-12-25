@@ -14,6 +14,7 @@ import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.runner.base.Result;
 import com.openjiuwen.core.runner.resourcemanager.ResourceManagerBase;
 import com.openjiuwen.core.foundation.llm.Model;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.UsageMetadata;
@@ -2033,6 +2034,17 @@ public class DeepAgent implements AutoCloseable {
      * Auto-generated for codecheck compliance.
      */
     public void isFollowUp(String message, AgentSessionApi session) {
+        isFollowUp(message, session, null);
+    }
+
+    /**
+     * Enqueue a follow-up message with an explicit message-origin tag.
+     *
+     * @param message follow-up message text
+     * @param session target session, may be {@code null}
+     * @param origin origin constant, or {@code null} for genuine user input
+     */
+    public void isFollowUp(String message, AgentSessionApi session, String origin) {
         if (message == null || message.isBlank()) {
             return;
         }
@@ -2043,7 +2055,7 @@ public class DeepAgent implements AutoCloseable {
         String sessionId = session != null && session.getSessionId() != null
                 ? session.getSessionId()
                 : TaskLoopController.DEFAULT_SESSION_ID;
-        controller.enqueueFollowUp(sessionId, message);
+        controller.enqueueFollowUp(sessionId, message, origin);
     }
 
     /**
@@ -2437,10 +2449,12 @@ public class DeepAgent implements AutoCloseable {
 
     private Object prepareRoundQuery(TaskLoopRun run) {
         DeepAgentState loopState = loadState(run.session);
-        loopState.addPendingFollowUps(loopController.drainFollowUp(run.sessionId));
+        var followUpSnapshot = loopController.drainFollowUpSnapshot(run.sessionId);
+        loopState.addPendingFollowUps(followUpSnapshot.messages(), followUpSnapshot.origins());
         // First outer round always runs the invoke query; follow-ups apply from round 2+.
         if (!run.rounds.isEmpty() && loopState.hasPendingFollowUps()) {
             run.currentQuery = loopState.pollPendingFollowUp();
+            run.currentOrigin = loopState.getLastPolledFollowUpOrigin();
             run.isFollowUp = true;
         }
         saveState(run.session, loopState);
@@ -2452,12 +2466,13 @@ public class DeepAgent implements AutoCloseable {
 
     private Map<String, Object> executeTaskLoopRound(TaskLoopRun run, Object roundQuery) {
         Map<String, Object> roundResult = new LinkedHashMap<>(executeCoreLoopRound(
-                roundQuery,
-                run.isFollowUp,
-                run.session,
-                Boolean.TRUE.equals(run.normalized.get("_collect_inner_stream")),
-                run.normalized
-        ));
+                new CoreLoopRoundRequest(
+                        roundQuery,
+                        run.isFollowUp,
+                        run.session,
+                        Boolean.TRUE.equals(run.normalized.get("_collect_inner_stream")),
+                        run.normalized,
+                        run.currentOrigin)));
         recordForwardedAnswer(roundResult, run.lastRoundForwardedAnswer);
         roundResult.put("query", run.currentQuery);
         if (!Objects.equals(roundQuery, run.currentQuery)) {
@@ -2498,13 +2513,15 @@ public class DeepAgent implements AutoCloseable {
 
     private boolean advanceTaskLoop(TaskLoopRun run) {
         DeepAgentState loopState = loadState(run.session);
-        loopState.addPendingFollowUps(loopController.drainFollowUp(run.sessionId));
+        var nextFollowUps = loopController.drainFollowUpSnapshot(run.sessionId);
+        loopState.addPendingFollowUps(nextFollowUps.messages(), nextFollowUps.origins());
         saveState(run.session, loopState);
         if (loopController.hasFollowUp() || loopState.hasPendingFollowUps()) {
             return true;
         }
         if (hasRemainingTasks(run.session)) {
             run.currentQuery = run.baseQuery;
+            run.currentOrigin = run.baseOrigin;
             run.isFollowUp = false;
             return true;
         }
@@ -2636,11 +2653,21 @@ public class DeepAgent implements AutoCloseable {
         }
     }
 
-    private Map<String, Object> executeCoreLoopRound(Object query,
-                                                     boolean isFollowUp,
-                                                     AgentSessionApi session,
-                                                     boolean isCollectInnerStream,
-                                                     Map<String, Object> outerInputs) {
+    private record CoreLoopRoundRequest(Object query,
+                                        boolean isFollowUp,
+                                        AgentSessionApi session,
+                                        boolean isCollectInnerStream,
+                                        Map<String, Object> outerInputs,
+                                        String messageOrigin) {
+    }
+
+    private Map<String, Object> executeCoreLoopRound(CoreLoopRoundRequest request) {
+        Object query = request.query();
+        boolean isFollowUp = request.isFollowUp();
+        AgentSessionApi session = request.session();
+        boolean isCollectInnerStream = request.isCollectInnerStream();
+        Map<String, Object> outerInputs = request.outerInputs();
+        String messageOrigin = request.messageOrigin();
         InputEvent event = query instanceof String || query instanceof InputEvent
                 ? InputEvent.fromUserInput(query)
                 : InputEvent.fromUserInput(Map.of(
@@ -2664,10 +2691,14 @@ public class DeepAgent implements AutoCloseable {
             for (Map.Entry<String, Object> entry : outerInputs.entrySet()) {
                 String key = entry.getKey();
                 if (!"query".equals(key) && !"conversation_id".equals(key)
-                        && !"_collect_inner_stream".equals(key) && entry.getValue() != null) {
+                        && !"_collect_inner_stream".equals(key)
+                        && !ContextMessageOrigin.METADATA_KEY.equals(key) && entry.getValue() != null) {
                     invokeExtras.put(key, entry.getValue());
                 }
             }
+        }
+        if (messageOrigin != null && !messageOrigin.isBlank()) {
+            invokeExtras.put(ContextMessageOrigin.METADATA_KEY, messageOrigin);
         }
         if (!invokeExtras.isEmpty()) {
             metadata.put("_invoke_extras", invokeExtras);
@@ -4707,9 +4738,13 @@ public class DeepAgent implements AutoCloseable {
 
         private final Object baseQuery;
 
+        private final String baseOrigin;
+
         private final AtomicBoolean lastRoundForwardedAnswer;
 
         private Object currentQuery;
+
+        private String currentOrigin;
 
         private boolean isFollowUp;
 
@@ -4721,6 +4756,9 @@ public class DeepAgent implements AutoCloseable {
             this.coordinator = coordinator;
             this.baseQuery = normalized.getOrDefault("query", "");
             this.currentQuery = this.baseQuery;
+            this.baseOrigin = normalized.get(ContextMessageOrigin.METADATA_KEY) instanceof String originText
+                    && !originText.isBlank() ? originText : null;
+            this.currentOrigin = this.baseOrigin;
             this.lastRoundForwardedAnswer = lastRoundForwardedAnswer;
         }
     }

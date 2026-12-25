@@ -58,9 +58,11 @@ class ReasoningBankUpdateOpsTest {
 
         assertThat(ReasoningBankUpdateUtils.messagesToText(messages))
                 .isEqualTo("SYSTEM:\nrules\nUSER:\nquestion\nASSISTANT:\nanswer");
-        assertThatThrownBy(() -> ReasoningBankUpdateUtils.messagesToText(List.of(Map.of("role", "tool", "content", "x"))))
+        assertThat(ReasoningBankUpdateUtils.messagesToText(List.of(Map.of("role", "tool", "content", "x"))))
+                .isEqualTo("OBSERVATION:\nx");
+        assertThatThrownBy(() -> ReasoningBankUpdateUtils.messagesToText(List.of(Map.of("role", "unknown", "content", "x"))))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Unknown message role tool");
+                .hasMessageContaining("Unknown message role unknown");
     }
 
     @Test

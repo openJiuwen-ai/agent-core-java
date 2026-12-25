@@ -175,20 +175,35 @@ public class JudgeEvaluator {
         if (content instanceof String text) {
             return text;
         }
+        if (content instanceof Map<?, ?> map) {
+            return textPartText(map).trim();
+        }
         if (content instanceof List<?> list) {
             StringBuilder builder = new StringBuilder();
             for (Object item : list) {
-                if (item instanceof Map<?, ?> map && "text".equals(String.valueOf(map.get("type")))) {
+                if (item instanceof Map<?, ?> map) {
+                    String text = textPartText(map);
+                    if (text.isEmpty()) {
+                        continue;
+                    }
                     if (!builder.isEmpty()) {
                         builder.append(' ');
                     }
-                    Object textValue = map.get("text");
-                    builder.append(textValue != null ? String.valueOf(textValue) : "");
+                    builder.append(text);
                 }
             }
             return builder.toString().trim();
         }
         return content == null ? "" : String.valueOf(content);
+    }
+
+    private static String textPartText(Map<?, ?> map) {
+        Object type = map.get("type");
+        if (type != null && !"text".equals(String.valueOf(type)) && !"input_text".equals(String.valueOf(type))) {
+            return "";
+        }
+        Object textValue = map.get("text");
+        return textValue != null ? String.valueOf(textValue) : "";
     }
 
     @SuppressWarnings("unchecked")

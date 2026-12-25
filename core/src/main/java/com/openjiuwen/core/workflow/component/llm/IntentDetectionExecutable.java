@@ -17,6 +17,8 @@ import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.workflow.BranchRouter;
 import com.openjiuwen.core.workflow.ComponentExecutable;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -179,13 +181,23 @@ public class IntentDetectionExecutable extends ComponentExecutable {
         Map<String, String> roleMap = "en".equals(config.getAcceptLanguage()) ? ROLE_MAP_EN : ROLE_MAP_ZH;
         StringBuilder sb = new StringBuilder();
         int maxTurn = config.getChatHistoryMaxTurn();
-        int start = Math.max(0, chatHistory.size() - maxTurn);
-        for (int i = start; i < chatHistory.size(); i++) {
-            BaseMessage msg = chatHistory.get(i);
+        List<BaseMessage> visible = new ArrayList<>();
+        for (BaseMessage message : chatHistory) {
+            if ((ContextUtils.isSyntheticUserMessage(message)
+                    || ("assistant".equals(message.getRole()) && ContextMessageOrigin.isSynthetic(message)))
+                    && !ContextMessageOrigin.WORKFLOW_INSTRUCTION.equals(
+                            ContextMessageOrigin.origin(message))) {
+                continue;
+            }
+            visible.add(message);
+        }
+        int start = Math.max(0, visible.size() - maxTurn);
+        for (int i = start; i < visible.size(); i++) {
+            BaseMessage msg = visible.get(i);
             String role = msg.getRole();
             if (roleMap.containsKey(role)) {
                 sb.append(roleMap.get(role)).append(": ")
-                        .append(msg.getContent() != null ? msg.getContent().toString() : "")
+                        .append(ContextUtils.extractTextContent(msg.getContent()))
                         .append("\n");
             }
         }
@@ -219,7 +231,9 @@ public class IntentDetectionExecutable extends ComponentExecutable {
         }
         String query = IntentDetectionInput.fromMap(inputs).getQuery();
         if (query != null && !query.isEmpty()) {
-            context.addMessages(List.of(new UserMessage(query))).toCompletableFuture().join();
+            context.addMessages(List.of(ContextMessageOrigin.markSynthetic(
+                    new UserMessage(query), ContextMessageOrigin.WORKFLOW_INSTRUCTION)))
+                    .toCompletableFuture().join();
         }
     }
 
@@ -227,7 +241,9 @@ public class IntentDetectionExecutable extends ComponentExecutable {
         if (!config.isEnableHistory() || context == null || content == null || content.isEmpty()) {
             return;
         }
-        context.addMessages(List.of(new AssistantMessage(content))).toCompletableFuture().join();
+        context.addMessages(List.of(ContextMessageOrigin.markSynthetic(
+                new AssistantMessage(content), ContextMessageOrigin.WORKFLOW_INSTRUCTION)))
+                .toCompletableFuture().join();
     }
 
     private Map<String, Object> parseDetectionResult(String llmOutput) {

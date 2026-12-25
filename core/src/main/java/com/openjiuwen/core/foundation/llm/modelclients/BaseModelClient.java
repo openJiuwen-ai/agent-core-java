@@ -9,6 +9,7 @@ import com.openjiuwen.core.common.exception.ErrorHelper;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.security.UserConfig;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.output_parsers.BaseOutputParser;
@@ -268,10 +269,11 @@ public abstract class BaseModelClient implements Model.ModelClient {
             msgDict.put("role", msg.getRole());
             msgDict.put("content", msg.getContent());
 
-            if (msg instanceof AssistantMessage assistantMessage
-                    && assistantMessage.getToolCalls() != null
-                    && !assistantMessage.getToolCalls().isEmpty()) {
-                appendAssistantToolCalls(msgDict, assistantMessage, config);
+            if (msg instanceof AssistantMessage assistantMessage) {
+                List<Object> toolCalls = ContextUtils.extractToolCalls(assistantMessage);
+                if (!toolCalls.isEmpty()) {
+                    appendAssistantToolCalls(msgDict, assistantMessage, toolCalls, config);
+                }
             }
             if (msg instanceof ToolMessage toolMessage) {
                 msgDict.put("tool_call_id", toolMessage.getToolCallId());
@@ -289,20 +291,33 @@ public abstract class BaseModelClient implements Model.ModelClient {
      * @param config client configuration, nullable
      */
     private static void appendAssistantToolCalls(Map<String, Object> msgDict, AssistantMessage assistantMessage,
-                                                 ModelClientConfig config) {
+                                                 List<Object> toolCalls, ModelClientConfig config) {
         List<Map<String, Object>> toolCallsList = new ArrayList<>();
-        for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-            Map<String, Object> function = new LinkedHashMap<>();
-            function.put("name", toolCall.getName());
-            function.put("arguments", toolCall.getArguments());
-
+        for (Object candidate : toolCalls) {
             Map<String, Object> toolCallMap = new LinkedHashMap<>();
-            toolCallMap.put("id", toolCall.getId());
-            toolCallMap.put("type", toolCall.getType());
-            toolCallMap.put("function", function);
+            if (candidate instanceof ToolCall toolCall) {
+                Map<String, Object> function = new LinkedHashMap<>();
+                function.put("name", toolCall.getName());
+                function.put("arguments", toolCall.getArguments());
+                toolCallMap.put("id", toolCall.getId());
+                toolCallMap.put("type", toolCall.getType());
+                toolCallMap.put("function", function);
+            } else if (candidate instanceof Map<?, ?> rawCall) {
+                Map<String, Object> function = new LinkedHashMap<>();
+                function.put("name", ContextUtils.extractToolName(candidate).orElse(null));
+                function.put("arguments", ContextUtils.extractToolArguments(candidate).orElse(null));
+                toolCallMap.put("id", ContextUtils.extractToolCallId(candidate));
+                Object type = rawCall.get("type");
+                toolCallMap.put("type", type == null ? "function" : String.valueOf(type));
+                toolCallMap.put("function", function);
+            } else {
+                continue;
+            }
             toolCallsList.add(toolCallMap);
         }
-        msgDict.put("tool_calls", toolCallsList);
+        if (!toolCallsList.isEmpty()) {
+            msgDict.put("tool_calls", toolCallsList);
+        }
         boolean shouldExcludeHistoryReasoning =
                 config != null && config.shouldExcludeHistoryReasoningContent();
         if (!shouldExcludeHistoryReasoning && isPythonTruthy(assistantMessage.getReasoningContent())) {

@@ -24,6 +24,8 @@ import com.openjiuwen.core.foundation.prompt.PromptTemplate;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.stream.OutputSchema;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -90,10 +92,13 @@ public final class MessageHandlerUtils {
     }
 
     public static List<Task> parseLlmOutput(BaseMessage response, AgentConfigView config) {
-        if (response instanceof AssistantMessage assistantMessage) {
-            return createTasksFromToolCalls(assistantMessage.getToolCalls(), config);
+        List<Object> rawToolCalls = ContextUtils.extractToolCalls(response);
+        if (rawToolCalls.isEmpty()) {
+            return createTasksFromToolCalls(List.of(), config);
         }
-        return createTasksFromToolCalls(List.of(), config);
+        AssistantMessage normalized = new AssistantMessage();
+        normalized.setToolCallsRaw(rawToolCalls);
+        return createTasksFromToolCalls(normalized.getToolCalls(), config);
     }
 
     public static List<Task> createTasksFromToolCalls(List<ToolCall> toolCalls, AgentConfigView config) {
@@ -197,7 +202,7 @@ public final class MessageHandlerUtils {
             LOG.info("Skipping user message - post-tool-call request");
             return false;
         }
-        if ("user".equals(lastMessage.getRole()) && Objects.equals(lastMessage.getContent(), query)) {
+        if (ContextUtils.isRealUserMessage(lastMessage) && Objects.equals(lastMessage.getContent(), query)) {
             LOG.info("Skipping duplicate user message");
             return false;
         }
@@ -213,9 +218,9 @@ public final class MessageHandlerUtils {
         if (agentContext == null) {
             return CompletableFuture.completedFuture(null);
         }
-        UserMessage userMessage = UserMessage.builder()
+        UserMessage userMessage = ContextMessageOrigin.markRealUser(UserMessage.builder()
                 .content(query)
-                .build();
+                .build());
         CompletionStage<List<BaseMessage>> added = agentContext.addMessages(userMessage);
         if (UserConfig.isSensitive()) {
             LOG.info("Added user message");
@@ -322,8 +327,17 @@ public final class MessageHandlerUtils {
         if (agentContext == null) {
             return List.of();
         }
-        List<BaseMessage> chatHistory = agentContext.getMessages(null, true);
-        if (chatHistory == null || chatHistory.isEmpty()) {
+        List<BaseMessage> rawHistory = agentContext.getMessages(null, true);
+        if (rawHistory == null || rawHistory.isEmpty()) {
+            return List.of();
+        }
+        List<BaseMessage> chatHistory = new ArrayList<>();
+        for (BaseMessage message : rawHistory) {
+            if (!ContextUtils.isSyntheticUserMessage(message)) {
+                chatHistory.add(message);
+            }
+        }
+        if (chatHistory.isEmpty()) {
             return List.of();
         }
         int start = pythonSliceStart(chatHistory.size(), -2 * chatHistoryMaxTurn);

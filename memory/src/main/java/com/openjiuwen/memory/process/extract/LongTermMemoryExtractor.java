@@ -17,6 +17,7 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.memory.config.MemoryScopeConfig;
 import com.openjiuwen.memory.prompts.PromptApplier;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
@@ -136,10 +137,11 @@ public final class LongTermMemoryExtractor {
             return;
         }
         for (BaseMessage message : messages) {
-            String name = message.getName() == null ? message.getRole() : message.getName();
-            String line = name + ": " + message.getContentAsString() + "\n";
+            String defaultName = ContextUtils.isSyntheticUserMessage(message) ? "context" : message.getRole();
+            String name = message.getName() == null ? defaultName : message.getName();
+            String line = name + ": " + ContextUtils.extractTextContent(message.getContent()) + "\n";
             referenceStr.append(line);
-            if (collectUserMessages && "user".equals(message.getRole())) {
+            if (collectUserMessages && ContextUtils.isRealUserMessage(message)) {
                 inputMsgStr.append(line);
             }
         }

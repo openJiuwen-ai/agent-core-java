@@ -10,6 +10,8 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -144,16 +146,45 @@ public class SecurityRail extends AgentRail {
     private static String extractModelText(ModelCallInputs inputs) {
         StringBuilder builder = new StringBuilder();
         for (Object message : inputs.getMessages()) {
-            if (message instanceof Map<?, ?> map) {
-                Object content = map.get("content");
-                if (content instanceof String text) {
-                    builder.append(text).append('\n');
-                }
+            if (message instanceof BaseMessage baseMessage) {
+                appendContentText(builder, baseMessage.getContent());
+            } else if (message instanceof Map<?, ?> map) {
+                appendContentText(builder, map.get("content"));
             } else if (message instanceof String text) {
                 builder.append(text).append('\n');
             }
         }
         return builder.toString();
+    }
+
+    private static void appendContentText(StringBuilder builder, Object content) {
+        if (content instanceof String text) {
+            builder.append(text).append('\n');
+            return;
+        }
+        if (content instanceof Map<?, ?> partMap) {
+            appendPartText(builder, partMap);
+            return;
+        }
+        if (content instanceof List<?> parts) {
+            for (Object part : parts) {
+                if (part instanceof Map<?, ?> partMap) {
+                    appendPartText(builder, partMap);
+                } else if (part instanceof String text) {
+                    builder.append(text).append('\n');
+                }
+            }
+        }
+    }
+
+    private static void appendPartText(StringBuilder builder, Map<?, ?> partMap) {
+        Object type = partMap.get("type");
+        if (type != null && !"text".equals(String.valueOf(type)) && !"input_text".equals(String.valueOf(type))) {
+            return;
+        }
+        if (partMap.get("text") instanceof String text) {
+            builder.append(text).append('\n');
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -180,11 +211,8 @@ public class SecurityRail extends AgentRail {
     }
 
     private static String toolCallId(ToolCallInputs inputs) {
-        Object toolCall = inputs.getToolCall();
-        if (toolCall instanceof Map<?, ?> map && map.get("id") != null) {
-            return String.valueOf(map.get("id"));
-        }
-        return "";
+        String id = ContextUtils.extractToolCallId(inputs.getToolCall());
+        return id == null ? "" : id;
     }
 
     private static String stringValue(Object value) {

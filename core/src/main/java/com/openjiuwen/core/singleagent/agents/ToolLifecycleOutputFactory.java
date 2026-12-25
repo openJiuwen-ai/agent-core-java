@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.singleagent.agents;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.session.stream.OutputSchema;
@@ -106,7 +107,8 @@ final class ToolLifecycleOutputFactory {
     private static String toolMessageContent(AbilityManager.ExecutionResult result) {
         ToolMessage toolMessage = result != null ? result.toolMessage() : null;
         Object content = toolMessage != null ? toolMessage.getContent() : null;
-        return content == null ? "" : String.valueOf(content);
+        return content == null ? ""
+                : ContextUtils.extractTextContent(content);
     }
 
     private static String stringify(Object value) {

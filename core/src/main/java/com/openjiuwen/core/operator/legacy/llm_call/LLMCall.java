@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.operator.legacy.llm_call;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
@@ -11,6 +12,7 @@ import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.prompt.PromptTemplate;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
@@ -20,6 +22,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -209,14 +212,38 @@ public class LLMCall {
         String role = String.valueOf(map.getOrDefault("role", "user"));
         Object content = map.getOrDefault("content", "");
         String name = map.get("name") == null ? null : String.valueOf(map.get("name"));
+        String textContent = ContextUtils.extractTextContent(content);
         BaseMessage message;
         if ("system".equals(role)) {
-            message = new SystemMessage(String.valueOf(content), name);
+            message = new SystemMessage(textContent, name);
         } else if ("user".equals(role)) {
-            message = new UserMessage(String.valueOf(content), name);
+            message = new UserMessage(textContent, name);
+        } else if ("assistant".equals(role)) {
+            AssistantMessage assistant = new AssistantMessage();
+            assistant.setContent(content);
+            assistant.setName(name);
+            Object toolCalls = map.containsKey("tool_calls") ? map.get("tool_calls") : map.get("toolCalls");
+            if (toolCalls == null) {
+                toolCalls = map.get("tool_call");
+            }
+            if (toolCalls instanceof List<?> calls) {
+                assistant.setToolCallsRaw(calls);
+            } else if (toolCalls instanceof Map<?, ?> singleCall) {
+                assistant.setToolCallsRaw(List.of(singleCall));
+            }
+            message = assistant;
+        } else if ("tool".equals(role)) {
+            String toolCallId = Objects.toString(map.get("tool_call_id"),
+                    Objects.toString(map.get("toolCallId"), null));
+            message = new ToolMessage(textContent, toolCallId, name);
         } else {
             message = new BaseMessage(role, content);
             message.setName(name);
+        }
+        if (map.get("metadata") instanceof Map<?, ?> metadataMap) {
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadataMap.forEach((key, metadataValue) -> metadata.put(String.valueOf(key), metadataValue));
+            message.setMetadata(metadata);
         }
         return message;
     }

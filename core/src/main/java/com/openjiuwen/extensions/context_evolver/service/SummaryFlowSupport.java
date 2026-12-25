@@ -5,6 +5,7 @@
 package com.openjiuwen.extensions.context_evolver.service;
 
 import com.openjiuwen.extensions.context_evolver.summary.task.reme.ReMeUtils;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.List;
 import java.util.Locale;
@@ -140,8 +141,12 @@ final class SummaryFlowSupport {
     private static String normalizeTrajectoryMap(Map<?, ?> map) {
         StringBuilder builder = new StringBuilder();
         if (map.containsKey("role") && map.containsKey("content")) {
-            String role = String.valueOf(map.get("role")).toUpperCase(Locale.ROOT);
-            appendLine(builder, role, map.get("content"));
+            String rawRole = String.valueOf(map.get("role"));
+            String role = rawRole.toUpperCase(Locale.ROOT);
+            if ("user".equals(rawRole) && ContextUtils.isSyntheticUserMap(map)) {
+                role = "CONTEXT";
+            }
+            appendLine(builder, role, extractText(map.get("content")));
             return builder.toString().trim();
         }
 
@@ -152,6 +157,13 @@ final class SummaryFlowSupport {
             return builder.toString().trim();
         }
         return compact(String.valueOf(map));
+    }
+
+    private static Object extractText(Object content) {
+        if (content instanceof List<?> || content instanceof Map<?, ?>) {
+            return ContextUtils.extractTextContent(content);
+        }
+        return content;
     }
 
     private static void appendLine(StringBuilder builder, String prefix, Object value) {

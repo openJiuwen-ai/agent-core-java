@@ -4,12 +4,15 @@
 
 package com.openjiuwen.harness.rails.memory;
 
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.memory.external.MemoryProvider;
 import com.openjiuwen.core.singleagent.rail.RunKind;
 import com.openjiuwen.harness.prompts.sections.ExternalMemorySection;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.rails.CallbackContext;
 import com.openjiuwen.harness.rails.DeepAgentRail;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -165,6 +168,11 @@ public class ExternalMemoryRail extends DeepAgentRail {
     }
 
     public static String resolveUserTextForMemory(CallbackContext ctx) {
+        Object origin = ctx.get(ContextMessageOrigin.METADATA_KEY);
+        if (origin != null && !ContextMessageOrigin.REAL_USER
+                .equals(String.valueOf(origin))) {
+            return "";
+        }
         Object query = ctx.get("query");
         if (query instanceof String text && !text.trim().isEmpty()) {
             return text.trim();
@@ -174,24 +182,23 @@ public class ExternalMemoryRail extends DeepAgentRail {
         List<?> reversed = new ArrayList<>(messages);
         Collections.reverse(reversed);
         for (Object message : reversed) {
-            if (!"user".equals(messageValue(message, "role"))) {
+            if (message instanceof BaseMessage baseMessage) {
+                if (!ContextUtils.isRealUserMessage(baseMessage)) {
+                    continue;
+                }
+                String text = ContextUtils.extractTextContent(baseMessage.getContent()).trim();
+                if (!text.isEmpty()) {
+                    return text;
+                }
+                continue;
+            }
+            if (!"user".equals(messageValue(message, "role")) || isSyntheticUserMessage(message)) {
                 continue;
             }
             Object content = rawMessageValue(message, "content");
-            if (content instanceof String contentText && !contentText.trim().isEmpty()) {
-                return contentText.trim();
-            }
-            List<String> textParts = new ArrayList<>();
-            for (Object part : toList(content)) {
-                if ("text".equals(messageValue(part, "type"))) {
-                    Object text = rawMessageValue(part, "text");
-                    if (text instanceof String partText && !partText.trim().isEmpty()) {
-                        textParts.add(partText.trim());
-                    }
-                }
-            }
-            if (!textParts.isEmpty()) {
-                return String.join(" ", textParts).trim();
+            String contentText = ContextUtils.extractTextContent(content).trim();
+            if (!contentText.isEmpty()) {
+                return contentText;
             }
         }
         return "";
@@ -236,6 +243,14 @@ public class ExternalMemoryRail extends DeepAgentRail {
 
     private static List<?> toList(Object value) {
         return value instanceof List<?> list ? list : List.of();
+    }
+
+    private static boolean isSyntheticUserMessage(Object message) {
+        Object content = rawMessageValue(message, "content");
+        return ContextUtils.isSyntheticUserPayload(
+                messageValue(message, "name"),
+                rawMessageValue(message, "metadata"),
+                content instanceof String text ? text : ContextUtils.extractTextContent(content));
     }
 
     private static String messageValue(Object message, String key) {

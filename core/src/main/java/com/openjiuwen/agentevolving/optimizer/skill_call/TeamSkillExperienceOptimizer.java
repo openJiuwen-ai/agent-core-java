@@ -29,6 +29,7 @@ import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.operator.Operator;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1037,7 +1038,7 @@ public class TeamSkillExperienceOptimizer extends BaseOptimizer {
         if (response == null || response.getContent() == null) {
             return "";
         }
-        return String.valueOf(response.getContent());
+        return ContextUtils.extractTextContent(response.getContent());
     }
 
     private static String stringValue(Object value) {

@@ -41,6 +41,7 @@ import com.openjiuwen.core.singleagent.prompts.PromptSection;
 import com.openjiuwen.core.singleagent.prompts.SystemPromptBuilder;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -617,7 +618,7 @@ public class ContextProcessorRail extends AgentRail {
 
     private static List<BaseMessage> repairToolContext(List<BaseMessage> messages) {
         List<BaseMessage> repaired = new ArrayList<>();
-        Map<String, ToolCall> pendingToolCalls = new LinkedHashMap<>();
+        Map<String, Object> pendingToolCalls = new LinkedHashMap<>();
         for (BaseMessage message : messages) {
             if (message instanceof ToolMessage toolMessage) {
                 pendingToolCalls.remove(Objects.toString(toolMessage.getToolCallId(), ""));
@@ -628,10 +629,9 @@ public class ContextProcessorRail extends AgentRail {
             if (message instanceof AssistantMessage assistantMessage) {
                 sanitizeToolCalls(assistantMessage);
                 repaired.add(assistantMessage);
-                if (assistantMessage.getToolCalls() != null) {
-                    for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-                        pendingToolCalls.put(Objects.toString(toolCall.getId(), ""), toolCall);
-                    }
+                for (Object toolCall : ContextUtils.extractToolCalls(assistantMessage)) {
+                    String id = ContextUtils.extractToolCallId(toolCall);
+                    pendingToolCalls.put(id == null ? "" : id, toolCall);
                 }
                 continue;
             }
@@ -642,15 +642,41 @@ public class ContextProcessorRail extends AgentRail {
     }
 
     private static void sanitizeToolCalls(AssistantMessage assistantMessage) {
-        if (assistantMessage.getToolCalls() == null) {
-            return;
-        }
-        for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-            toolCall.setArguments(ensureJsonArguments(toolCall.getArguments()));
+        for (Object candidate : ContextUtils.extractToolCalls(assistantMessage)) {
+            if (candidate instanceof ToolCall toolCall) {
+                toolCall.setArguments(ensureJsonArguments(toolCall.getArguments()));
+            } else if (candidate instanceof Map<?, ?> rawCall) {
+                sanitizeToolCallMap(rawCall);
+            }
         }
     }
 
-    private static void flushMissingToolMessages(List<BaseMessage> repaired, Map<String, ToolCall> pendingToolCalls) {
+    private static void sanitizeToolCallMap(Map<?, ?> rawCall) {
+        sanitizeArgumentsField(rawCall, "arguments");
+        Object function = rawCall.get("function");
+        if (function instanceof Map<?, ?> functionMap) {
+            sanitizeArgumentsField(functionMap, "arguments");
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void sanitizeArgumentsField(Map<?, ?> target, String key) {
+        Object rawArguments = target.get(key);
+        if (!(rawArguments instanceof String arguments)) {
+            return;
+        }
+        String fixed = ensureJsonArguments(arguments);
+        if (fixed.equals(arguments)) {
+            return;
+        }
+        try {
+            ((Map) target).put(key, fixed);
+        } catch (UnsupportedOperationException ignored) {
+            // Immutable tool-call maps keep their original payload; nothing safe to rewrite.
+        }
+    }
+
+    private static void flushMissingToolMessages(List<BaseMessage> repaired, Map<String, Object> pendingToolCalls) {
         for (String toolCallId : new ArrayList<>(pendingToolCalls.keySet())) {
             repaired.add(new ToolMessage("[Tool execution interrupted]", toolCallId));
         }

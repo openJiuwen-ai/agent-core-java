@@ -45,6 +45,8 @@ import com.openjiuwen.core.singleagent.legacy.schema.WorkflowSchema;
 import com.openjiuwen.core.workflow.Workflow;
 import com.openjiuwen.core.workflow.WorkflowExecutionState;
 import com.openjiuwen.core.workflow.WorkflowKeys;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -885,9 +887,12 @@ public class WorkflowController {
         }
         StringBuilder history = new StringBuilder();
         for (BaseMessage message : context.getMessages()) {
-            if ("user".equals(message.getRole()) || "assistant".equals(message.getRole())) {
-                history.append("user".equals(message.getRole()) ? "用户: " : "助手: ")
-                        .append(message.getContentAsString()).append('\n');
+            boolean realUser = ContextUtils.isRealUserMessage(message);
+            boolean realAssistant = "assistant".equals(message.getRole())
+                    && !ContextMessageOrigin.isSynthetic(message);
+            if (realUser || realAssistant) {
+                history.append(realUser ? "用户: " : "助手: ")
+                        .append(ContextUtils.extractTextContent(message.getContent())).append('\n');
             }
         }
         return history.toString();

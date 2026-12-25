@@ -104,7 +104,7 @@ public final class SkillBranchPreviousSteps {
             if ("image_url".equals(type)) {
                 continue;
             }
-            if ("text".equals(type)) {
+            if (type == null || "text".equals(type) || "input_text".equals(type)) {
                 Object text = readField(block, "text");
                 if (text instanceof String value && !value.strip().isEmpty()) {
                     parts.add(value);
@@ -116,14 +116,30 @@ public final class SkillBranchPreviousSteps {
 
     private static String formatToolCalls(Object msg) {
         Object toolCalls = readField(msg, "tool_calls");
-        if (!(toolCalls instanceof List<?> list) || list.isEmpty()) {
+        if (toolCalls == null) {
+            toolCalls = readField(msg, "toolCall");
+        }
+        if (toolCalls == null) {
+            toolCalls = readField(msg, "tool_call");
+        }
+        if (toolCalls == null) {
             return "";
         }
+        List<?> list = toolCalls instanceof List<?> values ? values : List.of(toolCalls);
 
         List<String> lines = new ArrayList<>();
         for (Object toolCall : list) {
             String name = stringValue(readField(toolCall, "name"));
             Object arguments = readField(toolCall, "arguments");
+            Object function = readField(toolCall, "function");
+            if (function != null) {
+                if (name.isEmpty()) {
+                    name = stringValue(readField(function, "name"));
+                }
+                if (arguments == null) {
+                    arguments = readField(function, "arguments");
+                }
+            }
             if (name.isEmpty()) {
                 continue;
             }

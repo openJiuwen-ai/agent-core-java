@@ -12,6 +12,7 @@ import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.store.BaseDbStore;
 import com.openjiuwen.core.foundation.store.BaseKVStore;
@@ -265,7 +266,7 @@ public class OpenJiuwenMemoryProvider extends MemoryProvider {
             String runtimeSessionId = stringOrDefault(safeKwargs.get("session_id"), sessionId);
             List<BaseMessage> messages = new ArrayList<>();
             if (userMsg != null && !userMsg.isEmpty()) {
-                messages.add(new UserMessage(userMsg));
+                messages.add(ContextMessageOrigin.markRealUser(new UserMessage(userMsg)));
             }
             if (assistantMsg != null && !assistantMsg.isEmpty()) {
                 messages.add(new AssistantMessage(assistantMsg));

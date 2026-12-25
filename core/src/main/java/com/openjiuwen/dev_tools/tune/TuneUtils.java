@@ -9,6 +9,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.common.exception.ErrorHelper;
 import com.openjiuwen.core.common.exception.StatusCode;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
@@ -59,15 +60,15 @@ public final class TuneUtils {
         List<BaseMessage> messages = readMessages(caseValue);
         List<String> messageContents = new ArrayList<>();
         for (BaseMessage message : messages) {
+            List<Object> toolCalls = ContextUtils.extractToolCalls(message);
             String content;
-            if (message instanceof AssistantMessage assistant
-                    && assistant.getToolCalls() != null
-                    && !assistant.getToolCalls().isEmpty()) {
-                content = assistant.getToolCalls().stream()
+            if (!toolCalls.isEmpty()) {
+                content = toolCalls.stream()
                         .map(TuneUtils::serializeToolCallFull)
                         .collect(Collectors.joining());
             } else {
-                content = message.getContentAsString();
+                content = ContextUtils.extractTextContent(
+                        message.getContent());
             }
             messageContents.add("[" + message.getRole() + "]: " + content);
         }
@@ -85,14 +86,14 @@ public final class TuneUtils {
 
     public static String getOutputStringFromMessage(BaseMessage message) {
         BaseMessage resolvedMessage = Objects.requireNonNull(message, "message");
-        if (resolvedMessage instanceof AssistantMessage assistant
-                && assistant.getToolCalls() != null
-                && !assistant.getToolCalls().isEmpty()) {
-            return assistant.getToolCalls().stream()
+        List<Object> toolCalls = ContextUtils.extractToolCalls(resolvedMessage);
+        if (!toolCalls.isEmpty()) {
+            return toolCalls.stream()
                     .map(TuneUtils::serializeToolCallNameAndArguments)
                     .collect(Collectors.joining());
         }
-        return resolvedMessage.getContentAsString();
+        return ContextUtils.extractTextContent(
+                resolvedMessage.getContent());
     }
 
     public static String get_output_string_from_message(BaseMessage message) {
@@ -101,7 +102,8 @@ public final class TuneUtils {
 
     public static String getContentStringFromTemplate(PromptTemplate template) {
         return Objects.requireNonNull(template, "template").toMessages().stream()
-                .map(BaseMessage::getContentAsString)
+                .map(message -> ContextUtils.extractTextContent(
+                        message.getContent()))
                 .collect(Collectors.joining("\n"));
     }
 
@@ -195,20 +197,36 @@ public final class TuneUtils {
         }
     }
 
-    private static String serializeToolCallFull(ToolCall toolCall) {
+    private static String serializeToolCallFull(Object rawToolCall) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("id", toolCall.getId());
-        data.put("type", toolCall.getType());
-        data.put("name", toolCall.getName());
-        data.put("arguments", toolCall.getArguments());
-        data.put("index", toolCall.getIndex());
+        if (rawToolCall instanceof ToolCall toolCall) {
+            data.put("id", toolCall.getId());
+            data.put("type", toolCall.getType());
+            data.put("name", toolCall.getName());
+            data.put("arguments", toolCall.getArguments());
+            data.put("index", toolCall.getIndex());
+        } else {
+            data.put("id", ContextUtils.extractToolCallId(rawToolCall));
+            data.put("type", "function");
+            data.put("name", ContextUtils.extractToolName(rawToolCall)
+                    .orElse(""));
+            data.put("arguments", ContextUtils.extractToolArguments(rawToolCall)
+                    .orElse(""));
+        }
         return writeJson(data);
     }
 
-    private static String serializeToolCallNameAndArguments(ToolCall toolCall) {
+    private static String serializeToolCallNameAndArguments(Object rawToolCall) {
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("name", toolCall.getName());
-        data.put("arguments", toolCall.getArguments());
+        if (rawToolCall instanceof ToolCall toolCall) {
+            data.put("name", toolCall.getName());
+            data.put("arguments", toolCall.getArguments());
+        } else {
+            data.put("name", ContextUtils.extractToolName(rawToolCall)
+                    .orElse(""));
+            data.put("arguments", ContextUtils.extractToolArguments(rawToolCall)
+                    .orElse(""));
+        }
         return writeJson(data);
     }
 

@@ -7,7 +7,10 @@ package com.openjiuwen.core.graph.store;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.context.schema.OffloadMessage;
+import com.openjiuwen.core.context.schema.OffloadMessages;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
@@ -69,6 +72,7 @@ public abstract class Serializer {
         private static final String TYPE_MESSAGE_ASSISTANT = "message.assistant";
         private static final String TYPE_MESSAGE_SYSTEM = "message.system";
         private static final String TYPE_MESSAGE_TOOL = "message.tool";
+        private static final String TYPE_MESSAGE_GENERIC = "message.generic";
         private static final String TYPE_GRAPH_STORE_STATE = "graph.storeState";
         private static final String TYPE_GRAPH_MESSAGE = "graph.message";
         private static final String TYPE_GRAPH_PENDING_NODE = "graph.pendingNode";
@@ -114,6 +118,9 @@ public abstract class Serializer {
             if (value instanceof ToolMessage message) {
                 return toolMessageToMap(message);
             }
+            if (value instanceof BaseMessage message && value.getClass() == BaseMessage.class) {
+                return baseMessageToMap(message);
+            }
             if (value instanceof GraphStoreState state) {
                 return graphStoreStateToMap(state);
             }
@@ -153,12 +160,39 @@ public abstract class Serializer {
             return result;
         }
 
+        private static Map<String, Object> baseMessageToMap(BaseMessage message) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put(TYPE_FIELD, TYPE_MESSAGE_GENERIC);
+            result.put("role", message.getRole());
+            result.put("content", toProtocolValue(message.getContent()));
+            result.put("name", message.getName());
+            putMetadata(result, message);
+            putOffloadFields(result, message);
+            return result;
+        }
+
+        private static void putMetadata(Map<String, Object> target, BaseMessage message) {
+            Map<String, Object> metadata = message.getMetadata();
+            if (metadata != null && !metadata.isEmpty()) {
+                target.put("metadata", toProtocolValue(new LinkedHashMap<>(metadata)));
+            }
+        }
+
+        private static void putOffloadFields(Map<String, Object> target, BaseMessage message) {
+            if (message instanceof OffloadMessage offloadMessage) {
+                target.put("offload_handle", offloadMessage.getOffloadHandle());
+                target.put("offload_type", offloadMessage.getOffloadType());
+            }
+        }
+
         private static Map<String, Object> userMessageToMap(UserMessage message) {
             Map<String, Object> result = new LinkedHashMap<>();
             result.put(TYPE_FIELD, TYPE_MESSAGE_USER);
             result.put("role", message.getRole());
             result.put("content", toProtocolValue(message.getContent()));
             result.put("name", message.getName());
+            putMetadata(result, message);
+            putOffloadFields(result, message);
             return result;
         }
 
@@ -173,6 +207,13 @@ public abstract class Serializer {
             result.put("finishReason", message.getFinishReason());
             result.put("parserContent", toProtocolValue(message.getParserContent()));
             result.put("reasoningContent", message.getReasoningContent());
+            result.put("responseModel", message.getResponseModel());
+            result.put("promptTokenIds", message.getPromptTokenIds());
+            result.put("completionTokenIds", message.getCompletionTokenIds());
+            result.put("logprobs", message.getLogprobs() == null
+                    ? null : MAPPER.convertValue(message.getLogprobs(), Object.class));
+            putMetadata(result, message);
+            putOffloadFields(result, message);
             return result;
         }
 
@@ -182,6 +223,8 @@ public abstract class Serializer {
             result.put("role", message.getRole());
             result.put("content", toProtocolValue(message.getContent()));
             result.put("name", message.getName());
+            putMetadata(result, message);
+            putOffloadFields(result, message);
             return result;
         }
 
@@ -192,6 +235,8 @@ public abstract class Serializer {
             result.put("content", toProtocolValue(message.getContent()));
             result.put("name", message.getName());
             result.put("toolCallId", message.getToolCallId());
+            putMetadata(result, message);
+            putOffloadFields(result, message);
             return result;
         }
 
@@ -315,6 +360,7 @@ public abstract class Serializer {
                     case TYPE_MESSAGE_ASSISTANT -> restoreAssistantMessage(stringMap);
                     case TYPE_MESSAGE_SYSTEM -> restoreSystemMessage(stringMap);
                     case TYPE_MESSAGE_TOOL -> restoreToolMessage(stringMap);
+                    case TYPE_MESSAGE_GENERIC -> restoreBaseMessage(stringMap);
                     case TYPE_GRAPH_STORE_STATE -> restoreGraphStoreState(stringMap);
                     case TYPE_GRAPH_MESSAGE -> restoreGraphMessage(stringMap);
                     case TYPE_GRAPH_PENDING_NODE -> restorePendingNode(stringMap);
@@ -344,20 +390,35 @@ public abstract class Serializer {
             return result;
         }
 
-        private static UserMessage restoreUserMessage(Map<String, Object> map) {
-            requireAllowedFields(TYPE_MESSAGE_USER, map, Set.of(TYPE_FIELD, "role", "content", "name"));
+        private static BaseMessage restoreBaseMessage(Map<String, Object> map) {
+            requireAllowedFields(TYPE_MESSAGE_GENERIC, map, Set.of(
+                    TYPE_FIELD, "role", "content", "name", "metadata"));
+            BaseMessage message = new BaseMessage();
+            message.setRole(requireStringField(map, "role"));
+            message.setContent(fromProtocolValue(requireField(map, "content")));
+            message.setName(optionalStringField(map, "name"));
+            message.setMetadata(restoreMetadata(map));
+            return message;
+        }
+
+        private static BaseMessage restoreUserMessage(Map<String, Object> map) {
+            requireAllowedFields(TYPE_MESSAGE_USER, map, Set.of(
+                    TYPE_FIELD, "role", "content", "name", "metadata", "offload_handle", "offload_type"));
             requireRole(map, "user");
             UserMessage message = new UserMessage();
             message.setRole("user");
             message.setContent(fromProtocolValue(requireField(map, "content")));
             message.setName(optionalStringField(map, "name"));
-            return message;
+            message.setMetadata(restoreMetadata(map));
+            return OffloadMessages.rebuildOffloadMessage(message, map);
         }
 
-        private static AssistantMessage restoreAssistantMessage(Map<String, Object> map) {
+        private static BaseMessage restoreAssistantMessage(Map<String, Object> map) {
             requireAllowedFields(TYPE_MESSAGE_ASSISTANT, map, Set.of(
                     TYPE_FIELD, "role", "content", "name", "toolCalls", "usageMetadata",
-                    "finishReason", "parserContent", "reasoningContent"));
+                    "finishReason", "parserContent", "reasoningContent", "responseModel",
+                    "promptTokenIds", "completionTokenIds", "logprobs", "metadata",
+                    "offload_handle", "offload_type"));
             requireRole(map, "assistant");
             AssistantMessage message = new AssistantMessage();
             message.setRole("assistant");
@@ -379,28 +440,63 @@ public abstract class Serializer {
             if (map.get("reasoningContent") != null) {
                 message.setReasoningContent(String.valueOf(map.get("reasoningContent")));
             }
-            return message;
+            if (map.get("responseModel") != null) {
+                message.setResponseModel(String.valueOf(map.get("responseModel")));
+            }
+            if (map.get("promptTokenIds") != null) {
+                message.setPromptTokenIds(MAPPER.convertValue(map.get("promptTokenIds"),
+                        new TypeReference<List<Integer>>() {
+                        }));
+            }
+            if (map.get("completionTokenIds") != null) {
+                message.setCompletionTokenIds(MAPPER.convertValue(map.get("completionTokenIds"),
+                        new TypeReference<List<Integer>>() {
+                        }));
+            }
+            if (map.get("logprobs") != null) {
+                message.setLogprobs(fromProtocolValue(map.get("logprobs")));
+            }
+            message.setMetadata(restoreMetadata(map));
+            return OffloadMessages.rebuildOffloadMessage(message, map);
         }
 
-        private static SystemMessage restoreSystemMessage(Map<String, Object> map) {
-            requireAllowedFields(TYPE_MESSAGE_SYSTEM, map, Set.of(TYPE_FIELD, "role", "content", "name"));
+        private static BaseMessage restoreSystemMessage(Map<String, Object> map) {
+            requireAllowedFields(TYPE_MESSAGE_SYSTEM, map, Set.of(
+                    TYPE_FIELD, "role", "content", "name", "metadata", "offload_handle", "offload_type"));
             requireRole(map, "system");
             SystemMessage message = new SystemMessage();
             message.setRole("system");
             message.setContent(fromProtocolValue(requireField(map, "content")));
             message.setName(optionalStringField(map, "name"));
-            return message;
+            message.setMetadata(restoreMetadata(map));
+            return OffloadMessages.rebuildOffloadMessage(message, map);
         }
 
-        private static ToolMessage restoreToolMessage(Map<String, Object> map) {
-            requireAllowedFields(TYPE_MESSAGE_TOOL, map, Set.of(TYPE_FIELD, "role", "content", "name", "toolCallId"));
+        private static BaseMessage restoreToolMessage(Map<String, Object> map) {
+            requireAllowedFields(TYPE_MESSAGE_TOOL, map, Set.of(
+                    TYPE_FIELD, "role", "content", "name", "toolCallId", "metadata",
+                    "offload_handle", "offload_type"));
             requireRole(map, "tool");
             ToolMessage message = new ToolMessage();
             message.setRole("tool");
             message.setContent(fromProtocolValue(requireField(map, "content")));
             message.setName(optionalStringField(map, "name"));
             message.setToolCallId(requireStringField(map, "toolCallId"));
-            return message;
+            message.setMetadata(restoreMetadata(map));
+            return OffloadMessages.rebuildOffloadMessage(message, map);
+        }
+
+        @SuppressWarnings("unchecked")
+        private static Map<String, Object> restoreMetadata(Map<String, Object> map) {
+            Object value = map.get("metadata");
+            if (value == null) {
+                return new LinkedHashMap<>();
+            }
+            Object restored = fromProtocolValue(value);
+            if (restored instanceof Map<?, ?> restoredMap) {
+                return new LinkedHashMap<>((Map<String, Object>) restoredMap);
+            }
+            throw new IllegalArgumentException("metadata must be a JSON object");
         }
 
         private static GraphStoreState restoreGraphStoreState(Map<String, Object> map) {

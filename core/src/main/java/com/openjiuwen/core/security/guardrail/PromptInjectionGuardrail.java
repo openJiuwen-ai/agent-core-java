@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.security.guardrail;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.runner.callback.LLMCallEvents;
 import com.openjiuwen.core.runner.callback.ToolCallEvents;
 
@@ -190,17 +191,17 @@ public class PromptInjectionGuardrail extends BaseGuardrail {
     private String extractTextFromMessage(Object message) {
         if (message instanceof Map<?, ?> map) {
             Object content = map.get("content");
-            return content != null ? String.valueOf(content) : String.valueOf(message);
+            return content != null ? ContextUtils.extractTextContent(content) : String.valueOf(message);
         }
 
         Object getterValue = invokeContentGetter(message);
         if (getterValue != null) {
-            return String.valueOf(getterValue);
+            return ContextUtils.extractTextContent(getterValue);
         }
 
         Object fieldValue = readContentField(message);
         if (fieldValue != null) {
-            return String.valueOf(fieldValue);
+            return ContextUtils.extractTextContent(fieldValue);
         }
 
         return message != null ? String.valueOf(message) : "";

@@ -13,6 +13,7 @@ import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.schema.Param;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.context.schema.OffloadMessages;
 import com.openjiuwen.core.controller.modules.EventHandler;
 import com.openjiuwen.core.controller.modules.EventHandlerInput;
 import com.openjiuwen.core.controller.schema.DataFrame;
@@ -46,6 +47,8 @@ import com.openjiuwen.core.singleagent.legacy.schema.WorkflowSchema;
 import com.openjiuwen.core.workflow.WorkflowCard;
 import com.openjiuwen.core.workflow.WorkflowExecutionState;
 import com.openjiuwen.core.workflow.WorkflowOutput;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -192,7 +195,7 @@ public class LlmEventHandler extends EventHandler {
 
         // Add user message to context
         ModelContext context = appContextEngine.createContext(null, session);
-        context.addMessages(new UserMessage(displayContent));
+        context.addMessages(ContextMessageOrigin.markRealUser(new UserMessage(displayContent)));
 
         // Check for InteractiveInput fast path (resume from interruption)
         InteractiveInput interactiveInput = extractInteractiveInput(event);
@@ -478,7 +481,8 @@ public class LlmEventHandler extends EventHandler {
                 throw ErrorHelper.buildError(StatusCode.AGENT_CONTROLLER_RUNTIME_ERROR,
                         "error_msg", "Tool execution error: " + e.getMessage());
             }
-            toolMessage = new ToolMessage(String.valueOf(toolResult), task.getTaskId(), toolName);
+            toolMessage = new ToolMessage(AbilityManager.buildToolMessageContent(toolResult),
+                    task.getTaskId(), toolName);
         }
         Loggers.CONTROLLER.info("Tool result: {}", toolResult);
 
@@ -629,7 +633,7 @@ public class LlmEventHandler extends EventHandler {
                 String type = os.getType();
                 if ("plugin_final".equals(type) || "workflow_final".equals(type)) {
                     // Add tool result to context
-                    String content = os.getPayload() != null ? os.getPayload().toString() : "";
+                    String content = renderOutputPayloadContent(os.getPayload());
                     ToolMessage toolMsg = new ToolMessage(content, task.getTaskId());
                     context.addMessages(toolMsg);
                     Loggers.CONTROLLER.info("Added tool_message for completed task: {}", task.getTaskId());
@@ -642,6 +646,38 @@ public class LlmEventHandler extends EventHandler {
         if (workflowId != null) {
             clearInterruptedState(task, session, workflowId);
         }
+    }
+
+    private static String renderOutputPayloadContent(Object payload) {
+        if (payload instanceof Map<?, ?> map && map.containsKey("output")) {
+            return renderOutputPayloadValue(map.get("output"));
+        }
+        return renderOutputPayloadValue(payload);
+    }
+
+    private static String renderOutputPayloadValue(Object value) {
+        if (value == null) {
+            return "";
+        }
+        if (value instanceof String text) {
+            return text;
+        }
+        if (value instanceof List<?> list && containsContentPart(list)) {
+            return ContextUtils.extractTextContent(list);
+        }
+        if (value instanceof Map<?, ?> map && ContextUtils.isContentPart(map)) {
+            return ContextUtils.extractTextContent(map);
+        }
+        return String.valueOf(value);
+    }
+
+    private static boolean containsContentPart(List<?> list) {
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> map && ContextUtils.isContentPart(map)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // ==================== LLM Plan Generation ====================
@@ -710,10 +746,7 @@ public class LlmEventHandler extends EventHandler {
             List<Task> tasks = parseLlmOutputToTasks(llmOutput, session);
 
             // Add LLM output to context
-            context.addMessages(AssistantMessage.builder()
-                    .content(llmOutput.getContent())
-                    .toolCalls(llmOutput.getToolCalls())
-                    .build());
+            context.addMessages(copyAssistantMessage(llmOutput));
 
             return new LlmPlanResult(tasks, llmOutput);
         } catch (Exception e) {
@@ -914,9 +947,6 @@ public class LlmEventHandler extends EventHandler {
         Map<String, Object> inputMap = extractInputMap(event);
         if (!inputMap.isEmpty()) {
             Object query = inputMap.get("query");
-            if (query instanceof String s) {
-                return s;
-            }
             if (query instanceof InteractiveInput interactiveInput) {
                 Object rawInputs = interactiveInput.getRawInputs();
                 if (rawInputs != null) {
@@ -928,9 +958,13 @@ public class LlmEventHandler extends EventHandler {
                 }
                 return "";
             }
-            Object content = inputMap.get("content");
-            if (content instanceof String s) {
-                return s;
+            String queryText = ContextUtils.extractStructuredText(query);
+            if (!queryText.isEmpty()) {
+                return queryText;
+            }
+            String contentText = ContextUtils.extractStructuredText(inputMap.get("content"));
+            if (!contentText.isEmpty()) {
+                return contentText;
             }
         }
         if (event == null) {
@@ -1039,7 +1073,7 @@ public class LlmEventHandler extends EventHandler {
         if (toolMessage == null || toolMessage.getContent() == null) {
             return;
         }
-        String content = String.valueOf(toolMessage.getContent());
+        String content = ContextUtils.extractTextContent(toolMessage.getContent());
         String normalized = content.toLowerCase(java.util.Locale.ROOT);
         if (normalized.contains("ability execution error") || normalized.contains("tool execution error")) {
             Loggers.CONTROLLER.error("tool execution error for {}: {}", toolName, content);
@@ -1323,23 +1357,42 @@ public class LlmEventHandler extends EventHandler {
         return extensions;
     }
 
-    @SuppressWarnings("unchecked")
     private AssistantMessage reconstructAssistantMessage(Map<String, Object> data) {
         if (data == null) {
             return new AssistantMessage("");
         }
-        String content = (String) data.getOrDefault("content", "");
-        List<ToolCall> toolCalls = null;
-
-        Object rawToolCalls = data.get("tool_calls");
-        if (rawToolCalls instanceof List<?> tcList && !tcList.isEmpty()) {
-            toolCalls = AssistantMessage.convertOpenAiToolCalls(
-                    (List<Map<String, Object>>) rawToolCalls);
+        AssistantMessage message = new AssistantMessage("");
+        message.setContent(data.get("content"));
+        if (data.get("name") != null) {
+            message.setName(String.valueOf(data.get("name")));
         }
+        if (data.get("metadata") instanceof Map<?, ?> metadataMap) {
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadataMap.forEach((key, value) -> metadata.put(String.valueOf(key), value));
+            message.setMetadata(metadata);
+        }
+        OffloadMessages.restoreAssistantFields(message, data);
+        return message;
+    }
 
+    private static AssistantMessage copyAssistantMessage(AssistantMessage source) {
+        if (source == null) {
+            return new AssistantMessage("");
+        }
         return AssistantMessage.builder()
-                .content(content)
-                .toolCalls(toolCalls)
+                .role(source.getRole())
+                .name(source.getName())
+                .content(source.getContent())
+                .toolCalls(source.getToolCalls())
+                .reasoningContent(source.getReasoningContent())
+                .usageMetadata(source.getUsageMetadata())
+                .responseModel(source.getResponseModel())
+                .finishReason(source.getFinishReason())
+                .parserContent(source.getParserContent())
+                .promptTokenIds(source.getPromptTokenIds())
+                .completionTokenIds(source.getCompletionTokenIds())
+                .logprobs(source.getLogprobs())
+                .metadata(source.getMetadata() == null ? null : new LinkedHashMap<>(source.getMetadata()))
                 .build();
     }
 

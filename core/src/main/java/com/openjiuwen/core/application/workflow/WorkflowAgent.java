@@ -11,6 +11,7 @@ import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.controller.schema.ControllerOutput;
 import com.openjiuwen.core.controller.schema.EventType;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
@@ -24,6 +25,8 @@ import com.openjiuwen.core.session.tracer.TraceWorkflowSpan;
 import com.openjiuwen.core.singleagent.AbilityManager;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.workflow.WorkflowExecutionState;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -341,10 +344,11 @@ public class WorkflowAgent extends com.openjiuwen.core.application.workflow_agen
         Object query = visibleQuery(inputs.get("query"));
         Object agentResponse = extractAgentContextResponse(output);
         if (query != null) {
-            addVisibleMessage(context, new UserMessage(String.valueOf(query)));
+            addVisibleMessage(context, ContextMessageOrigin.markRealUser(
+                    new UserMessage(ContextUtils.extractTextContent(query))));
         }
         if (agentResponse != null) {
-            addVisibleMessage(context, new AssistantMessage(String.valueOf(agentResponse)));
+            addVisibleMessage(context, new AssistantMessage(ContextUtils.extractTextContent(agentResponse)));
         }
         pruneVisibleMessages(context);
     }
@@ -454,10 +458,21 @@ public class WorkflowAgent extends com.openjiuwen.core.application.workflow_agen
         }
         List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages = context.getMessages();
         int maxMessages = maxRounds * 2;
-        if (messages.size() <= maxMessages) {
+        List<BaseMessage> visible = new ArrayList<>();
+        for (BaseMessage message : messages) {
+            if (ContextUtils.isSyntheticUserMessage(message)
+                    || ("assistant".equals(message.getRole()) && ContextMessageOrigin.isSynthetic(message))) {
+                continue;
+            }
+            visible.add(message);
+        }
+        if (visible.size() <= maxMessages) {
+            if (visible.size() != messages.size()) {
+                context.setMessages(visible);
+            }
             return;
         }
-        context.setMessages(new ArrayList<>(messages.subList(messages.size() - maxMessages, messages.size())));
+        context.setMessages(new ArrayList<>(visible.subList(visible.size() - maxMessages, visible.size())));
     }
 
     private static Object interactionResponse(Object item) {

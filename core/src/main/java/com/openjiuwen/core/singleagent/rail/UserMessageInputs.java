@@ -36,6 +36,8 @@ public class UserMessageInputs implements EventInputs {
 
     private String source = SOURCE_QUERY;
 
+    private String messageOrigin;
+
     /**
      * Creates inputs with one part.
      *
@@ -98,5 +100,23 @@ public class UserMessageInputs implements EventInputs {
      */
     public String getSource() {
         return source;
+    }
+
+    /**
+     * Returns the resolved message origin of the consumed inputs.
+     *
+     * @return origin constant, or {@code null} for genuine user input
+     */
+    public String getMessageOrigin() {
+        return messageOrigin;
+    }
+
+    /**
+     * Sets the resolved message origin before rails inspect the inputs.
+     *
+     * @param messageOrigin origin constant, or {@code null} for genuine user input
+     */
+    public void setMessageOrigin(String messageOrigin) {
+        this.messageOrigin = messageOrigin;
     }
 }

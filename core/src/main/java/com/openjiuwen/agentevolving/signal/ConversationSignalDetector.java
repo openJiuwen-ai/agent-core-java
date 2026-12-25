@@ -12,6 +12,10 @@ import com.openjiuwen.agentevolving.trajectory.LLMCallDetail;
 import com.openjiuwen.agentevolving.trajectory.ToolCallDetail;
 import com.openjiuwen.agentevolving.trajectory.Trajectory;
 import com.openjiuwen.agentevolving.trajectory.TrajectoryStep;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import java.util.IdentityHashMap;
+import java.util.Collections;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -287,8 +291,8 @@ public class ConversationSignalDetector {
         List<String> userMessages = new ArrayList<>();
         for (Object message : messages) {
             String role = stringValue(readField(message, "role", ""));
-            String content = stringValue(readField(message, "content", "")).trim();
-            if ("user".equals(role) && !content.isEmpty()) {
+            String content = ContextUtils.extractTextContent(readField(message, "content", "")).trim();
+            if ("user".equals(role) && !content.isEmpty() && !isSyntheticUserMessage(message)) {
                 userMessages.add(content);
             }
         }
@@ -298,8 +302,19 @@ public class ConversationSignalDetector {
         return new ArrayList<>(userMessages.subList(userMessages.size() - 5, userMessages.size()));
     }
 
+    private static boolean isSyntheticUserMessage(Object message) {
+        if (message instanceof BaseMessage baseMessage) {
+            return !ContextUtils.isRealUserMessage(baseMessage);
+        }
+        return ContextUtils.isSyntheticUserPayload(
+                readField(message, "name", ""),
+                readField(message, "metadata", null),
+                ContextUtils.extractTextContent(readField(message, "content", "")));
+    }
+
     private List<Object> convertTrajectoryToMessages(Trajectory trajectory) {
         List<Object> messages = new ArrayList<>();
+        Set<Object> seenObjects = Collections.newSetFromMap(new IdentityHashMap<>());
         Map<String, String> toolCallIdToName = new LinkedHashMap<>();
 
         for (TrajectoryStep step : safeSteps(trajectory)) {
@@ -307,6 +322,9 @@ public class ConversationSignalDetector {
             if ("llm".equals(step.getKind()) && detail instanceof LLMCallDetail llmDetail) {
                 List<Object> rawMessages = llmDetail.getMessages() != null ? llmDetail.getMessages() : List.of();
                 for (Object message : rawMessages) {
+                    if (!seenObjects.add(message)) {
+                        continue;
+                    }
                     messages.add(message);
                     for (Object toolCall : readToolCalls(message)) {
                         String id = stringValue(readField(toolCall, "id", ""));
@@ -328,7 +346,7 @@ public class ConversationSignalDetector {
 
                 Map<String, Object> toolMessage = new LinkedHashMap<>();
                 toolMessage.put("role", "tool");
-                toolMessage.put("content", toolDetail.getCallResult() != null ? String.valueOf(toolDetail.getCallResult()) : "");
+                toolMessage.put("content", ContextUtils.extractTextContent(toolDetail.getCallResult()));
                 if (!toolCallId.isEmpty()) {
                     toolMessage.put("tool_call_id", toolCallId);
                 }
@@ -350,7 +368,7 @@ public class ConversationSignalDetector {
         for (int msgIdx = 0; msgIdx < messages.size(); msgIdx++) {
             Object message = messages.get(msgIdx);
             String role = stringValue(readField(message, "role", ""));
-            String content = stringValue(readField(message, "content", ""));
+            String content = ContextUtils.extractTextContent(readField(message, "content", ""));
             List<?> toolCalls = readToolCalls(message);
 
             if ("assistant".equals(role) && !toolCalls.isEmpty()) {
@@ -555,10 +573,38 @@ public class ConversationSignalDetector {
         if (toolCalls == null) {
             toolCalls = readField(message, "toolCalls", List.of());
         }
+        if (toolCalls == null) {
+            toolCalls = readField(message, "tool_call", null);
+        }
+        if (toolCalls instanceof Map<?, ?>) {
+            return List.of(normalizeToolCall(toolCalls));
+        }
         if (toolCalls instanceof List<?> list) {
-            return list;
+            List<Object> normalized = new ArrayList<>(list.size());
+            for (Object item : list) {
+                normalized.add(normalizeToolCall(item));
+            }
+            return normalized;
         }
         return List.of();
+    }
+
+    private static Object normalizeToolCall(Object toolCall) {
+        Object function = readField(toolCall, "function", null);
+        if (!(function instanceof Map<?, ?>) || !(toolCall instanceof Map<?, ?> callMap)) {
+            return toolCall;
+        }
+        Map<String, Object> flattened = new LinkedHashMap<>();
+        callMap.forEach((key, value) -> flattened.put(String.valueOf(key), value));
+        Object name = readField(function, "name", null);
+        Object arguments = readField(function, "arguments", null);
+        if (name != null) {
+            flattened.putIfAbsent("name", name);
+        }
+        if (arguments != null) {
+            flattened.putIfAbsent("arguments", arguments);
+        }
+        return flattened;
     }
 
     private static String extractCodeFromArgs(Object toolCall) {
@@ -625,7 +671,7 @@ public class ConversationSignalDetector {
     private static String responseToText(Object response) {
         Object content = readField(response, "content", null);
         if (content != null) {
-            return String.valueOf(content);
+            return ContextUtils.extractTextContent(content);
         }
         if (response instanceof Map<?, ?> map) {
             Object text = map.get("text");

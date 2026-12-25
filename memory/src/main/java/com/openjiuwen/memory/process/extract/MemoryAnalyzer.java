@@ -21,6 +21,7 @@ import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.memory.config.AgentMemoryConfig;
 import com.openjiuwen.memory.config.MemoryScopeConfig;
 import com.openjiuwen.memory.prompts.PromptApplier;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -188,8 +189,12 @@ public final class MemoryAnalyzer {
             return "";
         }
         for (BaseMessage message : messages) {
-            builder.append(message.getRole()).append(": ")
-                    .append(message.getContentAsString()).append("\n");
+            String role = message.getRole();
+            if (ContextUtils.isSyntheticUserMessage(message)) {
+                role = "context";
+            }
+            builder.append(role).append(": ")
+                    .append(ContextUtils.extractTextContent(message.getContent())).append("\n");
         }
         return builder.toString();
     }

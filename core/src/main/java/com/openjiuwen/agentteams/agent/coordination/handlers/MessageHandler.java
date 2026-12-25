@@ -22,6 +22,7 @@ import com.openjiuwen.agentteams.tools.TeamMessage;
 import com.openjiuwen.agentteams.tools.TeamMessageManager;
 import com.openjiuwen.agentteams.tools.database.MemberRecord;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -237,7 +238,7 @@ public class MessageHandler extends BaseCoordinationHandler {
                 String text = Format.renderMessage(message, ctx.isHumanAgent, ctx.nowMs);
                 Loggers.AGENT.debug("[{}] message from={}, id={}",
                         ctx.memberName, message.getFromMemberName(), message.getMessageId());
-                round.deliverInput(text, ctx.shouldUseSteer);
+                round.deliverInput(text, ctx.shouldUseSteer, ContextMessageOrigin.INTERNAL_MESSAGE);
                 deliveredIds.add(message.getMessageId());
             }
             if (isInterrupted) {

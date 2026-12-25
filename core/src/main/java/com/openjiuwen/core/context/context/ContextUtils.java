@@ -13,6 +13,7 @@ import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.context.ContextWindow;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 
@@ -307,7 +308,266 @@ public final class ContextUtils {
         }
         for (int index = messages.size() - 1; index >= 0; index--) {
             BaseMessage message = messages.get(index);
-            if ("assistant".equals(message.getRole()) && !hasSingularToolCall(message)) {
+            if ("assistant".equals(message.getRole())
+                    && !ContextMessageOrigin.isSynthetic(message)
+                    && !hasToolCalls(message)) {
+                return Optional.of(index);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Extracts human-readable text from a message content value.
+     *
+     * <p>String content is returned as-is; multimodal part lists keep only text parts so image or
+     * video base64 payloads never leak into text prompts, summaries or memory extraction. Other
+     * values fall back to their string form.</p>
+     *
+     * @param content message content, may be {@code null}
+     * @return extracted text, never {@code null}
+     */
+    public static String extractTextContent(Object content) {
+        if (content == null) {
+            return "";
+        }
+        if (content instanceof String text) {
+            return text;
+        }
+        if (content instanceof Map<?, ?> map) {
+            Object type = map.get("type");
+            if (type == null || "text".equals(type) || "input_text".equals(type)) {
+                Object text = map.get("text");
+                return text == null ? "" : String.valueOf(text);
+            }
+            // Non-text content parts (image/video/audio or unknown media carriers) carry no
+            // human-readable text; never stringify them because that expands base64 payloads.
+            return "";
+        }
+        if (content instanceof List<?> parts) {
+            StringBuilder builder = new StringBuilder();
+            for (Object part : parts) {
+                String text = null;
+                if (part instanceof Map<?, ?> map) {
+                    Object type = map.get("type");
+                    if (type == null || "text".equals(type) || "input_text".equals(type)) {
+                        Object value = map.get("text");
+                        text = value == null ? null : String.valueOf(value);
+                    }
+                } else if (part instanceof String value) {
+                    text = value;
+                }
+                if (text == null || text.isEmpty()) {
+                    continue;
+                }
+                if (builder.length() > 0) {
+                    builder.append('\n');
+                }
+                builder.append(text);
+            }
+            return builder.toString();
+        }
+        return String.valueOf(content);
+    }
+
+    /**
+     * Extracts text from structured query-like content while rejecting scalar values that should
+     * not be coerced to strings.
+     *
+     * @param value candidate query value, may be {@code null}
+     * @return extracted text, or an empty string when {@code value} is not text, a list or a map
+     */
+    public static String extractStructuredText(Object value) {
+        if (value instanceof String text) {
+            return text;
+        }
+        if (value instanceof List<?> || value instanceof Map<?, ?>) {
+            return extractTextContent(value);
+        }
+        return "";
+    }
+
+    /**
+     * Returns whether {@code part} is a content part map carrying image, video or audio data.
+     *
+     * @param part candidate content part, may be {@code null}
+     * @return {@code true} for media content part maps
+     */
+    public static boolean hasMediaPart(Object part) {
+        if (!(part instanceof Map<?, ?> map)) {
+            return false;
+        }
+        Object type = map.get("type");
+        if (isMediaContentType(type)) {
+            return true;
+        }
+        Object url = map.get("url");
+        return url instanceof String text && (text.startsWith("data:image/") || text.startsWith("data:video/")
+                || text.startsWith("data:audio/"));
+    }
+
+    /**
+     * Returns whether any element of {@code parts} is a media content part.
+     *
+     * @param parts content parts, may be {@code null}
+     * @return {@code true} when at least one part carries image, video or audio data
+     */
+    public static boolean hasMediaParts(List<?> parts) {
+        if (parts == null) {
+            return false;
+        }
+        for (Object part : parts) {
+            if (hasMediaPart(part)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns whether a content map is a text or media part (including bare maps carrying only a
+     * {@code text} field).
+     *
+     * @param map content map, may be {@code null}
+     * @return {@code true} for text or media content maps
+     */
+    public static boolean isTextOrMediaMap(Map<?, ?> map) {
+        if (map == null) {
+            return false;
+        }
+        Object type = map.get("type");
+        if (type == null) {
+            return map.get("text") instanceof String;
+        }
+        return hasMediaPart(map) || "text".equals(type) || "input_text".equals(type);
+    }
+
+    /**
+     * Returns whether a map is explicitly typed as a text or media content part.
+     *
+     * @param map candidate content map, may be {@code null}
+     * @return {@code true} when {@code type} is a known text or media part type
+     */
+    public static boolean isContentPart(Map<?, ?> map) {
+        if (map == null) {
+            return false;
+        }
+        Object type = map.get("type");
+        return type != null && (isMediaContentType(type) || "text".equals(type) || "input_text".equals(type));
+    }
+
+    /**
+     * Returns whether {@code message} is genuine user input rather than a runtime-injected
+     * {@code role=user} message (steering, multimodal tool result, compression memory block, ...).
+     *
+     * <p>An explicit {@code metadata["message_origin"]} marker wins. Messages without a marker
+     * (histories persisted before origin tagging) fall back to a conservative whitelist of known
+     * internal names and prefixes; multimodal content is never guessed from its shape.</p>
+     *
+     * @param message message to classify, may be {@code null}
+     * @return {@code true} only for genuine user input
+     */
+    public static boolean isRealUserMessage(BaseMessage message) {
+        if (message == null || !"user".equals(message.getRole())) {
+            return false;
+        }
+        String origin = ContextMessageOrigin.origin(message);
+        if (origin != null) {
+            return ContextMessageOrigin.REAL_USER.equals(origin);
+        }
+        if (ContextMessageOrigin.MULTIMODAL_SKILL_MESSAGE_NAME.equals(message.getName())) {
+            return false;
+        }
+        if (message.getContent() instanceof String text) {
+            for (String prefix : ContextMessageOrigin.LEGACY_SYNTHETIC_PREFIXES) {
+                if (text.startsWith(prefix)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Classifies a {@code role=user} message payload (for example a dumped map or event frame) as
+     * runtime-injected rather than genuine user input.
+     *
+     * @param name        message name, may be {@code null}
+     * @param metadata    message metadata map, may be {@code null}
+     * @param contentText extracted message text, may be {@code null}
+     * @return {@code true} when the payload carries a synthetic origin marker, legacy prefix or skill name
+     */
+    public static boolean isSyntheticUserPayload(Object name, Object metadata, String contentText) {
+        if (ContextMessageOrigin.MULTIMODAL_SKILL_MESSAGE_NAME.equals(String.valueOf(name))) {
+            return true;
+        }
+        if (metadata instanceof Map<?, ?> metadataMap) {
+            Object origin = metadataMap.get(ContextMessageOrigin.METADATA_KEY);
+            if (origin != null) {
+                return !ContextMessageOrigin.REAL_USER.equals(String.valueOf(origin));
+            }
+        }
+        if (contentText != null) {
+            for (String prefix : ContextMessageOrigin.LEGACY_SYNTHETIC_PREFIXES) {
+                if (contentText.startsWith(prefix)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Map-based overload of {@link #isSyntheticUserMessage(BaseMessage)} for dumped or event messages.
+     *
+     * @param message message map, may be {@code null}
+     * @return {@code true} when the map represents a runtime-injected {@code role=user} message
+     */
+    public static boolean isSyntheticUserMap(Map<?, ?> message) {
+        if (message == null) {
+            return false;
+        }
+        return isSyntheticUserPayload(message.get("name"), message.get("metadata"),
+                extractTextContent(message.get("content")));
+    }
+
+    /**
+     * @param message message to classify, may be {@code null}
+     * @return {@code true} when {@code message} is a runtime-injected {@code role=user} message
+     */
+    public static boolean isSyntheticUserMessage(BaseMessage message) {
+        return message != null && "user".equals(message.getRole()) && !isRealUserMessage(message);
+    }
+
+    /**
+     * Returns whether {@code message} is runtime-injected context instead of a genuine dialogue turn.
+     *
+     * <p>Synthetic user messages and assistant messages carrying a non-real origin marker are both
+     * treated as context.</p>
+     *
+     * @param message message to classify, may be {@code null}
+     * @return {@code true} for synthetic user messages and synthetic assistant messages
+     */
+    public static boolean isSyntheticHistoryMessage(BaseMessage message) {
+        if (message == null) {
+            return false;
+        }
+        return isSyntheticUserMessage(message)
+                || ("assistant".equals(message.getRole()) && ContextMessageOrigin.isSynthetic(message));
+    }
+
+    /**
+     * Finds the index of the latest genuine user message.
+     *
+     * @param messages conversation messages, may be {@code null}
+     * @return index of the last message satisfying {@link #isRealUserMessage(BaseMessage)}
+     */
+    public static Optional<Integer> findLastRealUserMessageIndex(List<BaseMessage> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return Optional.empty();
+        }
+        for (int index = messages.size() - 1; index >= 0; index--) {
+            if (isRealUserMessage(messages.get(index))) {
                 return Optional.of(index);
             }
         }
@@ -347,7 +607,12 @@ public final class ContextUtils {
         while (index >= 0) {
             Integer assistantIndex = null;
             int roundEnd = index;
-            while (index >= 0 && !"assistant".equals(messages.get(index).getRole())) {
+            while (index >= 0) {
+                BaseMessage candidate = messages.get(index);
+                if ("assistant".equals(candidate.getRole())
+                        && !ContextMessageOrigin.isSynthetic(candidate)) {
+                    break;
+                }
                 index--;
             }
             if (index >= 0) {
@@ -359,7 +624,7 @@ public final class ContextUtils {
             } else {
                 index = roundEnd;
             }
-            while (index >= 0 && !"user".equals(messages.get(index).getRole())) {
+            while (index >= 0 && !isRealUserMessage(messages.get(index))) {
                 index--;
             }
             if (index < 0) {
@@ -369,7 +634,7 @@ public final class ContextUtils {
             int userIndex = findContiguousUserGroupStart(messages, foundUserIndex);
             if (rounds.isEmpty()) {
                 for (int lastRoundIndex = messages.size() - 1; lastRoundIndex > foundUserIndex; lastRoundIndex--) {
-                    if ("user".equals(messages.get(lastRoundIndex).getRole())) {
+                    if (isRealUserMessage(messages.get(lastRoundIndex))) {
                         rounds.add(new DialogueRound(findContiguousUserGroupStart(messages, lastRoundIndex), null));
                         break;
                     }
@@ -401,13 +666,25 @@ public final class ContextUtils {
     }
 
     public static boolean toolCallMatchesId(Object toolCall, String toolCallId) {
+        String id = extractToolCallId(toolCall);
+        return toolCallId != null && toolCallId.equals(id);
+    }
+
+    /**
+     * Extracts the identifier of a single tool call entry (flat object or map).
+     *
+     * @param toolCall tool call object, may be {@code null}
+     * @return tool call id, or {@code null} when absent
+     */
+    public static String extractToolCallId(Object toolCall) {
         if (toolCall instanceof ToolCall call) {
-            return toolCallId.equals(call.getId());
+            return call.getId();
         }
         if (toolCall instanceof Map<?, ?> map) {
-            return toolCallId.equals(map.get("id"));
+            Object id = map.get("id");
+            return id == null ? null : String.valueOf(id);
         }
-        return readProperty(toolCall, "id").map(toolCallId::equals).orElse(false);
+        return readProperty(toolCall, "id").map(String::valueOf).orElse(null);
     }
 
     public static Optional<String> extractToolName(Object toolCall) {
@@ -444,17 +721,102 @@ public final class ContextUtils {
         }
         for (int index = contextMessages.size() - 1; index >= 0; index--) {
             BaseMessage contextMessage = contextMessages.get(index);
-            if (!(contextMessage instanceof AssistantMessage assistantMessage)
-                    || assistantMessage.getToolCalls() == null) {
-                continue;
-            }
-            for (ToolCall toolCall : assistantMessage.getToolCalls()) {
+            for (Object toolCall : toolCallCandidates(contextMessage)) {
                 if (toolCallMatchesId(toolCall, toolCallId)) {
                     return Optional.of(toolCall);
                 }
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * Extracts tool call ids from both plural {@code tool_calls} and singular {@code tool_call} forms.
+     *
+     * @param message message to inspect
+     * @return non-blank tool call ids in declaration order
+     */
+    public static List<String> extractToolCallIds(BaseMessage message) {
+        List<String> ids = new ArrayList<>();
+        for (Object candidate : toolCallCandidates(message)) {
+            String id = extractToolCallId(candidate);
+            if (id != null && !id.isBlank()) {
+                ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Returns raw tool call entries from both plural {@code tool_calls} and singular {@code tool_call}
+     * forms, normalized as {@link ToolCall} instances or maps.
+     *
+     * @param message message to inspect, may be {@code null}
+     * @return tool call candidates in declaration order, never {@code null}
+     */
+    public static List<Object> extractToolCalls(BaseMessage message) {
+        return message == null ? List.of() : toolCallCandidates(message);
+    }
+
+    /**
+     * Extracts non-blank tool names from both plural and singular tool call forms.
+     *
+     * @param message message to inspect, may be {@code null}
+     * @return tool names in declaration order, never {@code null}
+     */
+    public static List<String> extractToolCallNames(BaseMessage message) {
+        List<String> names = new ArrayList<>();
+        for (Object candidate : extractToolCalls(message)) {
+            extractToolName(candidate).ifPresent(names::add);
+        }
+        return names;
+    }
+
+    /**
+     * Extracts the raw arguments text of a tool call object (supporting flat and nested {@code function} shapes).
+     *
+     * @param toolCall tool call object, may be {@code null}
+     * @return arguments text when available
+     */
+    public static Optional<String> extractToolArguments(Object toolCall) {
+        Optional<Object> direct = readProperty(toolCall, "arguments");
+        if (direct.isPresent()) {
+            return Optional.of(String.valueOf(direct.get()));
+        }
+        if (toolCall instanceof Map<?, ?> map) {
+            Object function = map.get("function");
+            if (function instanceof Map<?, ?> functionMap && functionMap.get("arguments") != null) {
+                return Optional.of(String.valueOf(functionMap.get("arguments")));
+            }
+            if (map.get("arguments") != null) {
+                return Optional.of(String.valueOf(map.get("arguments")));
+            }
+        }
+        Optional<Object> function = readProperty(toolCall, "function");
+        if (function.isPresent()) {
+            return readProperty(function.get(), "arguments").map(String::valueOf);
+        }
+        return Optional.empty();
+    }
+
+    private static List<Object> toolCallCandidates(BaseMessage message) {
+        List<Object> candidates = new ArrayList<>();
+        if (message instanceof AssistantMessage assistantMessage && assistantMessage.getToolCalls() != null) {
+            candidates.addAll(assistantMessage.getToolCalls());
+        }
+        Object singular = null;
+        Optional<Object> directValue = readProperty(message, "tool_call");
+        if (directValue.isPresent()) {
+            singular = directValue.get();
+        } else if (message != null && message.getMetadata() != null) {
+            singular = message.getMetadata().get("tool_call");
+        }
+        if (singular instanceof List<?> list) {
+            candidates.addAll(list);
+        } else if (singular != null) {
+            candidates.add(singular);
+        }
+        return candidates;
     }
 
     public static Optional<String> resolveToolNameFromMessage(BaseMessage message, List<BaseMessage> contextMessages) {
@@ -498,22 +860,32 @@ public final class ContextUtils {
 
     private static int findContiguousUserGroupStart(List<BaseMessage> messages, int userIndex) {
         int index = userIndex;
-        while (index - 1 >= 0 && "user".equals(messages.get(index - 1).getRole())) {
+        while (index - 1 >= 0 && isRealUserMessage(messages.get(index - 1))) {
             index--;
         }
         return index;
     }
 
-    private static boolean hasToolCalls(BaseMessage message) {
-        return message instanceof AssistantMessage assistantMessage
+    /**
+     * @return {@code true} when {@code message} carries tool calls in either the plural
+     * {@code tool_calls} form or the singular {@code tool_call} form
+     */
+    public static boolean hasToolCalls(BaseMessage message) {
+        if (message instanceof AssistantMessage assistantMessage
                 && assistantMessage.getToolCalls() != null
-                && !assistantMessage.getToolCalls().isEmpty();
-    }
-
-    private static boolean hasSingularToolCall(BaseMessage message) {
-        if (hasToolCalls(message)) {
+                && !assistantMessage.getToolCalls().isEmpty()) {
             return true;
         }
+        return hasSingularToolCallProperty(message);
+    }
+
+    private static boolean isMediaContentType(Object type) {
+        return "image_url".equals(type) || "video_url".equals(type) || "audio_url".equals(type)
+                || "image".equals(type) || "input_image".equals(type) || "video".equals(type)
+                || "input_video".equals(type) || "audio".equals(type) || "input_audio".equals(type);
+    }
+
+    private static boolean hasSingularToolCallProperty(BaseMessage message) {
         Optional<Object> directValue = readProperty(message, "tool_call");
         if (directValue.isPresent()) {
             Object value = directValue.get();

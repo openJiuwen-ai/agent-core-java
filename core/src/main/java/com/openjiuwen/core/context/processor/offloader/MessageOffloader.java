@@ -22,6 +22,7 @@ import com.openjiuwen.core.context.processor.ContextEvent;
 import com.openjiuwen.core.context.processor.ContextProcessor;
 import com.openjiuwen.core.context.schema.OffloadMessage;
 import com.openjiuwen.core.context.schema.OffloadMessages;
+import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
@@ -267,7 +268,8 @@ public class MessageOffloader extends ContextProcessor {
         try {
             // postTokenCount = the token footprint of what stays context-visible
             // after offloading (preview + marker), AC-6-04.
-            String preview = TextTruncate.safePrefix(message.getContentAsString(), config.getTrimSize())
+            String preview = TextTruncate.safePrefix(
+                    ContextUtils.extractTextContent(message.getContent()), config.getTrimSize())
                     + OMIT_STRING;
             long postTokens = ContextUtils.estimateTokens(preview + markerSuffix());
             OffloadRequest request = OffloadRequest.builder()
@@ -305,7 +307,8 @@ public class MessageOffloader extends ContextProcessor {
                 return supplied;
             }
         }
-        return OffloadNamespace.of("", context == null ? "" : context.sessionId(), "");
+        return OffloadNamespace.of("", context == null ? "" : context.sessionId(),
+                context == null ? "" : context.contextId());
     }
 
     private static long estimateTokens(BaseMessage message, SessionModelContext context) {
@@ -335,14 +338,16 @@ public class MessageOffloader extends ContextProcessor {
 
     int getOffloadRange(List<BaseMessage> messages) {
         List<BaseMessage> safeMessages = messages == null ? List.of() : messages;
-        Optional<Integer> lastAiMessageIndex = Optional.empty();
-        if (config.isKeepLastRound()) {
-            lastAiMessageIndex = ContextUtils.findLastAiMessageWithoutToolCall(safeMessages);
-        }
         int keepIndex = config.getMessagesToKeep() == null
                 ? safeMessages.size()
-                : safeMessages.size() - config.getMessagesToKeep();
-        return lastAiMessageIndex.map(index -> Math.min(index, keepIndex)).orElse(keepIndex);
+                : Math.max(0, safeMessages.size() - config.getMessagesToKeep());
+        if (!config.isKeepLastRound()) {
+            return keepIndex;
+        }
+        int lastFinalAssistantIndex = ContextUtils.findLastAiMessageWithoutToolCall(safeMessages).orElse(0);
+        int lastRealUserIndex = ContextUtils.findLastRealUserMessageIndex(safeMessages).orElse(0);
+        int closedRoundBoundary = Math.max(lastFinalAssistantIndex, lastRealUserIndex);
+        return Math.min(closedRoundBoundary, keepIndex);
     }
 
     boolean hasOffloadCandidate(List<BaseMessage> messages, SessionModelContext context) {
@@ -408,11 +413,7 @@ public class MessageOffloader extends ContextProcessor {
      * results (共享约定 5), mirroring the flag into the anti-recursion check.
      */
     private static boolean hasOffloadDoneTailLine(BaseMessage message) {
-        if (message == null) {
-            return false;
-        }
-        String content = message.getContentAsString();
-        if (content == null) {
+        if (message == null || !(message.getContent() instanceof String content)) {
             return false;
         }
         int lineStart = content.lastIndexOf(OFFLOAD_DONE_METADATA_KEY);
@@ -536,6 +537,9 @@ public class MessageOffloader extends ContextProcessor {
         if ("tool".equals(source.getRole()) && source instanceof ToolMessage toolMessage) {
             safeKwargs.putIfAbsent("tool_call_id", toolMessage.getToolCallId());
         }
+        if (source instanceof AssistantMessage assistantMessage) {
+            OffloadMessages.mergeAssistantFields(safeKwargs, assistantMessage);
+        }
         String marker = String.format(OFFLOAD_MESSAGE_MARKER, ref.handle(), ref.type(),
                 ref.pathOrKey() == null ? "" : ref.pathOrKey());
         return OffloadMessages.createOffloadMessage(
@@ -556,6 +560,9 @@ public class MessageOffloader extends ContextProcessor {
         Map<String, Object> safeKwargs = new LinkedHashMap<>(kwargs == null ? Map.of() : kwargs);
         if ("tool".equals(source.getRole()) && source instanceof ToolMessage toolMessage) {
             safeKwargs.putIfAbsent("tool_call_id", toolMessage.getToolCallId());
+        }
+        if (source instanceof AssistantMessage assistantMessage) {
+            OffloadMessages.mergeAssistantFields(safeKwargs, assistantMessage);
         }
         return OffloadMessages.createOffloadMessage(
                 source.getRole(),

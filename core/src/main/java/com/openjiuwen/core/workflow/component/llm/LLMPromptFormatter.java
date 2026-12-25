@@ -6,7 +6,11 @@ package com.openjiuwen.core.workflow.component.llm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.context.context.ContextUtils;
+import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -94,13 +98,32 @@ public final class LLMPromptFormatter {
             return history;
         }
 
-        history.get(lastUserIdx).setContent(prompt);
-        return history;
+        List<BaseMessage> formatted = new ArrayList<>(history);
+        BaseMessage target = history.get(lastUserIdx);
+        BaseMessage replacement;
+        if (target instanceof UserMessage) {
+            replacement = new UserMessage();
+        } else {
+            replacement = new BaseMessage();
+        }
+        replacement.setRole(target.getRole());
+        replacement.setName(target.getName());
+        Object originalContent = target.getContent();
+        if (originalContent instanceof List<?> parts) {
+            List<Object> merged = new ArrayList<>(parts);
+            merged.add(Map.of("type", "text", "text", prompt));
+            replacement.setContent(merged);
+        } else {
+            replacement.setContent(prompt);
+        }
+        replacement.setMetadata(target.getMetadata() == null ? null : new LinkedHashMap<>(target.getMetadata()));
+        formatted.set(lastUserIdx, replacement);
+        return formatted;
     }
 
     private static Integer findLastUserIndex(List<BaseMessage> history) {
         for (int i = history.size() - 1; i >= 0; i--) {
-            if ("user".equals(history.get(i).getRole())) {
+            if (ContextUtils.isRealUserMessage(history.get(i))) {
                 return i;
             }
         }
@@ -108,10 +131,6 @@ public final class LLMPromptFormatter {
     }
 
     private static String getContentAsString(BaseMessage message) {
-        Object content = message.getContent();
-        if (content instanceof String s) {
-            return s;
-        }
-        return content != null ? content.toString() : "";
+        return ContextUtils.extractTextContent(message.getContent());
     }
 }

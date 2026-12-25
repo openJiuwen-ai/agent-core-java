@@ -17,6 +17,7 @@ import com.openjiuwen.agentteams.tools.TeamMessageManager;
 import com.openjiuwen.agentteams.tools.TeamTask;
 import com.openjiuwen.agentteams.tools.TeamTaskManager;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -132,7 +133,7 @@ public class StaleTaskHandler extends BaseCoordinationHandler {
     private void nudgeStaleClaim(TeamTask task, long nowMs, String ownName, boolean isLeader) {
         String content = formatStaleClaimNudge(task, nowMs);
         if (task.getAssignee().equals(ownName)) {
-            round.deliverInput(content);
+            round.deliverInput(content, true, ContextMessageOrigin.INTERNAL_MESSAGE);
             Loggers.AGENT.info("[{}] self-nudged stale claimed task {}",
                     ownName, task.getTaskId());
         } else if (isLeader) {
@@ -207,7 +208,7 @@ public class StaleTaskHandler extends BaseCoordinationHandler {
                     .append(task.getTitle()).append(": ").append(task.getContent())
                     .append(" (").append(timeInfo).append(")");
         }
-        round.deliverInput(sb.toString());
+        round.deliverInput(sb.toString(), true, ContextMessageOrigin.INTERNAL_MESSAGE);
         Loggers.AGENT.info("[leader] self-prompted about {} stale pending task(s)", fresh.size());
     }
 }

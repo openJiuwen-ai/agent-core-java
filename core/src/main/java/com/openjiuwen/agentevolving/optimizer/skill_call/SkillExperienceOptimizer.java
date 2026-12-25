@@ -16,6 +16,7 @@ import com.openjiuwen.agentevolving.signal.EvolutionSignal;
 import com.openjiuwen.agentevolving.signal.EvolutionTarget;
 import com.openjiuwen.agentevolving.trajectory.Updates;
 import com.openjiuwen.core.common.exception.ErrorHelper;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
@@ -311,6 +312,9 @@ public class SkillExperienceOptimizer extends BaseOptimizer {
         for (int i = 0; i < recent.size(); i++) {
             Map<String, Object> message = recent.get(i);
             String role = String.valueOf(message.getOrDefault("role", "unknown"));
+            if ("user".equals(role) && ContextUtils.isSyntheticUserMap(message)) {
+                role = "context";
+            }
             String text = extractMessageText(message.get("content")).strip();
             if (text.isEmpty()) {
                 text = "cn".equals(language) ? "(无文本)" : "(No text)";
@@ -323,8 +327,13 @@ public class SkillExperienceOptimizer extends BaseOptimizer {
                         : "\n... [truncated, original " + origLen + " chars]");
             }
             Object toolCalls = message.get("tool_calls");
-            if ("assistant".equals(role) && toolCalls instanceof List<?> calls) {
-                lines.add("[assistant] (tool_calls: " + String.join(", ", toolCallNames(calls)) + ")\n  " + text);
+            if (toolCalls == null) {
+                toolCalls = message.get("tool_call");
+            }
+            List<?> callList = toolCalls instanceof List<?> calls ? calls
+                    : (toolCalls instanceof Map<?, ?> singleCall ? List.of(singleCall) : null);
+            if ("assistant".equals(role) && callList != null) {
+                lines.add("[assistant] (tool_calls: " + String.join(", ", toolCallNames(callList)) + ")\n  " + text);
             } else {
                 lines.add("[" + role + "] " + text);
             }
@@ -687,17 +696,11 @@ public class SkillExperienceOptimizer extends BaseOptimizer {
         if (content instanceof String text) {
             return text;
         }
-        if (content instanceof List<?> list) {
-            List<String> parts = new ArrayList<>();
-            for (Object block : list) {
-                if (block instanceof Map<?, ?> map) {
-                    Object text = map.get("text");
-                    parts.add(text == null ? "" : String.valueOf(text));
-                } else if (block instanceof String text) {
-                    parts.add(text);
-                }
-            }
-            return String.join("\n", parts);
+        if (content instanceof List<?>) {
+            return ContextUtils.extractTextContent(content);
+        }
+        if (content instanceof Map<?, ?> map && map.get("type") != null) {
+            return ContextUtils.extractTextContent(content);
         }
         return String.valueOf(content);
     }
@@ -730,8 +733,7 @@ public class SkillExperienceOptimizer extends BaseOptimizer {
         if (response == null) {
             return "";
         }
-        Object content = response.getContent();
-        return content == null ? "" : String.valueOf(content);
+        return ContextUtils.extractTextContent(response.getContent());
     }
 
     private static RuntimeException propagate(Exception exc) {
