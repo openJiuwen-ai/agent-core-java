@@ -2407,97 +2407,111 @@ public class DeepAgent implements AutoCloseable {
         String sessionId = session != null
                 ? session.getSessionId()
                 : String.valueOf(normalized.getOrDefault("conversation_id", card.getName() + "_session"));
-        Object baseQuery = normalized.getOrDefault("query", "");
-        Object currentQuery = baseQuery;
-        boolean isFollowUp = false;
-        List<Map<String, Object>> rounds = new ArrayList<>();
+        TaskLoopRun run = new TaskLoopRun(normalized, session, sessionId, coordinator, lastRoundForwardedAnswer);
         int maxRounds = Math.max(1, config.getMaxIterations());
 
         startTaskLoopRuntime(session);
         bindStepCheckpointTrigger(session);
         try {
-            while (coordinator.shouldContinue() && rounds.size() < maxRounds) {
-                DeepAgentState loopState = loadState(session);
-                loopState.addPendingFollowUps(loopController.drainFollowUp(sessionId));
-                // First outer round always runs the invoke query; follow-ups apply from round 2+.
-                if (!rounds.isEmpty() && loopState.hasPendingFollowUps()) {
-                    currentQuery = loopState.pollPendingFollowUp();
-                    isFollowUp = true;
-                }
-                saveState(session, loopState);
-
-                Object roundQuery = currentQuery;
-                if (taskCompletionRail != null && currentQuery instanceof String currentQueryText) {
-                    roundQuery = taskCompletionRail.applyTaskInstruction(currentQueryText, isFollowUp);
-                }
-                Map<String, Object> roundResult = new LinkedHashMap<>(executeCoreLoopRound(
-                        roundQuery,
-                        isFollowUp,
-                        session,
-                        Boolean.TRUE.equals(normalized.get("_collect_inner_stream")),
-                        normalized
-                ));
-                recordForwardedAnswer(roundResult, lastRoundForwardedAnswer);
-                roundResult.put("query", currentQuery);
-                if (!Objects.equals(roundQuery, currentQuery)) {
-                    roundResult.put("task_instruction_query", roundQuery);
-                }
-                roundResult.put("mode", currentMode.name().toLowerCase(Locale.ROOT));
-                rounds.add(roundResult);
-
-                coordinator.incrementIteration();
-                coordinator.addTokenUsage(resolveTokenUsage(roundResult));
-                coordinator.setLastResult(roundResult);
-                recordTaskLoopStepBoundary(session, roundResult, "round-" + (rounds.size()));
-                Map<String, Object> pauseInfo = consumePauseIfRequested(session);
-                if (pauseInfo != null) {
-                    if (pauseTaskLoopAtBoundary(session, roundResult, pauseInfo)) {
-                        break;
-                    }
-                    // The pause evidence could not be persisted: the consumed
-                    // request is discarded and the loop continues with the
-                    // next round instead of ending with a paused shape that no
-                    // resume can continue.
-                }
-                // The inner ReAct agent may have consumed the pause intent at
-                // its own iteration head (both loops share the registry key);
-                // its paused round result must end the task loop, otherwise
-                // later rounds keep running after the user asked to pause.
-                if (isInnerPausedRound(roundResult)) {
-                    pauseTaskLoopAtInnerBoundary(session, roundResult);
+            while (coordinator.shouldContinue() && run.rounds.size() < maxRounds) {
+                if (!runTaskLoopRound(run)) {
                     break;
                 }
-                if (isExplicitCompletionPolicy) {
-                    updateCompletionPromise(coordinator, roundResult);
-                    if (!coordinator.shouldContinue()) {
-                        break;
-                    }
-                }
-                if (coordinator.isAborted()) {
-                    break;
-                }
-                if ("interrupt".equals(String.valueOf(roundResult.get("result_type")))) {
-                    break;
-                }
-
-                loopState = loadState(session);
-                loopState.addPendingFollowUps(loopController.drainFollowUp(sessionId));
-                saveState(session, loopState);
-                if (loopController.hasFollowUp() || loopState.hasPendingFollowUps()) {
-                    continue;
-                }
-                if (hasRemainingTasks(session)) {
-                    currentQuery = baseQuery;
-                    isFollowUp = false;
-                    continue;
-                }
-                break;
             }
         } finally {
             stopTaskLoopRuntime(session);
             // Keep loopCoordinator/loopController instances for abort/followUp between rounds.
         }
+        return buildTaskLoopResult(normalized, run.rounds, coordinator);
+    }
 
+    private boolean runTaskLoopRound(TaskLoopRun run) {
+        Object roundQuery = prepareRoundQuery(run);
+        Map<String, Object> roundResult = executeTaskLoopRound(run, roundQuery);
+        if (shouldEndTaskLoop(run, roundResult)) {
+            return false;
+        }
+        return advanceTaskLoop(run);
+    }
+
+    private Object prepareRoundQuery(TaskLoopRun run) {
+        DeepAgentState loopState = loadState(run.session);
+        loopState.addPendingFollowUps(loopController.drainFollowUp(run.sessionId));
+        // First outer round always runs the invoke query; follow-ups apply from round 2+.
+        if (!run.rounds.isEmpty() && loopState.hasPendingFollowUps()) {
+            run.currentQuery = loopState.pollPendingFollowUp();
+            run.isFollowUp = true;
+        }
+        saveState(run.session, loopState);
+        if (taskCompletionRail != null && run.currentQuery instanceof String currentQueryText) {
+            return taskCompletionRail.applyTaskInstruction(currentQueryText, run.isFollowUp);
+        }
+        return run.currentQuery;
+    }
+
+    private Map<String, Object> executeTaskLoopRound(TaskLoopRun run, Object roundQuery) {
+        Map<String, Object> roundResult = new LinkedHashMap<>(executeCoreLoopRound(
+                roundQuery,
+                run.isFollowUp,
+                run.session,
+                Boolean.TRUE.equals(run.normalized.get("_collect_inner_stream")),
+                run.normalized
+        ));
+        recordForwardedAnswer(roundResult, run.lastRoundForwardedAnswer);
+        roundResult.put("query", run.currentQuery);
+        if (!Objects.equals(roundQuery, run.currentQuery)) {
+            roundResult.put("task_instruction_query", roundQuery);
+        }
+        roundResult.put("mode", currentMode.name().toLowerCase(Locale.ROOT));
+        run.rounds.add(roundResult);
+
+        run.coordinator.incrementIteration();
+        run.coordinator.addTokenUsage(resolveTokenUsage(roundResult));
+        run.coordinator.setLastResult(roundResult);
+        recordTaskLoopStepBoundary(run.session, roundResult, "round-" + (run.rounds.size()));
+        return roundResult;
+    }
+
+    // The pause request that could not be persisted is discarded and the loop continues with the
+    // next round instead of ending with a paused shape that no resume can continue.
+    private boolean shouldEndTaskLoop(TaskLoopRun run, Map<String, Object> roundResult) {
+        Map<String, Object> pauseInfo = consumePauseIfRequested(run.session);
+        if (pauseInfo != null && pauseTaskLoopAtBoundary(run.session, roundResult, pauseInfo)) {
+            return true;
+        }
+        // The inner ReAct agent may have consumed the pause intent at its own iteration head (both
+        // loops share the registry key); its paused round result must end the task loop.
+        if (isInnerPausedRound(roundResult)) {
+            pauseTaskLoopAtInnerBoundary(run.session, roundResult);
+            return true;
+        }
+        if (isExplicitCompletionPolicy) {
+            updateCompletionPromise(run.coordinator, roundResult);
+            if (!run.coordinator.shouldContinue()) {
+                return true;
+            }
+        }
+        return run.coordinator.isAborted()
+                || "interrupt".equals(String.valueOf(roundResult.get("result_type")));
+    }
+
+    private boolean advanceTaskLoop(TaskLoopRun run) {
+        DeepAgentState loopState = loadState(run.session);
+        loopState.addPendingFollowUps(loopController.drainFollowUp(run.sessionId));
+        saveState(run.session, loopState);
+        if (loopController.hasFollowUp() || loopState.hasPendingFollowUps()) {
+            return true;
+        }
+        if (hasRemainingTasks(run.session)) {
+            run.currentQuery = run.baseQuery;
+            run.isFollowUp = false;
+            return true;
+        }
+        return false;
+    }
+
+    private Map<String, Object> buildTaskLoopResult(Map<String, Object> normalized,
+            List<Map<String, Object>> rounds, LoopCoordinator coordinator) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("type", "deep_agent_result");
         result.put("agent_name", card.getName());
@@ -4671,5 +4685,42 @@ public class DeepAgent implements AutoCloseable {
          * initialization); every registration has been released.
          */
         DESTROYED
+    }
+
+    /**
+     * Per-run state of one task loop execution: the rounds collected so far and the query the next
+     * round runs with.
+     *
+     * @since 0.1.19
+     */
+    private static final class TaskLoopRun {
+        private final Map<String, Object> normalized;
+
+        private final AgentSessionApi session;
+
+        private final String sessionId;
+
+        private final LoopCoordinator coordinator;
+
+        private final List<Map<String, Object>> rounds = new ArrayList<>();
+
+        private final Object baseQuery;
+
+        private final AtomicBoolean lastRoundForwardedAnswer;
+
+        private Object currentQuery;
+
+        private boolean isFollowUp;
+
+        private TaskLoopRun(Map<String, Object> normalized, AgentSessionApi session, String sessionId,
+                LoopCoordinator coordinator, AtomicBoolean lastRoundForwardedAnswer) {
+            this.normalized = normalized;
+            this.session = session;
+            this.sessionId = sessionId;
+            this.coordinator = coordinator;
+            this.baseQuery = normalized.getOrDefault("query", "");
+            this.currentQuery = this.baseQuery;
+            this.lastRoundForwardedAnswer = lastRoundForwardedAnswer;
+        }
     }
 }
