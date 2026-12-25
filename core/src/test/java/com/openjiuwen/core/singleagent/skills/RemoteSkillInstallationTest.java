@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
 
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.SessionContextHolder;
@@ -130,6 +131,40 @@ class RemoteSkillInstallationTest {
             assertThat(registry.getAll()).extracting(Skill::getName).containsExactly("report");
             assertThat(rail.getSkillsMeta()).extracting(SkillDescriptor::name).containsExactly("report");
         }
+    }
+
+    @Test
+    void reactSkillToolReadsItsOwnSkillsAcrossRefreshAndRecreation() throws Exception {
+        Hub hub = new Hub(temp.resolve("storage"));
+        AgentCard sharedCard = card();
+        try (ReActAgent localAgent = configure(new ReActAgent(sharedCard))) {
+            try (ReActAgent remote = configure(new ReActAgent(sharedCard))) {
+                remote.setSkillRepository(hub);
+                remote.prepareSkillsAsync().toCompletableFuture().join();
+                localAgent.registerSkill(local("translate").toString()).toCompletableFuture().join();
+                assertThat(readTranslateSkill(remote)).contains("V1");
+                assertThat(readTranslateSkill(localAgent)).contains("description: local");
+
+                hub.version = "V2";
+                remote.refreshSkillsAsync().toCompletableFuture().join();
+                assertThat(readTranslateSkill(remote)).contains("V2");
+                assertThat(readTranslateSkill(localAgent)).contains("description: local");
+            }
+
+            assertThat(readTranslateSkill(localAgent)).contains("description: local");
+            try (ReActAgent replacement = configure(new ReActAgent(sharedCard))) {
+                replacement.setSkillRepository(hub);
+                replacement.prepareSkillsAsync().toCompletableFuture().join();
+                assertThat(readTranslateSkill(replacement)).contains("V2");
+                assertThat(readTranslateSkill(localAgent)).contains("description: local");
+            }
+        }
+    }
+
+    private static String readTranslateSkill(ReActAgent agent) {
+        var result = agent.getAbilityManager().execute(ToolCall.builder().id("skill-read")
+                .name("skill_tool").arguments("{\"skill_name\":\"translate\"}").build());
+        return result.get(0).result().toString();
     }
 
     @Test

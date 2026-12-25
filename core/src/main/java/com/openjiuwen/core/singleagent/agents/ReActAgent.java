@@ -1025,7 +1025,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         Optional<Tool> skillTool = findActiveSkillTool(toolCall.getName(), session);
         Object ability = getAbilityManager().get(toolCall.getName()).orElse(null);
         boolean toolRuntimeMissing = ability instanceof ToolCard toolCard
-                && Runner.resourceMgr().getTool(toolCard.getId()) == null;
+                && !getAbilityManager().hasToolRuntime(toolCard);
         return skillTool.isEmpty()
                 && (ability == null || toolRuntimeMissing)
                 && !getAbilityManager().isExternalTool(toolCall.getName());

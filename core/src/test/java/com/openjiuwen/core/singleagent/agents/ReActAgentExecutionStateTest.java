@@ -477,7 +477,8 @@ class ReActAgentExecutionStateTest {
         assertPendingRestored(PendingKind.PERMISSION, newSession(EXECUTION_A, agent.getCard()));
 
         AgentSession second = new AgentSession(SESSION_ID, null, agent.getCard());
-        Map<String, Object> secondResult = topLevelResult(drain(agent.stream(
+        // 正常路径内层已转发 answer 帧，外层不再追加整包：终答取转发的那一帧
+        Map<String, Object> secondResult = terminalAnswer(drain(agent.stream(
                 deepAgentInput("start B", EXECUTION_B), second, List.of(StreamMode.OUTPUT))));
 
         assertThat(secondResult).containsEntry("result_type", "answer").containsEntry("output", "B finished");
@@ -763,6 +764,19 @@ class ReActAgentExecutionStateTest {
         agent.setReactAgent(inner, true);
         deepAgents.add(agent);
         return agent;
+    }
+
+    // 正常路径下外层不再追加整包：取内层转发的终答帧载荷
+    private static Map<String, Object> terminalAnswer(List<Object> chunks) {
+        for (int index = chunks.size() - 1; index >= 0; index--) {
+            Object chunk = chunks.get(index);
+            if (chunk instanceof OutputSchema schema && "answer".equals(schema.getType())
+                    && schema.getPayload() instanceof Map<?, ?> payload) {
+                Object output = payload.get("output");
+                return resultOf(output instanceof Map<?, ?> outputMap ? outputMap : payload);
+            }
+        }
+        throw new AssertionError("No forwarded terminal answer frame: " + chunks);
     }
 
     private static Map<String, Object> topLevelResult(List<Object> chunks) {

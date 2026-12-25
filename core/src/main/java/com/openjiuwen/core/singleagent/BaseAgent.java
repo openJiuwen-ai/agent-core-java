@@ -151,7 +151,7 @@ public abstract class BaseAgent implements AgentCallbackFirer {
     private void registerSkillMetaTool() {
         LocalFunction metaTool =
                 new LocalFunction(skillMetaToolCard(), this::invokeSkillMetaTool);
-        abilityManager.addAbility(metaTool.getCard(), metaTool);
+        abilityManager.addAgentTool(metaTool);
     }
 
     private ToolCard skillMetaToolCard() {
@@ -430,19 +430,6 @@ public abstract class BaseAgent implements AgentCallbackFirer {
         lazyInitSkill();
         if (skillUtil == null) {
             throw new IllegalStateException("sys_operation_id is required before installing remote skills");
-        }
-        if (isSandbox) {
-            synchronized (skillUtilLock) {
-                var current = abilityManager.getTools().get("skill_tool");
-                if (current == null || "skill_tool".equals(current.getId())) {
-                    // The legacy global tool may close over another agent's registry.
-                    ToolCard scoped = skillMetaToolCard();
-                    scoped.setStateless(false);
-                    abilityManager.remove("skill_tool");
-                    abilityManager.addAbility(scoped, new LocalFunction(scoped, this::invokeSkillMetaTool));
-                    isSkillMetaToolRegistered = true;
-                }
-            }
         }
         ensureSkillMetaToolRegistered();
         skillUtil.getSkillManager().installRemoteSkills(previous, candidate, isSandbox,

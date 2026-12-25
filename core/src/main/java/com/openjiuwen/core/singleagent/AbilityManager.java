@@ -86,6 +86,7 @@ public class AbilityManager {
             "MAX_TOOL_CALL_TIMEOUT_HARD_LIMIT", 3600.0D);
 
     private final Map<String, ToolCard> tools = Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Map<String, Tool> agentTools = new LinkedHashMap<>();
     private java.util.function.Function<Object, com.openjiuwen.core.sysop.SysOperation> sandboxOperation;
 
     private final Map<String, WorkflowCard> workflows = Collections.synchronizedMap(new LinkedHashMap<>());
@@ -233,6 +234,16 @@ public class AbilityManager {
         return add(card);
     }
 
+    void addAgentTool(Tool tool) {
+        ToolCard card = tool.getCard();
+        synchronized (tools) {
+            AddAbilityResult result = add(card);
+            if (result.isAdded()) {
+                agentTools.put(card.getName(), tool);
+            }
+        }
+    }
+
     /**
      * Remove a tool ability from this manager and, when stateful, the resource manager.
      */
@@ -306,8 +317,9 @@ public class AbilityManager {
 
     public Object remove(String name) {
         Object removed = null;
-        if (tools.containsKey(name)) {
+        synchronized (tools) {
             removed = tools.remove(name);
+            agentTools.remove(name);
         }
         if (workflows.containsKey(name)) {
             removed = workflows.remove(name);
@@ -963,11 +975,11 @@ public class AbilityManager {
             throw AbilityExecutionError.of(toolCall, exception.getMessage(), exception);
         }
         String toolName = toolCall.getName();
-        if (tools.containsKey(toolName)) {
-            ToolCard toolCard = tools.get(toolName);
-            String toolId = blankToNull(toolCard.getId()) == null ? toolCard.getName() : toolCard.getId();
-            Tool tool = lookupTool(toolId, session, tag);
+        ToolCard toolCard = tools.get(toolName);
+        if (toolCard != null) {
+            Tool tool = resolveRegisteredTool(toolCard, session, tag);
             if (tool == null) {
+                String toolId = blankToNull(toolCard.getId()) == null ? toolName : toolCard.getId();
                 throw AbilityExecutionError.of(toolCall, "Tool instance not found in resource_mgr: " + toolId);
             }
             return invokeRegisteredTool(tool, toolCard, toolCall, parsedArguments, session);
@@ -1282,6 +1294,27 @@ public class AbilityManager {
             }
         }
         return null;
+    }
+
+    /**
+     * Checks whether a registered tool card has an executable implementation.
+     *
+     * @param card tool card advertised by the agent
+     * @return whether the tool is available without a session override
+     */
+    public boolean hasToolRuntime(ToolCard card) {
+        return resolveRegisteredTool(card, null, null) != null;
+    }
+
+    private Tool resolveRegisteredTool(ToolCard card, Object session, Object tag) {
+        synchronized (tools) {
+            Tool local = agentTools.get(card.getName());
+            if (local != null) {
+                return local;
+            }
+        }
+        String id = blankToNull(card.getId()) == null ? card.getName() : card.getId();
+        return lookupTool(id, session, tag);
     }
 
     private String toolExecutionResourceKey(ToolCall toolCall) {
