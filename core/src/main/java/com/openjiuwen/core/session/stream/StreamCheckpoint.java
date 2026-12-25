@@ -90,7 +90,7 @@ public final class StreamCheckpoint {
                 session.markPostRunDone();
             }
             runStreamAction(copyRunState).ifPresent(session::recordCheckpointFailure);
-            emitter.completeCheckpoint();
+            cleanup.closeStream = emitter.completeCheckpoint();
         }
     }
 
@@ -104,9 +104,14 @@ public final class StreamCheckpoint {
     }
 
     private final class StreamCleanup implements AutoCloseable {
+        private boolean closeStream = true;
+
         @Override
         public void close() {
             LoggingUtils.setSessionId();
+            if (!closeStream) {
+                return;
+            }
             if (session.checkpointFailure() == null) {
                 session.closeStream();
             } else {

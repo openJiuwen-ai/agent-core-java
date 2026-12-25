@@ -105,32 +105,32 @@ public class StreamEmitter {
         runActions(actions);
     }
 
-    /** Complete one checkpoint scope and release deferred producer actions. */
-    public void completeCheckpoint() {
+    /**
+     * Complete one producer's checkpoint, releasing deferred output on the last one.
+     *
+     * @return true only for the producer responsible for closing this stream
+     */
+    public boolean completeCheckpoint() {
         List<Runnable> actions;
-        synchronized (this) {
-            if (checkpointDepth == 0 || --checkpointDepth > 0) {
-                return;
-            }
-            actions = deferredActions;
-            deferredActions = null;
-        }
-        if (streamFailure != null || actions == null) {
-            state = State.FAILED;
-            return;
-        }
         List<Runnable> rounds;
         synchronized (this) {
-            rounds = roundActions == null ? List.of() : new ArrayList<>(roundActions);
+            if (checkpointDepth == 0 || --checkpointDepth > 0) {
+                return false;
+            }
+            actions = deferredActions;
+            rounds = roundActions;
+            deferredActions = null;
             roundActions = null;
+            if (streamFailure != null || state == State.CLOSED) {
+                return true;
+            }
+            state = State.COMMITTED;
         }
         runActions(rounds);
         if (streamFailure == null) {
             runActions(actions);
         }
-        if (streamFailure == null) {
-            state = State.COMMITTED;
-        }
+        return true;
     }
 
     private void runActions(List<Runnable> actions) {

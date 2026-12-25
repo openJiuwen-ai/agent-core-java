@@ -5,6 +5,7 @@
 package com.openjiuwen.harness.deep_agent;
 
 import com.openjiuwen.core.controller.schema.ControllerOutputChunk;
+import com.openjiuwen.core.controller.schema.ControllerOutputPayload;
 import com.openjiuwen.core.multitenant.TenantContext;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
@@ -31,6 +32,7 @@ import java.util.Optional;
 public class DeepAgentSession implements AgentSessionApi.Streaming {
 
     private final AgentSession facade;
+    private boolean taskLoopOwnsCompletion;
 
     public DeepAgentSession(String sessionId) {
         this.facade = new AgentSession(sessionId, null, null);
@@ -75,6 +77,10 @@ public class DeepAgentSession implements AgentSessionApi.Streaming {
      */
     public DeepAgentSession(String sessionId, Object config, Object checkpointer, AgentCard card) {
         this(sessionId, config, card);
+    }
+
+    void deferCompletionToTaskLoop() {
+        taskLoopOwnsCompletion = true;
     }
 
     void forwardThroughOuterSession() {
@@ -124,6 +130,11 @@ public class DeepAgentSession implements AgentSessionApi.Streaming {
     @Override
     public void writeStream(Object data) {
         if (data instanceof ControllerOutputChunk chunk && chunk.getControllerPayload() != null) {
+            // The scheduler can report an empty queue between rounds or after an interrupt.
+            if (taskLoopOwnsCompletion
+                    && ControllerOutputPayload.ALL_TASKS_PROCESSED.equals(chunk.getControllerPayload().getType())) {
+                return;
+            }
             var delivery = CoreTaskLoopEventExecutor.deliveryOf(chunk);
             if (delivery != CoreTaskLoopEventExecutor.Delivery.PROGRESS) {
                 if (delivery == CoreTaskLoopEventExecutor.Delivery.ROUND) {

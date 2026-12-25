@@ -25,6 +25,8 @@ import com.openjiuwen.core.controller.modules.EventQueue;
 import com.openjiuwen.core.controller.modules.TaskFilter;
 import com.openjiuwen.core.controller.modules.TaskManager;
 import com.openjiuwen.core.controller.modules.TaskScheduler;
+import com.openjiuwen.core.controller.schema.ControllerOutputChunk;
+import com.openjiuwen.core.controller.schema.ControllerOutputPayload;
 import com.openjiuwen.core.controller.schema.DataFrame;
 import com.openjiuwen.core.controller.schema.InputEvent;
 import com.openjiuwen.core.controller.schema.TaskInteractionEvent;
@@ -1796,6 +1798,7 @@ public class DeepAgent implements AutoCloseable {
         }
         StreamCheckpoint checkpoint = StreamCheckpoint.begin(effectiveSession);
         if (config.isEnableTaskLoop() && !resumeInput) {
+            effectiveSession.deferCompletionToTaskLoop();
             return streamTaskLoop(normalized, effectiveSession, session, checkpoint);
         }
         if (resumeInput) {
@@ -1833,7 +1836,12 @@ public class DeepAgent implements AutoCloseable {
                     normalized,
                     () -> runTaskLoop(normalized, effectiveSession, lastRoundForwardedAnswer)
             );
-            if (!lastRoundForwardedAnswer.get() || !isPlainAnswerResult(result)) {
+            boolean completed = isSuccessfulTaskLoopResult(result);
+            if (completed) {
+                effectiveSession.writeFinalResult(new ControllerOutputChunk(0,
+                        ControllerOutputPayload.allTasksProcessed("All tasks have been successfully processed"), true));
+            }
+            if (!lastRoundForwardedAnswer.get() || !completed || !"answer".equals(result.get("result_type"))) {
                 writeTopLevelStreamResult(effectiveSession, 0, result, true);
             }
         } catch (Error error) {
@@ -3021,14 +3029,14 @@ public class DeepAgent implements AutoCloseable {
         }
     }
 
-    // The outer package repeats an answer the inner round already forwarded. Only a plain answer
-    // result may be dropped: failure, error, interrupt and cancellation shapes still go out so
-    // downstream keeps final_result.error, structured failure and interrupt states.
-    private static boolean isPlainAnswerResult(Map<String, Object> result) {
-        if (result == null || !"answer".equals(String.valueOf(result.get("result_type")))) {
+    // ForceFinish may emit an output with an empty result type. Preserve its outer result package.
+    private static boolean isSuccessfulTaskLoopResult(Map<String, Object> result) {
+        if (result == null || result.containsKey("failure") || result.containsKey("error")) {
             return false;
         }
-        if (result.containsKey("failure") || result.containsKey("error")) {
+        Object type = result.get("result_type");
+        boolean forcedOutput = "".equals(type) && result.containsKey("output");
+        if (!"answer".equals(type) && !forcedOutput) {
             return false;
         }
         Object finalResult = result.get("final_result");

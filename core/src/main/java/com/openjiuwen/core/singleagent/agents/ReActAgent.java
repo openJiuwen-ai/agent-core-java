@@ -2979,7 +2979,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (!Boolean.TRUE.equals(ctx.getExtra().get("_streaming"))) {
             return;
         }
-        session.writeStream(ToolLifecycleOutputFactory.buildExternalToolPendingOutput(
+        session.writeFinalResult(ToolLifecycleOutputFactory.buildExternalToolPendingOutput(
                 pendingState.getExternalToolCalls(),
                 nextStreamIndex(ctx)
         ));
@@ -3151,6 +3151,10 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private Iterator<Object> startBackgroundStream(Object inputs, AgentSessionApi session) {
         String streamThreadName = resolveStreamWorkerThreadName(inputs);
         Object cancelKey = cancelFlagKey(session);
+        if (session instanceof AgentSession agentSession && agentSession.isPostRunDone()
+                && agentSession.getInner().renewClosedStream()) {
+            agentSession.resetPostRunState();
+        }
         StreamCheckpoint checkpoint = StreamCheckpoint.begin(session);
         StreamCancellation cancellation = new StreamCancellation();
         CANCEL_STREAMS.put(cancelKey, cancellation);

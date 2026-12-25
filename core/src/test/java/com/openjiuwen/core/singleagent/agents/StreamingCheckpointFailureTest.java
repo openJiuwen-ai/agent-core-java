@@ -429,7 +429,7 @@ class StreamingCheckpointFailureTest {
                     "processing.answer", "task_completion", "llm_output", "processing"));
             if (!reject) {
                 expected.addAll(List.of("answer", "processing.answer", "task_completion",
-                        "all_tasks_processed", "answer"));
+                        "all_tasks_processed"));
             }
             assertEquals(expected, events);
             assertEquals(events, callbacks);
