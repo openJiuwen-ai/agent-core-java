@@ -123,16 +123,27 @@ public abstract class AbstractRemoteSkillRepository<C
         if (cause instanceof Error fatal) {
             throw fatal;
         }
-        var failure = new IllegalStateException(getClass().getSimpleName() + " failed during "
-                + preparation.phase + ": " + cause.getMessage(), cause);
+        var failure = preparationFailure(preparation.phase, cause);
         if (preparation.batch != null) {
             try {
                 deleteBatch(preparation.batch);
             } catch (IOException cleanup) {
-                failure.addSuppressed(cleanup);
+                failure.addSuppressed(new IOException("Failed to clean up the remote skill candidate"));
             }
         }
         throw failure;
+    }
+
+    /**
+     * Maps a preparation failure to the exception returned to callers.
+     *
+     * @param phase preparation stage
+     * @param cause original failure
+     * @return the provider's preparation exception
+     */
+    protected IllegalStateException preparationFailure(String phase, Throwable cause) {
+        return new IllegalStateException(getClass().getSimpleName() + " failed during "
+                + phase + ": " + cause.getMessage(), cause);
     }
 
     private final class Preparation {

@@ -4,6 +4,9 @@
 
 package com.openjiuwen.core.singleagent.skills;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import com.openjiuwen.core.sysop.BaseFsOperation;
 import com.openjiuwen.core.sysop.OperationMode;
 import com.openjiuwen.core.sysop.protocal.BaseFsProtocal;
@@ -17,9 +20,13 @@ import com.openjiuwen.core.sysop.result.SearchFilesResult;
 import com.openjiuwen.core.sysop.result.UploadFileResult;
 import com.openjiuwen.core.sysop.result.UploadFileStreamResult;
 import com.openjiuwen.core.sysop.result.WriteFileResult;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,8 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
-
-import static org.assertj.core.api.Assertions.assertThat;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Focused tests for GitHub remote skill utility behavior.
@@ -174,16 +180,95 @@ class RemoteSkillUtilTest {
             assertThat(skill.resolvedRevision()).isEqualTo(COMMIT);
         });
         transport.respond(docUrl, 200, "wrong bytes");
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
-                .hasRootCauseMessage("Git blob integrity mismatch for skills/SKILL.md");
+        assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
+                .hasRootCauseMessage("GitHubSkillRepository failed during download: Git blob integrity mismatch");
         try (var batches = Files.list(tempDir)) {
             assertThat(batches.toList()).containsExactly(v1.scanRoot().getParent());
         }
         transport.respond(rootUrl, 200, "{\"truncated\":true,\"tree\":[]}");
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
+        assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
                 .hasStackTraceContaining("Incomplete GitHub tree");
         assertThat(repo.prepareAsync().toCompletableFuture().join()).isSameAs(v1);
         assertThat(Files.readString(v1.scanRoot().resolve("translate/SKILL.md"))).isEqualTo(doc);
+    }
+
+    @Test
+    void failedRefreshReportsSafeDetailsAndKeepsVerifiedSelection() throws Exception {
+        String marker = "fixture-sensitive-marker";
+        String doc = "---\nname: translate\ndescription: translate text\n---\nV1";
+        String blob = GitHubSkillRepository.blobId(doc.getBytes(StandardCharsets.UTF_8));
+        String docUrl = API + "/repos/owner/repo/contents/skills/SKILL.md?ref=" + COMMIT;
+        String commitResponse = "{\"sha\":\"" + COMMIT + "\"}";
+        String errorResponse = "{\"message\":\"" + marker + "\"}";
+        StubTransport transport = new StubTransport()
+                .respond(COMMIT_URL, 200, commitResponse)
+                .respond(TREE_URL, 200, """
+                        {"truncated":false,"tree":[{"type":"blob","mode":"100644","path":"skills/SKILL.md","sha":"%s"}]}
+                        """.formatted(blob))
+                .respond(docUrl, 200, doc);
+        AtomicBoolean shouldFailCredential = new AtomicBoolean();
+        GitHubSkillRepository repo = new GitHubSkillRepository(githubTree(), tempDir, () -> {
+            if (shouldFailCredential.get()) {
+                throw new IllegalStateException(marker);
+            }
+            return "";
+        }, new RemoteSkillUtil(null, API, transport, ignored -> null));
+        var v1 = repo.prepareAsync().toCompletableFuture().join();
+
+        transport.respond(COMMIT_URL, 401, errorResponse);
+        assertSafeRefreshFailure(repo, "revision resolution: HTTP 401", marker);
+        assertThat(repo.prepareAsync().toCompletableFuture().join()).isSameAs(v1);
+        transport.respond(COMMIT_URL, 200, errorResponse);
+        assertSafeRefreshFailure(repo, "revision resolution: GitHub returned an error response", marker);
+        transport.respond(COMMIT_URL, 200, "{\"sha\":\"" + marker + "\"}");
+        assertSafeRefreshFailure(repo, "revision resolution: Invalid Git object ID", marker);
+        transport.respond(COMMIT_URL, 200, commitResponse);
+        transport.respond(docUrl, 503, marker);
+        assertSafeRefreshFailure(repo, "download: HTTP 503", marker);
+        shouldFailCredential.set(true);
+        assertSafeRefreshFailure(repo, "revision resolution: GitHub credential provider failed", marker);
+
+        assertThat(repo.prepareAsync().toCompletableFuture().join()).isSameAs(v1);
+        assertThat(Files.readString(v1.scanRoot().resolve("translate/SKILL.md"))).isEqualTo(doc);
+    }
+
+    @Test
+    void preparationReportsMissingSkillDirectoryWithoutItsPath() {
+        String directory = "private-skill-directory";
+        GitHubTree tree = new GitHubTree("owner", "repo", "HEAD", directory);
+        StubTransport transport = new StubTransport()
+                .respond(COMMIT_URL, 200, "{\"sha\":\"" + COMMIT + "\"}")
+                .respond(TREE_URL, 200, "{\"truncated\":false,\"tree\":[]}");
+        GitHubSkillRepository repo = new GitHubSkillRepository(tree, tempDir, null,
+                new RemoteSkillUtil(null, API, transport, ignored -> null));
+
+        assertSafeRefreshFailure(repo, "revision resolution: Missing GitHub skill directory", directory);
+    }
+
+    @Test
+    void preparationReportsLocalStorageFailureWithoutItsPath() throws IOException {
+        Path storage = Files.createFile(tempDir.resolve("private-storage-location"));
+        StubTransport transport = new StubTransport()
+                .respond(COMMIT_URL, 200, "{\"sha\":\"" + COMMIT + "\"}")
+                .respond(TREE_URL, 200, "{\"truncated\":false,\"tree\":[]}");
+        GitHubSkillRepository repo = new GitHubSkillRepository(githubTree(), storage, null,
+                new RemoteSkillUtil(null, API, transport, ignored -> null));
+
+        assertSafeRefreshFailure(repo, "download: Failed to prepare local skill files", storage.toString());
+    }
+
+    private static void assertSafeRefreshFailure(GitHubSkillRepository repo, String diagnostic, String marker) {
+        assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
+                .hasMessageContaining(diagnostic)
+                .hasStackTraceContaining(diagnostic)
+                .satisfies(failure -> {
+                    assertThat(failure.getCause()).hasNoCause();
+                    StringWriter trace = new StringWriter();
+                    try (PrintWriter writer = new PrintWriter(trace)) {
+                        failure.printStackTrace(writer);
+                    }
+                    assertThat(trace.toString()).doesNotContain(marker, API);
+                });
     }
 
     private static GitHubTree githubTree() {
