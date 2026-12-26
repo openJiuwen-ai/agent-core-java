@@ -32,7 +32,8 @@ import java.util.stream.Stream;
  * {@code <root_dir>/traces-<YYYY-MM-DD>.jsonl}. The JSON contains
  * traceId, spanId, parentSpanId, name, kind, start/end timestamps,
  * status, and attributes — enough for downstream tools to reconstruct
- * the trace tree.</p>
+ * the trace tree. Non-finite double attributes are written as strings
+ * ({@code "NaN"}, {@code "Infinity"}, or {@code "-Infinity"}) to keep each line valid JSON.</p>
  *
  * <p>Pair this exporter with {@code BatchSpanProcessor} so span-end does
  * not block the business thread. {@code export()} appends straight to
@@ -184,6 +185,9 @@ public class TraceFileExporter implements SpanExporter {
             case LONG:
                 return value.toString();
             case DOUBLE:
+                if (value instanceof Double number && !Double.isFinite(number)) {
+                    return "\"" + number + "\"";
+                }
                 return value.toString();
             default:
                 return "\"" + escapeJson(value.toString()) + "\"";
