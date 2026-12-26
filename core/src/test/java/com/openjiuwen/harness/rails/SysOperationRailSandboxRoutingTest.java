@@ -195,7 +195,7 @@ class SysOperationRailSandboxRoutingTest {
 
             assertThat(output.isSuccess()).isTrue();
             assertThat(Files.exists(marker)).isFalse();
-            Mockito.verify(sandbox.shell).executeCmd(eq(command), any(), any(), any(), any(),
+            Mockito.verify(sandbox.shell).executeCmd(eq(command), isNull(), any(), any(), any(),
                     eq(BaseShellOperation.ShellType.POWERSHELL));
         });
     }

@@ -45,6 +45,30 @@ class PowerShellToolMissingTest {
         assertThat(result.isSuccess()).isTrue();
         assertThat(sysOperation.shell().calls).isEqualTo(1);
         assertThat(sysOperation.shell().shellType).isEqualTo(BaseShellOperation.ShellType.POWERSHELL);
+        assertThat(sysOperation.shell().cwd).isEqualTo(Cwd.getCwd());
+    }
+
+    @Test
+    void sandboxOmitsHostCwdWhenWorkdirUnspecified() throws Exception {
+        FakeSysOperation sandbox = FakeSysOperation.sandbox();
+        PowerShellTool tool = new PowerShellTool(null, () -> sandbox);
+
+        ToolOutput result = invoke(tool, Map.of("command", "Write-Output ok"));
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(sandbox.shell().calls).isEqualTo(1);
+        assertThat(sandbox.shell().cwd).isNull();
+    }
+
+    @Test
+    void sandboxPassesExplicitWorkdir() throws Exception {
+        FakeSysOperation sandbox = FakeSysOperation.sandbox();
+        PowerShellTool tool = new PowerShellTool(null, () -> sandbox);
+
+        ToolOutput result = invoke(tool, Map.of("command", "Write-Output ok", "workdir", "/sandbox/work"));
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(sandbox.shell().cwd).isEqualTo("/sandbox/work");
     }
 
     @Test
@@ -114,10 +138,19 @@ class PowerShellToolMissingTest {
     }
 
     public static final class FakeSysOperation extends SysOperation {
-        private final FakeShell shell = new FakeShell();
+        private final FakeShell shell;
 
         public FakeSysOperation() {
+            this(OperationMode.LOCAL);
+        }
+
+        private FakeSysOperation(OperationMode shellMode) {
             super(new SysOperationCard("fake", OperationMode.LOCAL, null));
+            this.shell = new FakeShell(shellMode);
+        }
+
+        static FakeSysOperation sandbox() {
+            return new FakeSysOperation(OperationMode.SANDBOX);
         }
 
         @Override
@@ -128,10 +161,15 @@ class PowerShellToolMissingTest {
 
     public static final class FakeShell extends BaseShellOperation {
         private int calls;
+        private String cwd;
         private ShellType shellType;
 
         public FakeShell() {
-            super("shell", OperationMode.LOCAL, "fake shell", null);
+            this(OperationMode.LOCAL);
+        }
+
+        public FakeShell(OperationMode mode) {
+            super("shell", mode, "fake shell", null);
         }
 
         @Override
@@ -144,6 +182,7 @@ class PowerShellToolMissingTest {
                 ShellType shellType
         ) {
             this.calls += 1;
+            this.cwd = cwd;
             this.shellType = shellType;
             ExecuteCmdResult result = new ExecuteCmdResult();
             result.setCode(StatusCode.SUCCESS.code());

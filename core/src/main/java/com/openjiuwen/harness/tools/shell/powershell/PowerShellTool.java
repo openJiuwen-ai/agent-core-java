@@ -111,7 +111,7 @@ public class PowerShellTool extends AbstractHarnessTool {
         }
         return BashTool.execute(
                 List.of("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", parsed.command()),
-                parsed.workdir(),
+                resolveCwd(parsed, false),
                 parsed.timeout()
         );
     }
@@ -186,7 +186,7 @@ public class PowerShellTool extends AbstractHarnessTool {
         }
         return shell.executeCmd(
                 parsed.command(),
-                parsed.workdir(),
+                resolveCwd(parsed, isSandbox),
                 parsed.timeout(),
                 Map.of(),
                 Map.of(),
@@ -194,12 +194,18 @@ public class PowerShellTool extends AbstractHarnessTool {
         ).join();
     }
 
+    private static String resolveCwd(PowerShellInputs parsed, boolean isSandbox) {
+        String workdir = parsed.workdir();
+        boolean unspecified = workdir == null || workdir.isBlank();
+        if (isSandbox) {
+            return unspecified ? null : workdir;
+        }
+        return unspecified ? Cwd.getCwd() : workdir;
+    }
+
     private static PowerShellInputs parseInputs(Map<String, Object> inputs) {
         String command = stringValue(inputs == null ? null : inputs.get("command")).trim();
         String workdir = stringValue(inputs == null ? null : firstPresent(inputs, "workdir", "cwd"));
-        if (workdir.isBlank()) {
-            workdir = Cwd.getCwd();
-        }
         return new PowerShellInputs(
                 command,
                 resolveTimeout(inputs == null ? null : inputs.get("timeout")),
