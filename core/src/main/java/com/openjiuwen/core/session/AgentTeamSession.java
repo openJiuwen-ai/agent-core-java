@@ -18,7 +18,7 @@ import java.util.UUID;
  * <p>Mirrors Python's {@code Session} in
  * {@code openjiuwen/core/session/agent_team.py}.</p>
  */
-public class AgentTeamSession implements AgentSessionApi {
+public class AgentTeamSession implements AgentSessionApi.Streaming {
 
     private final String sessionId;
     private final String teamId;
@@ -122,6 +122,45 @@ public class AgentTeamSession implements AgentSessionApi {
         inner.streamWriterManager().getOutputWriter().write(normalizeOutput(tagTeamPayload(data)));
     }
 
+    @Override
+    public void writeProgress(Object data) {
+        writeStream(data);
+    }
+
+    @Override
+    public void writeRoundResult(Object data) {
+        if (!inner.streamWriterManager().streamEmitter().deferRound(() -> writeStream(data))) {
+            writeStream(data);
+        }
+    }
+
+    @Override
+    public void publishCompletedRound() {
+        inner.streamWriterManager().streamEmitter().publishRound();
+    }
+
+    @Override
+    public void writeFinalResult(Object data) {
+        if (!inner.streamWriterManager().streamEmitter().defer(() -> writeStream(data))) {
+            writeStream(data);
+        }
+    }
+
+    @Override
+    public void recordCheckpointFailure(RuntimeException failure) {
+        inner.streamWriterManager().streamEmitter().checkpointFailed(failure);
+    }
+
+    @Override
+    public RuntimeException checkpointFailure() {
+        return inner.streamWriterManager().streamEmitter().streamFailure();
+    }
+
+    @Override
+    public boolean isCheckpointEnabled() {
+        return inner.checkpointer() != null;
+    }
+
     public void writeCustomStream(Object data) {
         inner.streamWriterManager().getCustomWriter().write(tagTeamPayload(data));
     }
@@ -200,8 +239,7 @@ public class AgentTeamSession implements AgentSessionApi {
             return this;
         }
         closeStream();
-        commit();
-        postRunDone = true;
+        commitPostRun();
         return this;
     }
 

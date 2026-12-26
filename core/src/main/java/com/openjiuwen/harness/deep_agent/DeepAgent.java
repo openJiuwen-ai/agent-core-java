@@ -25,6 +25,8 @@ import com.openjiuwen.core.controller.modules.EventQueue;
 import com.openjiuwen.core.controller.modules.TaskFilter;
 import com.openjiuwen.core.controller.modules.TaskManager;
 import com.openjiuwen.core.controller.modules.TaskScheduler;
+import com.openjiuwen.core.controller.schema.ControllerOutputChunk;
+import com.openjiuwen.core.controller.schema.ControllerOutputPayload;
 import com.openjiuwen.core.controller.schema.DataFrame;
 import com.openjiuwen.core.controller.schema.InputEvent;
 import com.openjiuwen.core.controller.schema.TaskInteractionEvent;
@@ -58,6 +60,7 @@ import com.openjiuwen.core.session.interaction.AgentInterrupt;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.core.session.stream.StreamMode;
+import com.openjiuwen.core.session.stream.StreamCheckpoint;
 import com.openjiuwen.core.session.tracer.Tracer;
 import com.openjiuwen.core.singleagent.AbilityManager;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
@@ -104,6 +107,9 @@ import com.openjiuwen.harness.tools.CheckpointerRedisTodoStorageProvider;
 import com.openjiuwen.harness.tools.SessionToolkit;
 import com.openjiuwen.harness.workspace.DirectoryBuilder;
 import com.openjiuwen.harness.workspace.Workspace;
+
+import com.google.common.base.Throwables;
+
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
@@ -1790,47 +1796,39 @@ public class DeepAgent implements AutoCloseable {
         if (session != null) {
             mergeSessionState(session, effectiveSession);
         }
+        StreamCheckpoint checkpoint = StreamCheckpoint.begin(effectiveSession);
         if (config.isEnableTaskLoop() && !resumeInput) {
-            return streamTaskLoop(normalized, effectiveSession, session);
+            effectiveSession.deferCompletionToTaskLoop();
+            return streamTaskLoop(normalized, effectiveSession, session, checkpoint);
         }
         if (resumeInput) {
-            return streamResume(normalized, effectiveSession, session);
+            return streamResume(normalized, effectiveSession, session, checkpoint);
         }
-        return streamInvokeOnce(normalized, effectiveSession, session);
+        return streamInvokeOnce(normalized, effectiveSession, session, checkpoint);
     }
 
     private java.util.Iterator<Object> streamTaskLoop(
             Map<String, Object> normalized,
             DeepAgentSession effectiveSession,
-            AgentSessionApi session
+            AgentSessionApi session,
+            StreamCheckpoint checkpoint
     ) {
         try {
-            STREAM_EXECUTOR.execute(() -> runStreamTaskLoop(normalized, effectiveSession, session));
+            STREAM_EXECUTOR.execute(() -> runStreamTaskLoop(normalized, effectiveSession, session, checkpoint));
         } catch (RejectedExecutionException ex) {
             // 池满（线程 + 队列全占用）：写入流错误事件而不是挂死客户端，
             // 与 AbortPolicy 语义一致——单请求失败，池子保持健康。
             writeStreamError(effectiveSession, 0, ex);
-            // 拒绝路径同样要终结流：镜像上方 finally 的关流序列（状态传播 +
-            // postRun 关 emitter 发 END_FRAME + 拷回 runState），否则客户端
-            // 迭代器要等帧间隔超时（默认 60s）才以超时错误收尾。
-            try {
-                if (session != null) {
-                    replaceSessionState(effectiveSession, session);
-                }
-            } finally {
-                effectiveSession.postRun();
-                if (session != null) {
-                    session.copyRunState(effectiveSession);
-                }
-            }
+            finishStreamSession(effectiveSession, session, checkpoint);
         }
-        return effectiveSession.streamIterator();
+        return StreamCheckpoint.ownedByProducer(effectiveSession.streamIterator());
     }
 
     private void runStreamTaskLoop(
             Map<String, Object> normalized,
             DeepAgentSession effectiveSession,
-            AgentSessionApi session
+            AgentSessionApi session,
+            StreamCheckpoint checkpoint
     ) {
         AtomicBoolean lastRoundForwardedAnswer = new AtomicBoolean();
         try {
@@ -1838,7 +1836,14 @@ public class DeepAgent implements AutoCloseable {
                     normalized,
                     () -> runTaskLoop(normalized, effectiveSession, lastRoundForwardedAnswer)
             );
-            if (!lastRoundForwardedAnswer.get() || !isPlainAnswerResult(result)) {
+            boolean isCompleted = isSuccessfulTaskLoopResult(result);
+            if (isCompleted
+                    && !loadState(effectiveSession).hasPendingFollowUps()
+                    && !hasRemainingTasks(effectiveSession)) {
+                effectiveSession.writeFinalResult(new ControllerOutputChunk(0,
+                        ControllerOutputPayload.allTasksProcessed("All tasks have been successfully processed"), true));
+            }
+            if (!lastRoundForwardedAnswer.get() || !isCompleted || !"answer".equals(result.get("result_type"))) {
                 writeTopLevelStreamResult(effectiveSession, 0, result, true);
             }
         } catch (Error error) {
@@ -1847,55 +1852,55 @@ public class DeepAgent implements AutoCloseable {
                 | IllegalStateException | UnsupportedOperationException | ClassCastException
                 | NullPointerException | IndexOutOfBoundsException | NoSuchElementException
                 | RejectedExecutionException | UncheckedIOException | SecurityException error) {
-            writeStreamError(effectiveSession, 0, error);
+            if (StreamCheckpoint.failureOf(effectiveSession) == null) {
+                writeStreamError(effectiveSession, 0, error);
+            }
         } finally {
-            finishStreamSession(effectiveSession, session);
+            finishStreamSession(effectiveSession, session, checkpoint);
         }
     }
 
     private java.util.Iterator<Object> streamInvokeOnce(
             Map<String, Object> normalized,
             DeepAgentSession effectiveSession,
-            AgentSessionApi session
+            AgentSessionApi session,
+            StreamCheckpoint checkpoint
     ) {
-        List<Object> outputs = new ArrayList<>();
         try {
             Map<String, Object> result = invokeWithLifecycle(normalized, effectiveSession);
-            writeTopLevelStreamResult(effectiveSession, outputs.size(), result, false);
+            writeTopLevelStreamResult(effectiveSession, 0, result, false);
         } catch (BaseError | AgentInterrupt | CompletionException | IllegalArgumentException | IllegalStateException
                 | UnsupportedOperationException | ClassCastException | NullPointerException
                 | IndexOutOfBoundsException | NoSuchElementException | RejectedExecutionException
                 | UncheckedIOException | SecurityException ex) {
-            writeStreamError(effectiveSession, outputs.size(), ex);
+            writeStreamError(effectiveSession, 0, ex);
         } finally {
-            finishStreamSession(effectiveSession, session);
+            finishStreamSession(effectiveSession, session, checkpoint);
         }
-        java.util.Iterator<Object> iterator = effectiveSession.streamIterator();
-        while (iterator.hasNext()) {
-            outputs.add(iterator.next());
-        }
-        return outputs.iterator();
+        return StreamCheckpoint.ownedByProducer(effectiveSession.streamIterator());
     }
 
     private java.util.Iterator<Object> streamResume(
             Map<String, Object> normalized,
             DeepAgentSession effectiveSession,
-            AgentSessionApi session
+            AgentSessionApi session,
+            StreamCheckpoint checkpoint
     ) {
         try {
-            STREAM_EXECUTOR.execute(() -> runStreamResume(normalized, effectiveSession, session));
+            STREAM_EXECUTOR.execute(() -> runStreamResume(normalized, effectiveSession, session, checkpoint));
         } catch (RejectedExecutionException ex) {
             // Pool saturated: surface the error on the stream, then close it like streamTaskLoop.
             writeStreamError(effectiveSession, 0, ex);
-            finishStreamSession(effectiveSession, session);
+            finishStreamSession(effectiveSession, session, checkpoint);
         }
-        return effectiveSession.streamIterator();
+        return StreamCheckpoint.ownedByProducer(effectiveSession.streamIterator());
     }
 
     private void runStreamResume(
             Map<String, Object> normalized,
             DeepAgentSession effectiveSession,
-            AgentSessionApi session
+            AgentSessionApi session,
+            StreamCheckpoint checkpoint
     ) {
         try {
             Map<String, Object> result = withDeepAgentInvokeLifecycle(normalized,
@@ -1910,9 +1915,11 @@ public class DeepAgent implements AutoCloseable {
                 | IllegalStateException | UnsupportedOperationException | ClassCastException
                 | NullPointerException | IndexOutOfBoundsException | NoSuchElementException
                 | RejectedExecutionException | UncheckedIOException | SecurityException error) {
-            writeStreamError(effectiveSession, 0, error);
+            if (StreamCheckpoint.failureOf(effectiveSession) == null) {
+                writeStreamError(effectiveSession, 0, error);
+            }
         } finally {
-            finishStreamSession(effectiveSession, session);
+            finishStreamSession(effectiveSession, session, checkpoint);
         }
     }
 
@@ -1970,14 +1977,14 @@ public class DeepAgent implements AutoCloseable {
         session.writeStream(new OutputSchema("error", index, payload));
     }
 
-    private void finishStreamSession(DeepAgentSession effectiveSession, AgentSessionApi session) {
-        if (session != null) {
-            replaceSessionState(effectiveSession, session);
-        }
-        effectiveSession.postRun();
-        if (session != null) {
-            session.copyRunState(effectiveSession);
-        }
+    private void finishStreamSession(DeepAgentSession effectiveSession, AgentSessionApi session,
+                                     StreamCheckpoint checkpoint) {
+        checkpoint.finish(() -> {
+            if (session != null) {
+                replaceSessionState(effectiveSession, session);
+                session.copyRunState(effectiveSession);
+            }
+        });
     }
 
     /**
@@ -2427,6 +2434,9 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private boolean runTaskLoopRound(TaskLoopRun run) {
+        if (!run.rounds.isEmpty() && run.session != null) {
+            run.session.publishCompletedRound();
+        }
         Object roundQuery = prepareRoundQuery(run);
         Map<String, Object> roundResult = executeTaskLoopRound(run, roundQuery);
         if (shouldEndTaskLoop(run, roundResult)) {
@@ -2458,6 +2468,10 @@ public class DeepAgent implements AutoCloseable {
                 Boolean.TRUE.equals(run.normalized.get("_collect_inner_stream")),
                 run.normalized
         ));
+        RuntimeException saveFailure = StreamCheckpoint.failureOf(run.session);
+        if (saveFailure != null) {
+            Throwables.throwIfUnchecked(saveFailure);
+        }
         recordForwardedAnswer(roundResult, run.lastRoundForwardedAnswer);
         roundResult.put("query", run.currentQuery);
         if (!Objects.equals(roundQuery, run.currentQuery)) {
@@ -2810,6 +2824,7 @@ public class DeepAgent implements AutoCloseable {
                 card,
                 List.of(StreamMode.OUTPUT)
         ).withExecutionScope(executionId(effectiveInputs));
+        innerSession.forwardThroughOuterSession();
         TenantContext ctx = sessionTenantContext(session);
         if (ctx != null && ctx.isTenantAware()) {
             innerSession.withTenantContext(ctx);
@@ -2843,7 +2858,9 @@ public class DeepAgent implements AutoCloseable {
             stream.forEachRemaining(chunk -> {
                 streamItems.add(chunk);
                 if (chunk instanceof OutputSchema outputSchema) {
-                    session.writeStream(outputSchema);
+                    forwardInnerOutput(session, outputSchema,
+                            Boolean.TRUE.equals(effectiveInputs.get("collect_inner_stream"))
+                                    || Boolean.TRUE.equals(effectiveInputs.get("_collect_inner_stream")));
                 }
             });
             replaceSessionState(innerSession, session);
@@ -2854,8 +2871,33 @@ public class DeepAgent implements AutoCloseable {
             }
             result.put(INNER_ANSWER_FORWARDED_KEY, hasForwardedAnswer(streamItems));
             return result;
+        } catch (BaseError failure) {
+            if (StreamCheckpoint.isSaveFailure(failure)) {
+                StreamCheckpoint.recordFailure(session, failure);
+            }
+            throw failure;
         } finally {
             activeInnerStreamingSessions.remove(sessionId, innerSession);
+        }
+    }
+
+    /**
+     * Forward inner output according to its delivery boundary.
+     *
+     * @param session destination session
+     * @param output frame from the inner agent
+     * @param isRound whether the answer belongs to a task loop round
+     */
+    private static void forwardInnerOutput(AgentSessionApi session, OutputSchema output, boolean isRound) {
+        String type = output.getType();
+        if ("llm_output".equals(type) || "llm_reasoning".equals(type)
+                || "llm_usage".equals(type) || "model_retry".equals(type)
+                || "tool_call".equals(type) || "tool_result".equals(type)) {
+            session.writeProgress(output);
+        } else if (isRound && "answer".equals(type)) {
+            session.writeRoundResult(output);
+        } else {
+            session.writeFinalResult(output);
         }
     }
 
@@ -2995,14 +3037,14 @@ public class DeepAgent implements AutoCloseable {
         }
     }
 
-    // The outer package repeats an answer the inner round already forwarded. Only a plain answer
-    // result may be dropped: failure, error, interrupt and cancellation shapes still go out so
-    // downstream keeps final_result.error, structured failure and interrupt states.
-    private static boolean isPlainAnswerResult(Map<String, Object> result) {
-        if (result == null || !"answer".equals(String.valueOf(result.get("result_type")))) {
+    // ForceFinish may emit an output with an empty result type. Preserve its outer result package.
+    private static boolean isSuccessfulTaskLoopResult(Map<String, Object> result) {
+        if (result == null || result.containsKey("failure") || result.containsKey("error")) {
             return false;
         }
-        if (result.containsKey("failure") || result.containsKey("error")) {
+        Object type = result.get("result_type");
+        boolean isForcedOutput = "".equals(type) && result.containsKey("output");
+        if (!"answer".equals(type) && !isForcedOutput) {
             return false;
         }
         Object finalResult = result.get("final_result");
@@ -3031,7 +3073,7 @@ public class DeepAgent implements AutoCloseable {
         }
         String resultType = result != null && "cancelled".equals(String.valueOf(result.get("result_type")))
                 ? "cancelled" : "answer";
-        session.writeStream(new OutputSchema("answer", index, Map.of(
+        session.writeFinalResult(new OutputSchema("answer", index, Map.of(
                 "output", result,
                 "result_type", resultType
         )));
@@ -3126,7 +3168,8 @@ public class DeepAgent implements AutoCloseable {
                 if (payload instanceof Map<?, ?> payloadMap) {
                     Map<String, Object> normalizedPayload = castMap(payloadMap);
                     if (!isTerminalAnswerEnvelope(normalizedPayload)) {
-                        normalized.add(normalizedPayload);
+                        normalized.add("answer".equals(outputSchema.getType())
+                                ? new CoreTaskLoopEventExecutor.AnswerPayload(normalizedPayload) : normalizedPayload);
                     }
                 } else if (payload != null) {
                     normalized.add(payload);

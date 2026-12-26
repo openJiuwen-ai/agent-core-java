@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.singleagent.agents;
 
+import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
@@ -26,6 +27,8 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -92,6 +95,40 @@ class ReActAgentExternalToolStreamTest {
                 ));
         assertIndexesStrictlyIncreasing(outputs);
         assertThat(normalToolInvokes).hasValue(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void pendingRequestWaitsForSuccessfulCommit(boolean reject) {
+        ReActAgent agent = pendingAgent(new AtomicInteger());
+        var refused = new IllegalStateException("checkpoint refused");
+        List<String> events = new ArrayList<>();
+        AgentSession session = new AgentSession("pending-" + UUID.randomUUID(), null, agent.getCard()) {
+            @Override
+            public void commit() {
+                events.add("commit");
+                if (reject) {
+                    throw refused;
+                }
+                super.commit();
+            }
+
+            @Override
+            public void writeStream(Object data) {
+                if (data instanceof OutputSchema frame && "external_tool_call_required".equals(frame.getType())) {
+                    events.add("request");
+                }
+                super.writeStream(data);
+            }
+        };
+        Iterator<Object> stream = agent.stream(Map.of("query", "read frontend"), session, List.of());
+        if (reject) {
+            assertThatThrownBy(() -> collectOutput(stream)).isInstanceOf(BaseError.class).hasCause(refused);
+            assertThat(events).containsExactly("commit");
+        } else {
+            singleOutput(collectOutput(stream), "external_tool_call_required");
+            assertThat(events).containsExactly("commit", "request");
+        }
     }
 
     @Test

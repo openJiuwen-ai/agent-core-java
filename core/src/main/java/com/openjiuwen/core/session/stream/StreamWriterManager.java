@@ -11,6 +11,8 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.security.UserConfig;
 
+import com.google.common.base.Throwables;
+
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -184,8 +186,9 @@ public class StreamWriterManager {
                     }
                     isDone = true;
                     nextItem = null;
-                    if (failure != null) {
-                        throw failure;
+                    RuntimeException terminalFailure = buffered == null ? streamEmitter.streamFailure() : failure;
+                    if (terminalFailure != null) {
+                        Throwables.throwIfUnchecked(terminalFailure);
                     }
                     return false;
                 }
