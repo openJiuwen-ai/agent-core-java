@@ -16,6 +16,16 @@ import com.openjiuwen.core.sysop.config.SandboxLauncherConfig;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -79,14 +89,115 @@ class SysOperationManagerTest {
         assertEquals("sandbox-2", manager.getSandboxKeyOwnerSnapshot().get(second.getIsolationKeyTemplate()));
     }
 
+    @Test
+    void concurrentSameIsolationKeyKeepsSingleOwner() throws Exception {
+        int rounds = 400;
+        int threads = 8;
+        ExecutorService pool = newPool(threads, "sysop-mgr-isolation");
+        try {
+            for (int round = 0; round < rounds; round++) {
+                SysOperationManager manager = new SysOperationManager();
+                CountDownLatch ready = new CountDownLatch(threads);
+                CountDownLatch go = new CountDownLatch(1);
+                AtomicInteger successes = new AtomicInteger();
+                List<Future<?>> futures = new ArrayList<>();
+                List<String> ids = new ArrayList<>();
+                for (int i = 0; i < threads; i++) {
+                    String id = "sandbox-" + round + "-" + i;
+                    ids.add(id);
+                    futures.add(pool.submit(() -> {
+                        ready.countDown();
+                        go.await();
+                        try {
+                            manager.addSysOperation(id, sandboxOperation(id));
+                            successes.incrementAndGet();
+                        } catch (IllegalArgumentException | BaseError ignored) {
+                            // losers must fail visibly after the winner is registered
+                        }
+                        return null;
+                    }));
+                }
+                assertTrue(ready.await(5, TimeUnit.SECONDS));
+                go.countDown();
+                for (Future<?> future : futures) {
+                    future.get(5, TimeUnit.SECONDS);
+                }
+                int present = 0;
+                for (String id : ids) {
+                    if (manager.getSysOperation(id) != null) {
+                        present++;
+                    }
+                }
+                assertEquals(1, successes.get(), "round " + round + " must accept exactly one registration");
+                assertEquals(1, present, "round " + round + " must keep exactly one sandbox operation");
+                assertEquals(1, manager.getSandboxKeyOwnerSnapshot().size(),
+                        "round " + round + " must keep exactly one isolation-key owner");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentDistinctIsolationKeysAllRegister() throws Exception {
+        int threads = 8;
+        SysOperationManager manager = new SysOperationManager();
+        ExecutorService pool = newPool(threads, "sysop-mgr-distinct");
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch go = new CountDownLatch(1);
+        AtomicInteger successes = new AtomicInteger();
+        List<Future<?>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                String id = "distinct-" + i;
+                String prefix = "iso-" + i;
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    manager.addSysOperation(id, sandboxOperation(id, prefix));
+                    successes.incrementAndGet();
+                    return null;
+                }));
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+            for (Future<?> future : futures) {
+                future.get(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(threads, successes.get());
+        assertEquals(threads, manager.getSandboxKeyOwnerSnapshot().size());
+        for (int i = 0; i < threads; i++) {
+            assertTrue(manager.getSysOperation("distinct-" + i) != null);
+        }
+    }
+
+    private static ExecutorService newPool(int threads, String poolName) {
+        AtomicInteger seq = new AtomicInteger();
+        return new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(threads * 2), runnable -> {
+                    Thread thread = new Thread(runnable, poolName + "-" + seq.incrementAndGet());
+                    thread.setUncaughtExceptionHandler((failedThread, error) ->
+                            System.err.println("Uncaught exception in " + failedThread.getName()
+                                    + ": " + error.getMessage()));
+                    return thread;
+                });
+    }
+
     private static SysOperation sandboxOperation(String id) {
+        return sandboxOperation(id, "shared");
+    }
+
+    private static SysOperation sandboxOperation(String id, String prefix) {
         SysOperationCard card = new SysOperationCard();
         card.setId(id);
         card.setMode(OperationMode.SANDBOX);
         card.setGatewayConfig(SandboxGatewayConfig.builder()
                 .isolation(SandboxIsolationConfig.builder()
                         .containerScope(ContainerScope.SYSTEM)
-                        .prefix("shared")
+                        .prefix(prefix)
                         .build())
                 .launcherConfig(SandboxLauncherConfig.builder()
                         .launcherType("pre_deploy")

@@ -682,12 +682,24 @@ public class SkillUseRail extends DeepAgentRail {
         if (!shouldRegisterFallbackTools(agent)) {
             return;
         }
-        registerOwnedTool(agent, new FilesystemTools.ReadFileTool(resolveWorkspaceRoot(agent), true,
-                () -> currentSandboxOperation().orElse(null)));
+        java.util.function.Supplier<SysOperation> sandboxTarget = this::resolveSandboxTarget;
+        registerOwnedTool(agent, new FilesystemTools.ReadFileTool(resolveWorkspaceRoot(agent), true, sandboxTarget));
         registerOwnedTool(agent, new CodeTool(null));
         Object operation = getSysOperation();
         registerOwnedTool(agent, new BashTool(operation instanceof SysOperation sysOperation ? sysOperation : null,
-                PermissionMode.AUTO, () -> currentSandboxOperation().orElse(null)));
+                PermissionMode.AUTO, sandboxTarget));
+    }
+
+    private SysOperation resolveSandboxTarget() {
+        SysOperation skillSandbox = currentSandboxOperation().orElse(null);
+        if (skillSandbox != null) {
+            return skillSandbox;
+        }
+        Object operation = getSysOperation();
+        if (operation instanceof SysOperation sysOperation && sysOperation.getMode() == OperationMode.SANDBOX) {
+            return sysOperation;
+        }
+        return null;
     }
 
     private boolean shouldRegisterFallbackTools(DeepAgent agent) {

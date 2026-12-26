@@ -198,7 +198,7 @@ public class JiuwenBoxCodeProvider extends BaseCodeProvider implements SandboxLi
                 }
                 return JiuwenBoxProviderSupport.buildCodeErrorResult(
                         "execute_code",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         ExecuteCodeResult.class,
                         seedData);
             }

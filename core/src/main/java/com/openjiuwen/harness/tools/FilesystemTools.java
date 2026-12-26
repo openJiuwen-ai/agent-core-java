@@ -669,20 +669,50 @@ public final class FilesystemTools {
      */
     public static class WriteFileTool extends AbstractHarnessTool {
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public WriteFileTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Writes through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public WriteFileTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("write_file", "WriteFileTool", "Write UTF-8 content into a workspace file."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
-            Path path = resolveWorkspacePath(workspaceRoot, requiredString(inputs, "file_path"));
-            Files.createDirectories(path.getParent());
+            String requested = requiredString(inputs, "file_path");
             String content = stringValue(inputs == null ? null : inputs.get("content"));
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    return writeSandboxFile(target, requested, content);
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox write failed: " + requested + " (" + failure + ")");
+            }
+            Path path = resolveWorkspacePath(workspaceRoot, requested);
+            Files.createDirectories(path.getParent());
             Files.writeString(path, content, StandardCharsets.UTF_8);
             return ToolOutput.success(Map.of("file_path", path.toString(),
                     "bytes_written", content.getBytes(StandardCharsets.UTF_8).length));
+        }
+
+        private static Object writeSandboxFile(SysOperation target, String requested, String content) {
+            var result = SandboxFilesystemAccess.writeText(
+                    SandboxFilesystemAccess.requireFs(target), requested, content);
+            int bytesWritten = result.getData() == null
+                    ? content.getBytes(StandardCharsets.UTF_8).length
+                    : result.getData().getSize();
+            return ToolOutput.success(Map.of("file_path", requested, "bytes_written", bytesWritten));
         }
     }
 
@@ -692,17 +722,38 @@ public final class FilesystemTools {
      */
     public static class EditFileTool extends AbstractHarnessTool {
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public EditFileTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Edits through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public EditFileTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("edit_file", "EditFileTool", "Replace text inside a workspace file."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
-            Path path = resolveWorkspacePath(workspaceRoot, requiredString(inputs, "file_path"));
+            String requested = requiredString(inputs, "file_path");
             String oldText = requiredString(inputs, "old_string");
             String newText = stringValue(inputs == null ? null : inputs.get("new_string"));
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    return editSandboxFile(target, requested, oldText, newText);
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox edit failed: " + requested + " (" + failure + ")");
+            }
+            Path path = resolveWorkspacePath(workspaceRoot, requested);
             String content = Files.readString(path, StandardCharsets.UTF_8);
             if (!content.contains(oldText)) {
                 return ToolOutput.failure("old_string not found");
@@ -711,6 +762,17 @@ public final class FilesystemTools {
             Files.writeString(path, updated, StandardCharsets.UTF_8);
             return ToolOutput.success(Map.of("file_path", path.toString(), "replacements", 1));
         }
+
+        private static Object editSandboxFile(SysOperation target, String requested, String oldText, String newText) {
+            var fs = SandboxFilesystemAccess.requireFs(target);
+            String content = SandboxFilesystemAccess.readText(fs, requested);
+            if (!content.contains(oldText)) {
+                return ToolOutput.failure("old_string not found");
+            }
+            String updated = content.replace(oldText, newText);
+            SandboxFilesystemAccess.writeText(fs, requested, updated);
+            return ToolOutput.success(Map.of("file_path", requested, "replacements", 1));
+        }
     }
 
     /**
@@ -718,15 +780,37 @@ public final class FilesystemTools {
      */
     public static class GlobTool extends AbstractHarnessTool {
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public GlobTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Searches through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public GlobTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("glob", "GlobTool", "List files under the workspace matching a glob suffix."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
             String pattern = requiredString(inputs, "pattern").replace("\\", "/");
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    List<String> matches = SandboxFilesystemAccess.search(
+                            SandboxFilesystemAccess.requireFs(target), ".", pattern);
+                    return ToolOutput.success(Map.of("matches", matches));
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox glob failed: " + pattern + " (" + failure + ")");
+            }
             String suffix = pattern.startsWith("**/*") ? pattern.substring(4) : pattern.replace("*", "");
             Path root = resolveWorkspacePath(workspaceRoot, "");
             try (Stream<Path> stream = Files.walk(root)) {
@@ -747,15 +831,39 @@ public final class FilesystemTools {
      */
     public static class ListDirTool extends AbstractHarnessTool {
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public ListDirTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Lists through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public ListDirTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("list_files", "ListDirTool", "List a workspace directory."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
-            Path path = resolveWorkspacePath(workspaceRoot, stringValue(inputs == null ? null : inputs.get("path")));
+            String requested = stringValue(inputs == null ? null : inputs.get("path"));
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    List<Map<String, Object>> entries = SandboxFilesystemAccess.listEntries(
+                            SandboxFilesystemAccess.requireFs(target),
+                            SandboxFilesystemAccess.sandboxPath(requested));
+                    return ToolOutput.success(Map.of("entries", entries));
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox list failed: " + requested + " (" + failure + ")");
+            }
+            Path path = resolveWorkspacePath(workspaceRoot, requested);
             try (Stream<Path> stream = Files.list(path)) {
                 List<Map<String, Object>> entries = stream.sorted(Comparator.comparing(Path::toString))
                         .map(entry -> {
@@ -780,14 +888,40 @@ public final class FilesystemTools {
                 List.of(".git", ".svn", ".hg", ".bzr", ".jj", ".sl");
 
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public GrepTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Searches through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public GrepTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("grep", "GrepTool", "Search text files in the workspace."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
+            String requestedPattern = requiredString(inputs, "pattern");
+            String requestedPath = stringValue(inputs == null ? null : inputs.get("path"));
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    List<String> matches = SandboxFilesystemAccess.grep(
+                            SandboxFilesystemAccess.requireFs(target),
+                            SandboxFilesystemAccess.sandboxPath(requestedPath),
+                            Pattern.compile(requestedPattern));
+                    return ToolOutput.success(Map.of("matches", matches));
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox grep failed: " + requestedPattern + " (" + failure + ")");
+            }
             if (!hasRipgrep() && isWindows()) {
                 if (inputs != null && inputs.get("type") != null) {
                     return ToolOutput.failure("type filter requires ripgrep (rg) to be installed");

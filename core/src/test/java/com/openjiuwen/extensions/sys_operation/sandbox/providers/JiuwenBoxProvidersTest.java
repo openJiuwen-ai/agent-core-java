@@ -45,11 +45,13 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -59,7 +61,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -271,6 +272,16 @@ class JiuwenBoxProvidersTest {
         return httpServer;
     }
 
+    private static void assertConnectionFailureReason(String message) {
+        assertNotNull(message);
+        int marker = message.indexOf("reason: ");
+        assertTrue(marker >= 0, message);
+        String reason = message.substring(marker + "reason: ".length()).trim();
+        assertFalse(reason.isEmpty(), message);
+        String lowered = reason.toLowerCase();
+        assertTrue(lowered.contains("connect") || lowered.contains("connection"), message);
+    }
+
     private static SandboxGatewayConfig gatewayConfig(String baseUrl, Map<String, Object> extraParams) {
         PreDeployLauncherConfig launcherConfig = new PreDeployLauncherConfig(baseUrl);
         launcherConfig.setSandboxType("jiuwenbox");
@@ -354,7 +365,7 @@ class JiuwenBoxProvidersTest {
         assertEquals(1, state.createBodies.size());
         JsonNode body = state.createBodies.get(0);
         assertEquals("bar", body.path("env").path("FOO").asText());
-        assertEquals("process", body.path("sandbox_runtime").asText());
+        assertEquals("bwrap", body.path("sandbox_runtime").asText());
         assertEquals("explicit-id", body.path("sandbox_id").asText());
         assertEquals("/tmp/stdout.log", body.path("stdout").asText());
         assertEquals("/tmp/stderr.log", body.path("stderr").asText());
@@ -376,6 +387,65 @@ class JiuwenBoxProvidersTest {
 
         assertEquals(StatusCode.SUCCESS.getCode(), result.getCode());
         assertTrue(state.authorizationHeaders.contains("Bearer secret-token"));
+    }
+
+    @Test
+    void stoppedServer_executeCmdReadAndCode_keepNonEmptyConnectionReason() throws Exception {
+        MockJiuwenBoxState state = new MockJiuwenBoxState();
+        server = startServer(state);
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        SandboxGatewayConfig config = gatewayConfig(baseUrl, Map.of());
+        SandboxEndpoint endpoint = new SandboxEndpoint(baseUrl, null);
+        JiuwenBoxShellProvider shellProvider = new JiuwenBoxShellProvider(endpoint, config);
+        JiuwenBoxFsProvider fsProvider = new JiuwenBoxFsProvider(endpoint, config);
+        JiuwenBoxCodeProvider codeProvider = new JiuwenBoxCodeProvider(endpoint, config);
+
+        ExecuteCmdResult firstCmd = shellProvider.executeCmd("echo shared-sandbox", null, 30, null, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), firstCmd.getCode());
+        WriteFileResult writeResult = fsProvider.writeFile(
+                "/root/a.txt", "hello", "text", false, false, false, true, "644", "utf-8", null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), writeResult.getCode());
+        ReadFileResult firstRead = fsProvider.readFile(
+                "/root/a.txt", "text", null, null, null, "utf-8", 0, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), firstRead.getCode());
+        ExecuteCodeResult firstCode = codeProvider.executeCode(
+                "print('code-ok')", "python", 30, null, null, null).join();
+        assertEquals(StatusCode.SUCCESS.getCode(), firstCode.getCode());
+
+        server.stop(0);
+        server = null;
+
+        ExecuteCmdResult cmdResult = shellProvider.executeCmd("echo again", null, 30, null, null).join();
+        ReadFileResult readResult = fsProvider.readFile(
+                "/root/a.txt", "text", null, null, null, "utf-8", 0, null).join();
+        ExecuteCodeResult codeResult = codeProvider.executeCode(
+                "print('again')", "python", 30, null, null, null).join();
+
+        assertEquals(StatusCode.SYS_OPERATION_SHELL_EXECUTION_ERROR.getCode(), cmdResult.getCode());
+        assertEquals(StatusCode.SYS_OPERATION_FS_EXECUTION_ERROR.getCode(), readResult.getCode());
+        assertEquals(StatusCode.SYS_OPERATION_CODE_EXECUTION_ERROR.getCode(), codeResult.getCode());
+        assertConnectionFailureReason(cmdResult.getMessage());
+        assertConnectionFailureReason(readResult.getMessage());
+        assertConnectionFailureReason(codeResult.getMessage());
+    }
+
+    @Test
+    void exceptionReason_nullMessageConnectException_describesConnectionFailure() {
+        ConnectException connectException = new ConnectException();
+        connectException.initCause(new ClosedChannelException());
+
+        String reason = JiuwenBoxProviderSupport.exceptionReason(connectException);
+
+        assertNotNull(reason);
+        assertFalse(reason.isBlank());
+        assertTrue(reason.toLowerCase().contains("connect") || reason.toLowerCase().contains("connection"),
+                reason);
+    }
+
+    @Test
+    void exceptionReason_keepsExistingMessage() {
+        assertEquals("HTTP 500 for GET /api/v1/sandboxes/x",
+                JiuwenBoxProviderSupport.exceptionReason(new IOException("HTTP 500 for GET /api/v1/sandboxes/x")));
     }
 
     @Test
@@ -409,13 +479,13 @@ class JiuwenBoxProvidersTest {
     }
 
     @Test
-    void runtimeAlias_bwrapToProcess() throws Exception {
+    void runtimePassthrough_bwrap() throws Exception {
         MockJiuwenBoxState state = new MockJiuwenBoxState();
         server = startServer(state);
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
         providerState(baseUrl, null, Map.of("sandbox_runtime", "bwrap")).getSandboxId();
 
-        assertEquals("process", state.createBodies.get(0).path("sandbox_runtime").asText());
+        assertEquals("bwrap", state.createBodies.get(0).path("sandbox_runtime").asText());
     }
 
     @Test

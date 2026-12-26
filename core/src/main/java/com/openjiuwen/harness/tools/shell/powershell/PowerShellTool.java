@@ -36,6 +36,7 @@ public class PowerShellTool extends AbstractHarnessTool {
     private static final double CALL_TIMEOUT_HEADROOM_SECONDS = 30.0D;
 
     private final SysOperation operation;
+    private java.util.function.Supplier<SysOperation> sandbox = () -> null;
     private final PermissionConfig permission;
     private final String agentId;
 
@@ -45,6 +46,17 @@ public class PowerShellTool extends AbstractHarnessTool {
 
     public PowerShellTool(SysOperation operation) {
         this(operation, "cn", PermissionMode.AUTO, null, null, null);
+    }
+
+    /**
+     * Executes through the active sandbox when the agent or skill session is sandboxed.
+     *
+     * @param operation local or sandbox operation used when no skill sandbox is active
+     * @param sandbox supplies the active sandbox operation when configured
+     */
+    public PowerShellTool(SysOperation operation, java.util.function.Supplier<SysOperation> sandbox) {
+        this(operation);
+        this.sandbox = sandbox == null ? () -> null : sandbox;
     }
 
     public PowerShellTool(SysOperation operation, PermissionMode permissionMode, String agentId) {
@@ -86,8 +98,16 @@ public class PowerShellTool extends AbstractHarnessTool {
         }
 
         String warning = PowerShellSecurity.getDestructiveWarning(parsed.command());
+        try {
+            SysOperation sandboxTarget = sandbox.get();
+            if (sandboxTarget != null) {
+                return executeWithOperation(sandboxTarget, parsed, warning, true);
+            }
+        } catch (IllegalStateException | java.util.concurrent.CompletionException failure) {
+            return ToolOutput.failure("Sandbox command failed: " + failure);
+        }
         if (operation != null) {
-            return executeWithOperation(parsed, warning);
+            return executeWithOperation(operation, parsed, warning, false);
         }
         return BashTool.execute(
                 List.of("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", parsed.command()),
@@ -105,10 +125,11 @@ public class PowerShellTool extends AbstractHarnessTool {
         return Path.of(baseDir, ".agent_history", "file_ops_" + agentId + "_" + sessionId + ".json").toString();
     }
 
-    private ToolOutput executeWithOperation(PowerShellInputs parsed, String warning) {
+    private ToolOutput executeWithOperation(SysOperation target, PowerShellInputs parsed, String warning,
+                                            boolean requireSandbox) {
         ExecuteCmdResult result;
         try {
-            result = executeOperation(parsed);
+            result = executeOperation(target, parsed, requireSandbox);
         } catch (RuntimeException exception) {
             return ToolOutput.failure(exception.getMessage());
         }
@@ -149,16 +170,19 @@ public class PowerShellTool extends AbstractHarnessTool {
                         parsed.maxOutputChars()
                 ),
                 meaning.isError(),
-                operation
+                target
         );
         return ToolOutput.of(!rendered.isError(), Map.of("content", rendered.content()),
                 rendered.isError() ? rendered.content() : null);
     }
 
-    private ExecuteCmdResult executeOperation(PowerShellInputs parsed) {
-        BaseShellOperation shell = operation.shell();
+    private ExecuteCmdResult executeOperation(SysOperation target, PowerShellInputs parsed, boolean requireSandbox) {
+        BaseShellOperation shell = target.shell();
         if (shell == null) {
             throw new IllegalStateException("PowerShell operation has no shell");
+        }
+        if (requireSandbox && shell.getMode() != com.openjiuwen.core.sysop.OperationMode.SANDBOX) {
+            throw new IllegalStateException("Sandbox shell is unavailable");
         }
         return shell.executeCmd(
                 parsed.command(),

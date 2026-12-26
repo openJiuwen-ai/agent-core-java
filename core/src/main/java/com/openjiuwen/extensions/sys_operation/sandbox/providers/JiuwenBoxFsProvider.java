@@ -174,7 +174,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             } catch (Exception exception) {
                 return JiuwenBoxProviderSupport.buildFsErrorResult(
                         "read_file",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         ReadFileResult.class);
             }
         }, IO_EXECUTOR);
@@ -349,7 +349,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             } catch (Exception exception) {
                 return JiuwenBoxProviderSupport.buildFsErrorResult(
                         "list_files",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         ListFilesResult.class);
             }
         }, IO_EXECUTOR);
@@ -391,7 +391,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             } catch (Exception exception) {
                 return JiuwenBoxProviderSupport.buildFsErrorResult(
                         "list_directories",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         ListDirsResult.class);
             }
         }, IO_EXECUTOR);
@@ -429,7 +429,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             } catch (Exception exception) {
                 return JiuwenBoxProviderSupport.buildFsErrorResult(
                         "upload_file",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         UploadFileResult.class);
             }
         }, IO_EXECUTOR);
@@ -508,7 +508,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             } catch (Exception exception) {
                 return JiuwenBoxProviderSupport.buildFsErrorResult(
                         "download_file",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         DownloadFileResult.class);
             }
         }, IO_EXECUTOR);
@@ -578,7 +578,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             } catch (Exception exception) {
                 return JiuwenBoxProviderSupport.buildFsErrorResult(
                         "search_files",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         SearchFilesResult.class);
             }
         }, IO_EXECUTOR);
@@ -620,7 +620,7 @@ public class JiuwenBoxFsProvider extends BaseFsProvider implements SandboxLifecy
             } catch (Exception exception) {
                 return JiuwenBoxProviderSupport.buildFsErrorResult(
                         "write_file",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         WriteFileResult.class);
             }
         }, IO_EXECUTOR);

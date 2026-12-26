@@ -9,6 +9,7 @@ import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.sysop.BaseCodeOperation;
 import com.openjiuwen.core.sysop.Cwd;
+import com.openjiuwen.core.sysop.OperationMode;
 import com.openjiuwen.core.sysop.SysOperation;
 import com.openjiuwen.core.sysop.result.ExecuteCodeData;
 import com.openjiuwen.core.sysop.result.ExecuteCodeResult;
@@ -86,21 +87,23 @@ public class SysOperationRail extends DeepAgentRail {
         boolean readImageMultimodal = resolveReadImageMultimodal(agent);
         String agentId = agent != null && agent.deepConfig() != null && agent.deepConfig().getSkillSandbox() != null
                 ? UUID.randomUUID().toString() : resolveAgentId(agent);
-        java.util.function.Supplier<SysOperation> skillSandbox =
-                agent == null ? () -> null : () -> agent.currentSkillSandboxOperation().orElse(null);
-        addTool(new FilesystemTools.ReadFileTool(workspaceRoot, readImageMultimodal, skillSandbox),
+        java.util.function.Supplier<SysOperation> sandboxTarget = sandboxTarget(agent);
+        addTool(new FilesystemTools.ReadFileTool(workspaceRoot, readImageMultimodal, sandboxTarget),
                 "read_file", "ReadFileTool", agentId);
         if (!readOnly) {
-            addTool(new FilesystemTools.WriteFileTool(workspaceRoot), "write_file", "WriteFileTool", agentId);
-            addTool(new FilesystemTools.EditFileTool(workspaceRoot), "edit_file", "EditFileTool", agentId);
+            addTool(new FilesystemTools.WriteFileTool(workspaceRoot, sandboxTarget),
+                    "write_file", "WriteFileTool", agentId);
+            addTool(new FilesystemTools.EditFileTool(workspaceRoot, sandboxTarget),
+                    "edit_file", "EditFileTool", agentId);
         }
-        addTool(new FilesystemTools.GlobTool(workspaceRoot), "glob", "GlobTool", agentId);
-        addTool(new FilesystemTools.ListDirTool(workspaceRoot), "list_files", "ListDirTool", agentId);
-        addTool(new FilesystemTools.GrepTool(workspaceRoot), "grep", "GrepTool", agentId);
+        addTool(new FilesystemTools.GlobTool(workspaceRoot, sandboxTarget), "glob", "GlobTool", agentId);
+        addTool(new FilesystemTools.ListDirTool(workspaceRoot, sandboxTarget),
+                "list_files", "ListDirTool", agentId);
+        addTool(new FilesystemTools.GrepTool(workspaceRoot, sandboxTarget), "grep", "GrepTool", agentId);
         SysOperation operation = typedSysOperation();
-        addTool(new BashTool(operation, PermissionMode.AUTO, skillSandbox), "bash", "BashTool", agentId);
+        addTool(new BashTool(operation, PermissionMode.AUTO, sandboxTarget), "bash", "BashTool", agentId);
         if (isWindows()) {
-            addTool(new PowerShellTool(operation), "powershell", "PowerShellTool", agentId);
+            addTool(new PowerShellTool(operation, sandboxTarget), "powershell", "PowerShellTool", agentId);
         }
         if (withCodeTool && !readOnly) {
             addTool(new CodeTool(operation == null ? null : operationBackedCodeExecutor(operation)),
@@ -181,6 +184,22 @@ public class SysOperationRail extends DeepAgentRail {
     private SysOperation typedSysOperation() {
         Object value = getSysOperation();
         return value instanceof SysOperation operation ? operation : null;
+    }
+
+    private java.util.function.Supplier<SysOperation> sandboxTarget(DeepAgent agent) {
+        return () -> {
+            if (agent != null) {
+                SysOperation skillSandbox = agent.currentSkillSandboxOperation().orElse(null);
+                if (skillSandbox != null) {
+                    return skillSandbox;
+                }
+            }
+            SysOperation operation = typedSysOperation();
+            if (operation != null && operation.getMode() == OperationMode.SANDBOX) {
+                return operation;
+            }
+            return null;
+        };
     }
 
     private boolean resolveReadImageMultimodal(DeepAgent agent) {
