@@ -452,7 +452,7 @@ Prompt / Completion 脱敏与截断工具。轻量内联实现，不依赖 `obse
 
 | 签名 | 说明 |
 | --- | --- |
-| `public static String truncate(String value, int maxLength)` | 截断字符串；`maxLength <= 0` 时不截断 |
+| `public static String truncate(String value, int maxLength)` | 按 UTF-16 代码单元限制前缀长度。若截断点落在代理对中间，退回到该字符之前。`maxLength <= 0` 时不截断 |
 | `public static String hashValue(String value)` | 返回 `"sha256:<16位hex>"` |
 | `public static boolean shouldRedact(OtelTracerConfig config, String field)` | 判断是否需要脱敏；`field` 为 `"prompts"` / `"completions"` / `null` |
 | `public static String redact(Object value, OtelTracerConfig config, String field)` | 按策略脱敏或截断 |
@@ -477,7 +477,7 @@ String completion = RedactionUtils.redact("world", config, "completions");
 
 ### 相关测试
 
-- `RedactionUtilsTest`（25 个测试：truncate / hashValue / shouldRedact / redact 各路径）
+- `RedactionUtilsTest`（27 个测试：truncate / hashValue / shouldRedact / redact 各路径）
 
 ---
 
@@ -891,7 +891,7 @@ Model.stream(request)
 | `OtelTracerSetupTest` | 21 | 初始化 / 采样率验证 / 采样率集成 |
 | `OtelAgentHandlerTest` | 33 | LLM 事件（含 span 命名策略）/ 脱敏 / 非 LLM 事件 / 父子关系 / 规范化 / 容错 / 响应属性 |
 | `OtelWorkflowHandlerTest` | 22 | 生命周期 / 组件类型 / 异常处理 / 数据缓冲 / 子 Workflow / 容错 |
-| `RedactionUtilsTest` | 25 | 截断 / 哈希 / 脱敏判定 / 脱敏应用 |
+| `RedactionUtilsTest` | 27 | 截断 / 哈希 / 脱敏判定 / 脱敏应用 |
 | `OtelSpanManagerTest` | 13 | push / pop / get / 缓冲行为 |
 | `TracerExtDispatchWhenNestedMissingTest` | 2 | 嵌套场景下扩展 handler 分发 |
 | `OtelExitFlushSubprocessTest` | 1 | 进程退出时 Span 刷写 |
