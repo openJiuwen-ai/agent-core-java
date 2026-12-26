@@ -35,12 +35,17 @@ public class SubscriptionInMemory extends SubscriptionBase {
     private static final Logger LOGGER = LoggerFactory.getLogger(SubscriptionInMemory.class);
     private static final int DEFAULT_QUEUE_MAX_SIZE = 10_000;
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(120_000);
+    private static final int DEFAULT_PREFETCH = 32;
+    private static final long PAUSED_POLL_INTERVAL_MILLIS = 50L;
+    private static final long IDLE_POLL_INTERVAL_MILLIS = 200L;
 
     private final int queueMaxSize;
     private final Duration timeout;
 
     private BlockingQueue<QueueMessage> queue;
     private volatile boolean active;
+    private volatile boolean isPaused;
+    private volatile int prefetch = DEFAULT_PREFETCH;
     private AsyncMessageHandler<Object, Object> handler;
     private ExecutorService consumerExecutor;
 
@@ -67,6 +72,7 @@ public class SubscriptionInMemory extends SubscriptionBase {
     public void activate() {
         if (!active) {
             active = true;
+            isPaused = false;
             consumerExecutor = OpenJiuwenExecutors.newSingleThreadExecutor("sub-inmemory", true);
             consumerExecutor.submit(this::consumeMessages);
         }
@@ -89,6 +95,39 @@ public class SubscriptionInMemory extends SubscriptionBase {
         return active;
     }
 
+    @Override
+    public void pause() {
+        isPaused = true;
+    }
+
+    @Override
+    public void resume() {
+        isPaused = false;
+    }
+
+    @Override
+    public boolean isPaused() {
+        return isPaused;
+    }
+
+    @Override
+    public void setPrefetch(int prefetch) {
+        this.prefetch = Math.max(0, prefetch);
+        if (this.prefetch == 0) {
+            isPaused = true;
+        }
+    }
+
+    @Override
+    public int getPrefetch() {
+        return prefetch;
+    }
+
+    @Override
+    public int queuedDepth() {
+        return queue == null ? 0 : queue.size();
+    }
+
     public void pushMessage(QueueMessage message) {
         if (message.getMessageId() == null || message.getMessageId().isEmpty()) {
             message.setMessageId(UUID.randomUUID().toString());
@@ -103,7 +142,14 @@ public class SubscriptionInMemory extends SubscriptionBase {
     private void consumeMessages() {
         while (active && handler != null) {
             try {
-                QueueMessage message = queue.take();
+                if (isPaused) {
+                    TimeUnit.MILLISECONDS.sleep(PAUSED_POLL_INTERVAL_MILLIS);
+                    continue;
+                }
+                QueueMessage message = queue.poll(IDLE_POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
+                if (message == null) {
+                    continue;
+                }
                 dispatchMessage(message);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

@@ -251,6 +251,32 @@ public class MessageQueuePulsar extends MessageQueueBase {
         PulsarMessage receive(long timeoutMillis) throws Exception;
 
         void acknowledge(PulsarMessage message) throws Exception;
+
+        /**
+         * Optional broker pause. Callers also skip {@code receive} while paused.
+         */
+        default void pause() {
+            // Optional broker pause. Callers also skip receive while paused.
+        }
+
+        /**
+         * Optional broker resume. Callers start {@code receive} again after resume.
+         */
+        default void resume() {
+            // Optional broker resume. Callers start receive again after resume.
+        }
+
+        /**
+         * Messages this consumer has received from the broker and not yet delivered.
+         *
+         * <p>Matches Pulsar {@code Consumer#getNumMessagesInQueue()}. Callers that cannot
+         * report a depth return {@code 0}.</p>
+         *
+         * @return non-negative local queue size, or {@code 0} when unknown
+         */
+        default int getNumMessagesInQueue() {
+            return 0;
+        }
     }
 
     /**
@@ -373,6 +399,49 @@ public class MessageQueuePulsar extends MessageQueueBase {
         @Override
         public void close() throws Exception {
             delegate.getClass().getMethod("close").invoke(delegate);
+        }
+
+        @Override
+        public void pause() {
+            invokeOptional("pause");
+        }
+
+        @Override
+        public void resume() {
+            invokeOptional("resume");
+        }
+
+        @Override
+        public int getNumMessagesInQueue() {
+            try {
+                Object value = delegate.getClass().getMethod("getNumMessagesInQueue").invoke(delegate);
+                return nonNegativeDepth(value);
+            } catch (ReflectiveOperationException exception) {
+                // Best-effort. A missing method or a client failure must not break a probe.
+                return 0;
+            }
+        }
+
+        private static int nonNegativeDepth(Object value) {
+            if (!(value instanceof Number number)) {
+                return 0;
+            }
+            long depth = number.longValue();
+            if (depth <= 0L) {
+                return 0;
+            }
+            if (depth > Integer.MAX_VALUE) {
+                return Integer.MAX_VALUE;
+            }
+            return (int) depth;
+        }
+
+        private void invokeOptional(String methodName) {
+            try {
+                delegate.getClass().getMethod(methodName).invoke(delegate);
+            } catch (ReflectiveOperationException ignored) {
+                // Native pause/resume is optional; PulsarSubscription also skips receive().
+            }
         }
     }
 
