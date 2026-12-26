@@ -47,6 +47,11 @@ public class DbBasedKVStore extends BaseKVStore {
     private final ReentrantLock tableCreateLock = new ReentrantLock();
     private volatile boolean tableCreated;
 
+    /**
+     * Database the data source points at; detected once, on first use.
+     */
+    private volatile SqlDialect dialect;
+
     public DbBasedKVStore(DataSource dataSource) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
     }
@@ -144,7 +149,7 @@ public class DbBasedKVStore extends BaseKVStore {
             ensureTableCreated();
             try (Connection connection = dataSource.getConnection()) {
                 withTransaction(connection, conn -> {
-                    try (PreparedStatement statement = conn.prepareStatement(
+                    try (PreparedStatement statement = prepare(conn,
                             "DELETE FROM kv_store WHERE `key` = ?")) {
                         statement.setString(1, key);
                         statement.executeUpdate();
@@ -162,7 +167,7 @@ public class DbBasedKVStore extends BaseKVStore {
         return CompletableFuture.supplyAsync(() -> {
             ensureTableCreated();
             try (Connection connection = dataSource.getConnection();
-                    PreparedStatement statement = connection.prepareStatement(
+                    PreparedStatement statement = prepare(connection,
                             "SELECT `key`, `value` FROM kv_store WHERE `key` LIKE ? ORDER BY `key`");
                     ) {
                 statement.setString(1, prefix + "%");
@@ -186,7 +191,7 @@ public class DbBasedKVStore extends BaseKVStore {
             try (Connection connection = dataSource.getConnection()) {
                 withTransaction(connection, conn -> {
                     if (batchSize == null || batchSize <= 0) {
-                        try (PreparedStatement statement = conn.prepareStatement(
+                        try (PreparedStatement statement = prepare(conn,
                                 "DELETE FROM kv_store WHERE `key` LIKE ?")) {
                             statement.setString(1, prefix + "%");
                             statement.executeUpdate();
@@ -196,7 +201,8 @@ public class DbBasedKVStore extends BaseKVStore {
 
                     List<String> keysToDelete = selectKeysByPrefix(conn, prefix);
                     for (int index = 0; index < keysToDelete.size(); index += batchSize) {
-                        List<String> batch = keysToDelete.subList(index, Math.min(index + batchSize, keysToDelete.size()));
+                        List<String> batch = keysToDelete.subList(index,
+                                Math.min(index + batchSize, keysToDelete.size()));
                         deleteKeys(conn, batch);
                     }
                     return null;
@@ -220,7 +226,7 @@ public class DbBasedKVStore extends BaseKVStore {
                 String placeholders = "?,".repeat(keys.size());
                 String sql = "SELECT `key`, `value` FROM kv_store WHERE `key` IN ("
                         + placeholders.substring(0, placeholders.length() - 1) + ")";
-                try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                try (PreparedStatement statement = prepare(connection, sql)) {
                     bindKeys(statement, keys);
                     try (ResultSet resultSet = statement.executeQuery()) {
                         while (resultSet.next()) {
@@ -287,13 +293,9 @@ public class DbBasedKVStore extends BaseKVStore {
             if (tableCreated) {
                 return;
             }
-            try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
-                statement.execute("""
-                        CREATE TABLE IF NOT EXISTS kv_store (
-                            `key` VARCHAR(255) PRIMARY KEY,
-                            `value` VARCHAR(4096) NOT NULL
-                        )
-                        """);
+            try (Connection connection = dataSource.getConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute(createTableSql());
             } catch (SQLException exception) {
                 throw new CompletionException("Failed to create kv_store table", exception);
             }
@@ -304,7 +306,7 @@ public class DbBasedKVStore extends BaseKVStore {
     }
 
     private StoredValue selectRecord(Connection connection, String key) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
+        try (PreparedStatement statement = prepare(connection,
                 "SELECT `key`, `value` FROM kv_store WHERE `key` = ?")) {
             statement.setString(1, key);
             try (ResultSet resultSet = statement.executeQuery()) {
@@ -317,7 +319,17 @@ public class DbBasedKVStore extends BaseKVStore {
     }
 
     private void upsert(Connection connection, String key, String value) throws SQLException {
-        try (PreparedStatement update = connection.prepareStatement(
+        SqlDialect detected = dialect();
+        if (detected.upsert != null) {
+            // One atomic statement: a value is never written over a concurrent insert of the same key.
+            try (PreparedStatement statement = prepare(connection, detected.upsert)) {
+                statement.setString(1, key);
+                statement.setString(2, value);
+                statement.executeUpdate();
+            }
+            return;
+        }
+        try (PreparedStatement update = prepare(connection,
                 "UPDATE kv_store SET `value` = ? WHERE `key` = ?")) {
             update.setString(1, value);
             update.setString(2, key);
@@ -326,13 +338,13 @@ public class DbBasedKVStore extends BaseKVStore {
             }
         }
 
-        try (PreparedStatement insert = connection.prepareStatement(
+        try (PreparedStatement insert = prepare(connection,
                 "INSERT INTO kv_store (`key`, `value`) VALUES (?, ?)")) {
             insert.setString(1, key);
             insert.setString(2, value);
             insert.executeUpdate();
         } catch (SQLException insertException) {
-            try (PreparedStatement update = connection.prepareStatement(
+            try (PreparedStatement update = prepare(connection,
                     "UPDATE kv_store SET `value` = ? WHERE `key` = ?")) {
                 update.setString(1, value);
                 update.setString(2, key);
@@ -343,8 +355,96 @@ public class DbBasedKVStore extends BaseKVStore {
         }
     }
 
+    /**
+     * DDL of the one table of the store, in the value type and the identifier quoting of the database.
+     *
+     * @return the DDL statement creating the kv_store table
+     */
+    private String createTableSql() {
+        SqlDialect detected = dialect();
+        return "CREATE TABLE IF NOT EXISTS kv_store (" + detected.quote("key") + " VARCHAR(255) PRIMARY KEY, "
+                + detected.quote("value") + " " + detected.valueColumnType + " NOT NULL)";
+    }
+
+    private PreparedStatement prepare(Connection connection, String statement) throws SQLException {
+        return connection.prepareStatement(sql(statement));
+    }
+
+    /**
+     * Returns the name of the dialect the store uses for a database product name.
+     *
+     * @param productName database product name
+     * @return the name of the dialect the store uses for a database product name
+     */
+    static String dialectFor(String productName) {
+        return SqlDialect.of(productName).name();
+    }
+
+    /**
+     * Renders a statement for the database: statements are written with MySQL quoting.
+     *
+     * @param statement SQL statement template
+     * @return the rendered database statement
+     */
+    private String sql(String statement) {
+        return dialect().quoteCharacter == '`' ? statement : statement.replace('`', dialect().quoteCharacter);
+    }
+
+    private SqlDialect dialect() {
+        SqlDialect detected = dialect;
+        if (detected == null) {
+            try (Connection connection = dataSource.getConnection()) {
+                detected = SqlDialect.of(connection.getMetaData().getDatabaseProductName());
+            } catch (SQLException exception) {
+                detected = SqlDialect.GENERIC;
+            }
+            dialect = detected;
+        }
+        return detected;
+    }
+
+    /**
+     * Databases the store is written for. The value column holds a whole checkpoint, so it is a large-object
+     * column everywhere; MySQL and PostgreSQL also get their native atomic upsert. Any other database uses the
+     * portable {@code CLOB} type and an update-then-insert write.
+     */
+    private enum SqlDialect {
+        MYSQL('`', "LONGTEXT",
+                "INSERT INTO kv_store (`key`, `value`) VALUES (?, ?) "
+                        + "ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)"),
+        POSTGRESQL('"', "TEXT",
+                "INSERT INTO kv_store (`key`, `value`) VALUES (?, ?) "
+                        + "ON CONFLICT (`key`) DO UPDATE SET `value` = EXCLUDED.`value`"),
+        GENERIC('"', "CLOB", null);
+
+        private final char quoteCharacter;
+        private final String valueColumnType;
+        private final String upsert;
+
+        SqlDialect(char quoteCharacter, String valueColumnType, String upsert) {
+            this.quoteCharacter = quoteCharacter;
+            this.valueColumnType = valueColumnType;
+            this.upsert = upsert;
+        }
+
+        private String quote(String identifier) {
+            return quoteCharacter + identifier + quoteCharacter;
+        }
+
+        private static SqlDialect of(String productName) {
+            String name = productName == null ? "" : productName.toLowerCase(java.util.Locale.ROOT);
+            if (name.contains("mysql") || name.contains("mariadb")) {
+                return MYSQL;
+            }
+            if (name.contains("postgres")) {
+                return POSTGRESQL;
+            }
+            return GENERIC;
+        }
+    }
+
     private List<String> selectKeysByPrefix(Connection connection, String prefix) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
+        try (PreparedStatement statement = prepare(connection,
                 "SELECT `key` FROM kv_store WHERE `key` LIKE ? ORDER BY `key`")) {
             statement.setString(1, prefix + "%");
             try (ResultSet resultSet = statement.executeQuery()) {
@@ -364,7 +464,7 @@ public class DbBasedKVStore extends BaseKVStore {
         String placeholders = "?,".repeat(keys.size());
         String sql = "DELETE FROM kv_store WHERE `key` IN ("
                 + placeholders.substring(0, placeholders.length() - 1) + ")";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (PreparedStatement statement = prepare(connection, sql)) {
             bindKeys(statement, keys);
             return statement.executeUpdate();
         }
@@ -411,7 +511,7 @@ public class DbBasedKVStore extends BaseKVStore {
         String sql = "SELECT `key`, `value` FROM kv_store WHERE `key` IN ("
                 + placeholders.substring(0, placeholders.length() - 1) + ")";
         Map<String, Object> result = new HashMap<>();
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (PreparedStatement statement = prepare(connection, sql)) {
             bindKeys(statement, keys);
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
@@ -430,7 +530,7 @@ public class DbBasedKVStore extends BaseKVStore {
         String sql = "SELECT `key` FROM kv_store WHERE `key` IN ("
                 + placeholders.substring(0, placeholders.length() - 1) + ")";
         Map<String, Boolean> result = new HashMap<>();
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (PreparedStatement statement = prepare(connection, sql)) {
             bindKeys(statement, keys);
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
