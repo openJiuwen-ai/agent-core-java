@@ -286,6 +286,27 @@ class TraceFileExporterTest {
     }
 
     @Test
+    @DisplayName("non-finite double attributes are strings while finite values remain JSON numbers")
+    void exportsNonFiniteDoublesAsStrings() throws IOException {
+        TraceFileExporter exporter = new TraceFileExporter(tempDir.toString(), 7);
+        io.opentelemetry.api.trace.Span span = provider.get("ut").spanBuilder("measurements").startSpan();
+        span.setAttribute("finite", 1.25);
+        span.setAttribute("nan", Double.NaN);
+        span.setAttribute("positive", Double.POSITIVE_INFINITY);
+        span.setAttribute("negative", Double.NEGATIVE_INFINITY);
+        span.end();
+        provider.forceFlush();
+
+        assertTrue(exporter.export(List.of(findSpanByName("measurements"))).isSuccess());
+        JsonNode attributes = readSpans(dayFile()).get(0).get("attributes");
+        assertTrue(attributes.get("finite").isNumber());
+        assertEquals(1.25, attributes.get("finite").doubleValue());
+        assertEquals("NaN", attributes.get("nan").textValue());
+        assertEquals("Infinity", attributes.get("positive").textValue());
+        assertEquals("-Infinity", attributes.get("negative").textValue());
+    }
+
+    @Test
     @DisplayName("span status description included when present")
     void test_span_status_description_included() throws IOException {
         TraceFileExporter exporter = new TraceFileExporter(tempDir.toString(), 7);
