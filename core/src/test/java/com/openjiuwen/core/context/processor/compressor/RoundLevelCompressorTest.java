@@ -17,6 +17,7 @@ import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -51,6 +52,20 @@ class RoundLevelCompressorTest {
                         .isTrue();
             }
         }
+    }
+
+    @Test
+    void serializeMessagePreservesStructuredContentAsJson() {
+        RoundLevelCompressorConfig config = new RoundLevelCompressorConfig();
+        RoundLevelCompressor compressor = new RoundLevelCompressor(config, null);
+        Map<String, Object> structured = new LinkedHashMap<>();
+        structured.put("result", "ok");
+        structured.put("count", 2);
+        BaseMessage toolMessage = new BaseMessage("tool", structured);
+
+        String serialized = compressor.serializeMessage(0, toolMessage);
+
+        assertThat(serialized).contains("\"result\":\"ok\"").contains("\"count\":2");
     }
 
     @Test

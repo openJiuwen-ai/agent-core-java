@@ -15,6 +15,7 @@ import com.openjiuwen.core.context.schema.ContextEngineConfig;
 import com.openjiuwen.core.context.schema.OffloadMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
@@ -282,6 +283,235 @@ class MessageOffloaderTest {
         assertThat(result.get(2)).isInstanceOf(OffloadMessage.class);
         assertThat(result.get(3).getContentAsString()).isEqualTo("a2-final");
         assertThat(result.get(3)).isNotInstanceOf(OffloadMessage.class);
+    }
+
+    @Test
+    void keepLastRoundProtectsActiveToolRoundWithoutFinalAssistantReply() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setTokensThreshold(50);
+        config.setLargeMessageThreshold(10);
+        config.setTrimSize(5);
+        config.setOffloadMessageType(List.of("tool"));
+        config.setMessagesToKeep(null);
+        config.setKeepLastRound(true);
+        SessionModelContext context = contextWith(config, fixedTokenCounter(100));
+        String activeContent = "ACTIVE_TOOL_" + "Y".repeat(100);
+
+        context.addMessages(List.of(
+                new UserMessage("u1"),
+                assistantToolCall("tc-1", "test-tool", "{}"),
+                new ToolMessage(activeContent, "tc-1")
+        )).toCompletableFuture().join();
+
+        List<BaseMessage> result = context.getMessages();
+        assertThat(result).hasSize(3);
+        assertThat(result.get(2)).isNotInstanceOf(OffloadMessage.class);
+        assertThat(result.get(2).getContentAsString()).isEqualTo(activeContent);
+    }
+
+    @Test
+    void keepLastRoundOffloadsInterruptedOldRoundBeforeLatestUserInput() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setTokensThreshold(50);
+        config.setLargeMessageThreshold(10);
+        config.setTrimSize(5);
+        config.setOffloadMessageType(List.of("tool"));
+        config.setMessagesToKeep(null);
+        config.setKeepLastRound(true);
+        SessionModelContext context = contextWith(config, fixedTokenCounter(100));
+        String activeContent = "ACTIVE_TOOL_" + "Y".repeat(100);
+
+        context.addMessages(List.of(
+                new UserMessage("u0"),
+                new AssistantMessage("finished"),
+                new UserMessage("u1-interrupted"),
+                assistantToolCall("tc-old", "test-tool", "{}"),
+                new ToolMessage("OLD_TOOL_" + "X".repeat(100), "tc-old"),
+                new UserMessage("u2-new"),
+                assistantToolCall("tc-active", "test-tool", "{}"),
+                new ToolMessage(activeContent, "tc-active")
+        )).toCompletableFuture().join();
+
+        List<BaseMessage> result = context.getMessages();
+        assertThat(result).hasSize(8);
+        assertThat(result.get(4)).isInstanceOf(OffloadMessage.class);
+        assertThat(result.get(7)).isNotInstanceOf(OffloadMessage.class);
+        assertThat(result.get(7).getContentAsString()).isEqualTo(activeContent);
+    }
+
+    @Test
+    void keepLastRoundOffloadsInterruptedOldRoundWithMessagesToKeepLimit() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setTokensThreshold(50);
+        config.setLargeMessageThreshold(10);
+        config.setTrimSize(5);
+        config.setOffloadMessageType(List.of("tool"));
+        config.setMessagesToKeep(2);
+        config.setKeepLastRound(true);
+        SessionModelContext context = contextWith(config, fixedTokenCounter(100));
+        String activeContent = "ACTIVE_TOOL_" + "Y".repeat(100);
+
+        context.addMessages(List.of(
+                new UserMessage("u0"),
+                new AssistantMessage("finished"),
+                new UserMessage("u1-interrupted"),
+                assistantToolCall("tc-old", "test-tool", "{}"),
+                new ToolMessage("OLD_TOOL_" + "X".repeat(100), "tc-old"),
+                new UserMessage("u2-new"),
+                assistantToolCall("tc-active", "test-tool", "{}"),
+                new ToolMessage(activeContent, "tc-active")
+        )).toCompletableFuture().join();
+
+        List<BaseMessage> result = context.getMessages();
+        assertThat(result).hasSize(8);
+        assertThat(result.get(4)).isInstanceOf(OffloadMessage.class);
+        assertThat(result.get(7)).isNotInstanceOf(OffloadMessage.class);
+        assertThat(result.get(7).getContentAsString()).isEqualTo(activeContent);
+    }
+
+    @Test
+    void keepLastRoundIgnoresSyntheticSteeringUserAtRoundEnd() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setTokensThreshold(50);
+        config.setLargeMessageThreshold(10);
+        config.setTrimSize(5);
+        config.setOffloadMessageType(List.of("tool"));
+        config.setKeepLastRound(true);
+        MessageOffloader offloader = new MessageOffloader(config);
+        String activeContent = "ACTIVE_TOOL_" + "Y".repeat(100);
+        UserMessage steering = ContextMessageOrigin.markSynthetic(
+                new UserMessage("[STEERING] change direction"), ContextMessageOrigin.STEERING);
+
+        List<BaseMessage> messages = List.of(
+                new UserMessage("u0"),
+                new AssistantMessage("finished"),
+                new UserMessage("u1-real"),
+                assistantToolCall("tc-active", "test-tool", "{}"),
+                new ToolMessage(activeContent, "tc-active"),
+                steering
+        );
+        assertThat(offloader.getOffloadRange(messages)).isEqualTo(2);
+
+        SessionModelContext context = contextWith(config, fixedTokenCounter(100));
+        context.addMessages(messages).toCompletableFuture().join();
+        List<BaseMessage> result = context.getMessages();
+        assertThat(result).hasSize(6);
+        assertThat(result.get(4)).isNotInstanceOf(OffloadMessage.class);
+        assertThat(result.get(4).getContentAsString()).isEqualTo(activeContent);
+    }
+
+    @Test
+    void keepLastRoundIgnoresMultimodalToolResultUser() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setTokensThreshold(50);
+        config.setLargeMessageThreshold(10);
+        config.setTrimSize(5);
+        config.setOffloadMessageType(List.of("tool"));
+        config.setKeepLastRound(true);
+        MessageOffloader offloader = new MessageOffloader(config);
+        String activeContent = "ACTIVE_TOOL_" + "Y".repeat(100);
+        UserMessage multimodal = new UserMessage();
+        multimodal.setContent(List.of(Map.of(
+                "type", "image_url",
+                "image_url", Map.of("url", "data:image/png;base64,AAAA"))));
+        ContextMessageOrigin.markSynthetic(multimodal, ContextMessageOrigin.TOOL_RESULT);
+
+        List<BaseMessage> messages = List.of(
+                new UserMessage("u0"),
+                assistantToolCall("tc-active", "test-tool", "{}"),
+                new ToolMessage(activeContent, "tc-active"),
+                multimodal
+        );
+        assertThat(offloader.getOffloadRange(messages)).isEqualTo(1);
+
+        SessionModelContext context = contextWith(config, fixedTokenCounter(100));
+        context.addMessages(messages).toCompletableFuture().join();
+        List<BaseMessage> result = context.getMessages();
+        assertThat(result.get(2)).isNotInstanceOf(OffloadMessage.class);
+        assertThat(result.get(2).getContentAsString()).isEqualTo(activeContent);
+    }
+
+    @Test
+    void keepLastRoundRespectsMessagesToKeepForSingleRealUserMultiToolRound() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setTokensThreshold(50);
+        config.setLargeMessageThreshold(10);
+        config.setTrimSize(5);
+        config.setOffloadMessageType(List.of("tool"));
+        config.setMessagesToKeep(2);
+        config.setKeepLastRound(true);
+        MessageOffloader offloader = new MessageOffloader(config);
+        String activeContent = "ACTIVE_TOOL_" + "Y".repeat(100);
+        List<BaseMessage> messages = List.of(
+                new UserMessage("u1"),
+                assistantToolCall("tc-1", "test-tool", "{}"),
+                new ToolMessage("OLD_TOOL_1_" + "X".repeat(100), "tc-1"),
+                assistantToolCall("tc-2", "test-tool", "{}"),
+                new ToolMessage("OLD_TOOL_2_" + "X".repeat(100), "tc-2"),
+                assistantToolCall("tc-active", "test-tool", "{}"),
+                new ToolMessage(activeContent, "tc-active")
+        );
+        assertThat(offloader.getOffloadRange(messages)).isEqualTo(5);
+
+        SessionModelContext context = contextWith(config, fixedTokenCounter(100));
+        context.addMessages(messages).toCompletableFuture().join();
+        List<BaseMessage> result = context.getMessages();
+        assertThat(result).hasSize(7);
+        assertThat(result.get(2)).isInstanceOf(OffloadMessage.class);
+        assertThat(result.get(4)).isInstanceOf(OffloadMessage.class);
+        assertThat(result.get(5)).isNotInstanceOf(OffloadMessage.class);
+        assertThat(result.get(6)).isNotInstanceOf(OffloadMessage.class);
+        assertThat(result.get(6).getContentAsString()).isEqualTo(activeContent);
+    }
+
+    @Test
+    void keepLastRoundKeepsActiveToolStepWithinMessagesToKeepWindow() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setTokensThreshold(50);
+        config.setLargeMessageThreshold(10);
+        config.setTrimSize(5);
+        config.setOffloadMessageType(List.of("tool"));
+        config.setMessagesToKeep(1);
+        config.setKeepLastRound(true);
+        MessageOffloader offloader = new MessageOffloader(config);
+        List<BaseMessage> messages = List.of(
+                new UserMessage("u1"),
+                assistantToolCall("tc-1", "test-tool", "{}"),
+                new ToolMessage("OLD_TOOL_" + "X".repeat(100), "tc-1"),
+                assistantToolCall("tc-active", "test-tool", "{}"),
+                new ToolMessage("ACTIVE_TOOL", "tc-active")
+        );
+        assertThat(offloader.getOffloadRange(messages)).isEqualTo(3);
+    }
+
+    @Test
+    void getOffloadRangeClampsNegativeKeepIndex() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setMessagesToKeep(10);
+        config.setLargeMessageThreshold(50);
+        config.setTrimSize(10);
+        config.setKeepLastRound(false);
+        MessageOffloader offloader = new MessageOffloader(config);
+
+        assertThat(offloader.getOffloadRange(List.of(
+                new UserMessage("u1"),
+                new UserMessage("u2")
+        ))).isZero();
+    }
+
+    @Test
+    void getOffloadRangeClampsNegativeKeepIndexWithKeepLastRound() {
+        MessageOffloaderConfig config = new MessageOffloaderConfig();
+        config.setMessagesToKeep(10);
+        config.setLargeMessageThreshold(50);
+        config.setTrimSize(10);
+        config.setKeepLastRound(true);
+        MessageOffloader offloader = new MessageOffloader(config);
+
+        assertThat(offloader.getOffloadRange(List.of(
+                new UserMessage("u1"),
+                new AssistantMessage("final")
+        ))).isZero();
     }
 
     @Test
