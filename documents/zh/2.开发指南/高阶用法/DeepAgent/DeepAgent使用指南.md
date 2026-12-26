@@ -99,7 +99,7 @@ Runner.stop();
 
 ### 1. Skill 注册与使用（日期 → 星期，Python 脚本）
 
-Skill 在 Java 侧是**元数据 + 磁盘目录**，负责让 Agent 知道「有哪些 skill、去哪里读 `SKILL.md`、如何调用脚本」。它**不是**执行器，也不会自动挂载 shell 工具。完整约定见 [Agent Skills](../高阶用法/Agent%20Skills.md)。
+Skill 在 Java 侧是**元数据 + 磁盘目录**，负责让 Agent 知道「有哪些 skill、去哪里读 `SKILL.md`、如何调用脚本」。它**不是**执行器，也不会自动挂载 shell 工具。完整约定见 [Agent Skills](../Agent%20Skills.md)。
 
 #### 目录结构
 
