@@ -71,27 +71,7 @@ public final class DrainCoordinator {
     public DrainResult drain(String pluginId, Duration timeout) {
         Objects.requireNonNull(pluginId, "pluginId");
         Objects.requireNonNull(timeout, "timeout");
-
-        DrainGate gate = gates.get(pluginId);
-        if (gate == null) {
-            return DrainResult.alreadyDrained(pluginId);
-        }
-
-        gate.close();
-        long startedAt = System.nanoTime();
-        try {
-            int remaining = gate.awaitIdle(timeout);
-            Duration waited = Duration.ofNanos(System.nanoTime() - startedAt);
-            if (remaining == 0) {
-                return DrainResult.success(pluginId, 0, waited);
-            }
-            LOG.warn("drain of {} timed out with {} call(s) still running", pluginId, remaining);
-            return DrainResult.timeout(pluginId, remaining, waited);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            Duration waited = Duration.ofNanos(System.nanoTime() - startedAt);
-            return DrainResult.timeout(pluginId, gate.inflightCount(), waited);
-        }
+        return awaitAndReport(pluginId, timeout, true);
     }
 
     /**
@@ -108,18 +88,36 @@ public final class DrainCoordinator {
     public DrainResult awaitQuiescent(String pluginId, Duration timeout) {
         Objects.requireNonNull(pluginId, "pluginId");
         Objects.requireNonNull(timeout, "timeout");
+        return awaitAndReport(pluginId, timeout, false);
+    }
 
+    /**
+     * Shared body for {@link #drain} and {@link #awaitQuiescent}.
+     *
+     * @param pluginId   the plugin to wait on
+     * @param timeout    maximum time to wait
+     * @param closeGate  {@code true} to close the gate before waiting (drain), {@code false} to leave it
+     *                   open (awaitQuiescent)
+     * @return the drain outcome
+     */
+    private DrainResult awaitAndReport(String pluginId, Duration timeout, boolean closeGate) {
         DrainGate gate = gates.get(pluginId);
         if (gate == null) {
             return DrainResult.alreadyDrained(pluginId);
         }
 
+        if (closeGate) {
+            gate.close();
+        }
         long startedAt = System.nanoTime();
         try {
             int remaining = gate.awaitIdle(timeout);
             Duration waited = Duration.ofNanos(System.nanoTime() - startedAt);
             if (remaining == 0) {
                 return DrainResult.success(pluginId, 0, waited);
+            }
+            if (closeGate) {
+                LOG.warn("drain of {} timed out with {} call(s) still running", pluginId, remaining);
             }
             return DrainResult.timeout(pluginId, remaining, waited);
         } catch (InterruptedException interrupted) {

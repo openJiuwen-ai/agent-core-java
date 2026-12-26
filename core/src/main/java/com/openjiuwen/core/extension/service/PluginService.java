@@ -68,21 +68,10 @@ public final class PluginService implements AutoCloseable {
      * @throws UncheckedIOException when the directory skeleton cannot be created
      */
     public static PluginService create(Path pluginHome, String platformVersion) {
-        Objects.requireNonNull(pluginHome, "pluginHome");
-        Objects.requireNonNull(platformVersion, "platformVersion");
-
-        PluginStorageLayout layout = new PluginStorageLayout(pluginHome);
-        try {
-            layout.initialize();
-        } catch (IOException failure) {
-            throw new UncheckedIOException("cannot initialise plugin storage at " + pluginHome, failure);
-        }
-
-        EventBusImpl bus = new EventBusImpl();
-        DrainCoordinator drain = new DrainCoordinator();
-        wireInvocationGate(bus, drain);
-        DefaultPluginManager manager = new DefaultPluginManager(layout, bus, drain, platformVersion);
-        return new PluginService(layout, bus, drain, manager, platformVersion);
+        Bootstrap bs = bootstrap(pluginHome, platformVersion);
+        DefaultPluginManager manager = new DefaultPluginManager(
+                bs.layout, bs.bus, bs.drain, platformVersion);
+        return new PluginService(bs.layout, bs.bus, bs.drain, manager, platformVersion);
     }
 
     /**
@@ -116,9 +105,19 @@ public final class PluginService implements AutoCloseable {
      */
     public static PluginService create(Path pluginHome, String platformVersion,
                                        java.time.Duration drainTimeout) {
+        Objects.requireNonNull(drainTimeout, "drainTimeout");
+        Bootstrap bs = bootstrap(pluginHome, platformVersion);
+        DefaultPluginManager manager = new DefaultPluginManager(
+                bs.layout, bs.bus, bs.drain, platformVersion, drainTimeout);
+        return new PluginService(bs.layout, bs.bus, bs.drain, manager, platformVersion);
+    }
+
+    /**
+     * Shared initialisation for both {@code create} variants: layout, bus, drain, invocation gate.
+     */
+    private static Bootstrap bootstrap(Path pluginHome, String platformVersion) {
         Objects.requireNonNull(pluginHome, "pluginHome");
         Objects.requireNonNull(platformVersion, "platformVersion");
-        Objects.requireNonNull(drainTimeout, "drainTimeout");
 
         PluginStorageLayout layout = new PluginStorageLayout(pluginHome);
         try {
@@ -130,9 +129,10 @@ public final class PluginService implements AutoCloseable {
         EventBusImpl bus = new EventBusImpl();
         DrainCoordinator drain = new DrainCoordinator();
         wireInvocationGate(bus, drain);
-        DefaultPluginManager manager =
-                new DefaultPluginManager(layout, bus, drain, platformVersion, drainTimeout);
-        return new PluginService(layout, bus, drain, manager, platformVersion);
+        return new Bootstrap(layout, bus, drain);
+    }
+
+    private record Bootstrap(PluginStorageLayout layout, EventBusImpl bus, DrainCoordinator drain) {
     }
 
     /**

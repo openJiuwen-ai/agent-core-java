@@ -177,8 +177,7 @@ public final class DefaultPluginManager implements PluginManager {
             staging = layout.newStagingDir();
             extractor.extract(pluginFile, staging);
 
-            Path manifest = locateManifest(staging);
-            LoadedDescriptor loaded = DescriptorLoader.load(manifest, manifestParser);
+            LoadedDescriptor loaded = prepareArtifact(staging);
             PluginDescriptor descriptor = loaded.descriptor();
 
             final Path stagedDir = staging;
@@ -608,7 +607,7 @@ public final class DefaultPluginManager implements PluginManager {
             staging = layout.newStagingDir();
             extractor.extract(newPluginFile, staging);
 
-            LoadedDescriptor loaded = DescriptorLoader.load(locateManifest(staging), manifestParser);
+            LoadedDescriptor loaded = prepareArtifact(staging);
             PluginDescriptor newDescriptor = loaded.descriptor();
             if (!pluginId.equals(newDescriptor.id())) {
                 throw new PluginException(pluginId,
@@ -996,6 +995,17 @@ public final class DefaultPluginManager implements PluginManager {
         }
         throw new PluginException(null,
                 "artifact does not contain " + PluginManifestParser.MANIFEST_PATH);
+    }
+
+    /**
+     * Locates and parses the manifest from an extracted staging directory.
+     *
+     * @param stagingDir the extracted artifact root
+     * @return the loaded descriptor
+     * @throws PluginException when the manifest is missing or invalid
+     */
+    private LoadedDescriptor prepareArtifact(Path stagingDir) throws PluginException {
+        return DescriptorLoader.load(locateManifest(stagingDir), manifestParser);
     }
 
     private void verifyDependencies(PluginDescriptor descriptor) throws PluginDependencyException {
