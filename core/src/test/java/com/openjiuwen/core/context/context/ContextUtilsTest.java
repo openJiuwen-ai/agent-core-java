@@ -10,9 +10,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.openjiuwen.core.context.ContextWindow;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
+import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -197,6 +199,177 @@ class ContextUtilsTest {
         assertThat(ContextUtils.estimateTokens("abcdef")).isEqualTo(2);
         assertThat(ContextUtils.estimateTokens("")).isEqualTo(1);
         assertThat(ContextUtils.estimateMessageTokens(new BaseMessage("user", "abcdefghi"))).isEqualTo(3);
+    }
+
+    @Test
+    void isRealUserMessageDistinguishesSyntheticOrigins() {
+        assertThat(ContextUtils.isRealUserMessage(new UserMessage("hello"))).isTrue();
+
+        UserMessage steering = ContextMessageOrigin.markSynthetic(
+                new UserMessage("[STEERING] change direction"), ContextMessageOrigin.STEERING);
+        assertThat(ContextUtils.isRealUserMessage(steering)).isFalse();
+
+        UserMessage markedReal = ContextMessageOrigin.markSynthetic(
+                new UserMessage("[STEERING] literal user text"), ContextMessageOrigin.REAL_USER);
+        assertThat(ContextUtils.isRealUserMessage(markedReal)).isTrue();
+
+        assertThat(ContextUtils.isRealUserMessage(
+                new UserMessage("[CURRENT_ROUND_MEMORY_BLOCK]\nsummary"))).isFalse();
+        assertThat(ContextUtils.isRealUserMessage(
+                new UserMessage("[ROUND_LEVEL_MEMORY_BLOCK]\nsummary"))).isFalse();
+        assertThat(ContextUtils.isRealUserMessage(
+                new UserMessage("[DIALOGUE_MEMORY_BLOCK]\nsummary"))).isFalse();
+        assertThat(ContextUtils.isRealUserMessage(
+                new UserMessage("[FULL_COMPACT_STATE]\nstate"))).isFalse();
+
+        UserMessage skill = new UserMessage("skill result");
+        skill.setName(ContextMessageOrigin.MULTIMODAL_SKILL_MESSAGE_NAME);
+        assertThat(ContextUtils.isRealUserMessage(skill)).isFalse();
+
+        UserMessage multimodal = new UserMessage();
+        multimodal.setContent(List.of(Map.of("type", "text", "text", "see image")));
+        assertThat(ContextUtils.isRealUserMessage(multimodal)).isTrue();
+    }
+
+    @Test
+    void extractTextContentAcceptsSingleMapTextPart() {
+        assertThat(ContextUtils.extractTextContent(Map.of("type", "text", "text", "hello"))).isEqualTo("hello");
+        assertThat(ContextUtils.extractTextContent(List.of(
+                Map.of("type", "input_text", "text", "hi")))).isEqualTo("hi");
+    }
+
+    @Test
+    void extractToolCallsSupportsMapAndSingularForms() {
+        AssistantMessage message = new AssistantMessage();
+        message.setMetadata(new java.util.LinkedHashMap<>(Map.of("tool_call",
+                Map.of("id", "tc-1", "name", "bash", "arguments", "{}"))));
+        assertThat(ContextUtils.hasToolCalls(message)).isTrue();
+        assertThat(ContextUtils.extractToolCallIds(message)).containsExactly("tc-1");
+        assertThat(ContextUtils.extractToolCallNames(message)).containsExactly("bash");
+        assertThat(ContextUtils.extractToolArguments(ContextUtils.extractToolCalls(message).get(0)))
+                .contains("{}");
+    }
+
+    @Test
+    void hasToolCallsToleratesNullMessage() {
+        assertThat(ContextUtils.hasToolCalls(null)).isFalse();
+    }
+
+    @Test
+    void extractTextContentSkipsMultimodalBase64Parts() {
+        Object content = List.of(
+                Map.of("type", "text", "text", "look at this"),
+                Map.of("type", "image_url", "image_url", Map.of("url", "data:image/png;base64,AAAA")),
+                Map.of("type", "text", "text", "second line"));
+        assertThat(ContextUtils.extractTextContent(content)).isEqualTo("look at this\nsecond line");
+        assertThat(ContextUtils.extractTextContent("plain")).isEqualTo("plain");
+        assertThat(ContextUtils.extractTextContent(null)).isEmpty();
+    }
+
+    @Test
+    void findLastRealUserMessageIndexSkipsSyntheticUser() {
+        UserMessage steering = ContextMessageOrigin.markSynthetic(
+                new UserMessage("[STEERING] change direction"), ContextMessageOrigin.STEERING);
+        List<BaseMessage> messages = List.of(
+                new UserMessage("u0"),
+                new AssistantMessage("finished"),
+                new UserMessage("u1"),
+                assistantToolCall("tc-1"),
+                new ToolMessage("ACTIVE_TOOL", "tc-1"),
+                steering
+        );
+        assertThat(ContextUtils.findLastRealUserMessageIndex(messages)).hasValue(2);
+    }
+
+    @Test
+    void dialogueRoundsIgnoreSyntheticUser() {
+        UserMessage multimodal = ContextMessageOrigin.markSynthetic(new UserMessage(), ContextMessageOrigin.TOOL_RESULT);
+        multimodal.setContent(List.of(Map.of("type", "text", "text", "tool image")));
+        List<BaseMessage> messages = List.of(
+                new UserMessage("u0"),
+                assistantToolCall("tc-1"),
+                new ToolMessage("result", "tc-1"),
+                multimodal,
+                new AssistantMessage("final")
+        );
+        assertThat(ContextUtils.findAllDialogueRound(messages)).hasSize(1);
+        assertThat(ContextUtils.findAllDialogueRound(messages).get(0).userIndex()).isZero();
+    }
+
+    @Test
+    void syntheticUserPayloadRecognizesOriginNameAndLegacyPrefix() {
+        assertThat(ContextUtils.isSyntheticUserPayload("multimodal_skill", null, "")).isTrue();
+        assertThat(ContextUtils.isSyntheticUserPayload("", Map.of(
+                ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.COMPACT_STATE), "")).isTrue();
+        assertThat(ContextUtils.isSyntheticUserPayload("", Map.of(
+                ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.REAL_USER), "hello")).isFalse();
+        assertThat(ContextUtils.isSyntheticUserPayload("", null, "[STEERING] steered")).isTrue();
+        assertThat(ContextUtils.isSyntheticUserPayload(null, null, "hello")).isFalse();
+        assertThat(ContextUtils.isSyntheticUserMap(Map.of(
+                "role", "user",
+                "name", ContextMessageOrigin.MULTIMODAL_SKILL_MESSAGE_NAME,
+                "content", "skill result"))).isTrue();
+        assertThat(ContextUtils.isSyntheticUserMap(Map.of(
+                "role", "user", "content", "hello"))).isFalse();
+        assertThat(ContextUtils.isSyntheticUserMap(Map.of(
+                "role", "assistant",
+                "name", ContextMessageOrigin.MULTIMODAL_SKILL_MESSAGE_NAME,
+                "content", "skill result"))).isFalse();
+        assertThat(ContextUtils.isSyntheticUserMap(Map.of(
+                "role", "assistant",
+                "metadata", Map.of(ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.WORKFLOW_INSTRUCTION),
+                "content", "workflow reply"))).isFalse();
+    }
+
+    @Test
+    void syntheticHistoryMessageClassifiesSyntheticAssistantToo() {
+        AssistantMessage syntheticAssistant = ContextMessageOrigin.markSynthetic(
+                new AssistantMessage("workflow reply"), ContextMessageOrigin.WORKFLOW_INSTRUCTION);
+        UserMessage syntheticUser = ContextMessageOrigin.markSynthetic(
+                new UserMessage("steered"), ContextMessageOrigin.STEERING);
+        assertThat(ContextUtils.isSyntheticHistoryMessage(syntheticAssistant)).isTrue();
+        assertThat(ContextUtils.isSyntheticHistoryMessage(syntheticUser)).isTrue();
+        assertThat(ContextUtils.isSyntheticHistoryMessage(new AssistantMessage("done"))).isFalse();
+        assertThat(ContextUtils.isSyntheticHistoryMessage(new UserMessage("hello"))).isFalse();
+        assertThat(ContextUtils.isSyntheticHistoryMessage(null)).isFalse();
+    }
+
+    @Test
+    void extractStructuredTextKeepsStructuredContentOnly() {
+        assertThat(ContextUtils.extractStructuredText("plain")).isEqualTo("plain");
+        assertThat(ContextUtils.extractStructuredText(List.of(
+                Map.of("type", "text", "text", "part one"),
+                Map.of("type", "image_url", "url", "data:image/png;base64,AAAA")))).isEqualTo("part one");
+        assertThat(ContextUtils.extractStructuredText(Map.of("type", "text", "text", "field"))).isEqualTo("field");
+        assertThat(ContextUtils.extractStructuredText(42)).isEmpty();
+        assertThat(ContextUtils.extractStructuredText(null)).isEmpty();
+    }
+
+    @Test
+    void mediaContentHelpersClassifyTextAndMediaMaps() {
+        Map<String, Object> bareText = Map.of("text", "hello");
+        Map<String, Object> media = Map.of("type", "audio_url", "url", "data:audio/mp3;base64,AAAA");
+        assertThat(ContextUtils.isTextOrMediaMap(bareText)).isTrue();
+        assertThat(ContextUtils.isTextOrMediaMap(media)).isTrue();
+        assertThat(ContextUtils.isTextOrMediaMap(Map.of("type", "function", "name", "tool"))).isFalse();
+        assertThat(ContextUtils.isContentPart(Map.of("type", "input_text", "text", "hi"))).isTrue();
+        assertThat(ContextUtils.isContentPart(bareText)).isFalse();
+        assertThat(ContextUtils.hasMediaParts(List.of(Map.of("type", "text", "text", "hi"), media))).isTrue();
+        assertThat(ContextUtils.hasMediaParts(List.of(Map.of("type", "text", "text", "hi")))).isFalse();
+        assertThat(ContextUtils.hasMediaPart(null)).isFalse();
+    }
+
+    private static AssistantMessage assistantToolCall(String id) {
+        return AssistantMessage.builder()
+                .role("assistant")
+                .content("")
+                .toolCalls(List.of(ToolCall.builder()
+                        .id(id)
+                        .name("test-tool")
+                        .type("function")
+                        .arguments("{}")
+                        .build()))
+                .build();
     }
 
     /**
