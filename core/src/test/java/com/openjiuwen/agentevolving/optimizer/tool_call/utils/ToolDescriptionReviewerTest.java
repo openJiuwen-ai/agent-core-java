@@ -10,6 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
+import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -114,6 +117,36 @@ class ToolDescriptionReviewerTest {
         assertEquals("Unknown processing step: unknown", exception.getMessage());
     }
 
+    @Test
+    void configuredReasoningEffortIsForwardedThroughRitsCall() {
+        CapturingProvider provider = new CapturingProvider();
+        RitsUtils.setResponseProviderForTesting(provider);
+        try {
+            ToolDescriptionReviewer reviewer = new ToolDescriptionReviewer("gpt-6.1-terra", "key", "high");
+
+            reviewer.cleanAndDeduplicate(linkedMap("description", "Search weather status"));
+
+            assertEquals("high", provider.modelConfig.getExtraFields().get("reasoning_effort"));
+        } finally {
+            RitsUtils.setResponseProviderForTesting(null);
+        }
+    }
+
+    @Test
+    void absentReasoningEffortLeavesRequestUntouchedForNonGpt6Model() {
+        CapturingProvider provider = new CapturingProvider();
+        RitsUtils.setResponseProviderForTesting(provider);
+        try {
+            ToolDescriptionReviewer reviewer = new ToolDescriptionReviewer("eval-model", "key");
+
+            reviewer.cleanAndDeduplicate(linkedMap("description", "Search weather status"));
+
+            assertTrue(provider.modelConfig.getExtraFields().isEmpty());
+        } finally {
+            RitsUtils.setResponseProviderForTesting(null);
+        }
+    }
+
     private static Map<String, Object> linkedMap(Object... keysAndValues) {
         Map<String, Object> map = new LinkedHashMap<>();
         for (int i = 0; i + 1 < keysAndValues.length; i += 2) {
@@ -176,5 +209,20 @@ class ToolDescriptionReviewerTest {
             boolean verbose,
             Map<String, Object> kwargs
     ) {
+    }
+
+    private static final class CapturingProvider implements RitsUtils.ResponseProvider {
+
+        private ModelRequestConfig modelConfig;
+
+        @Override
+        public String invoke(
+                ModelRequestConfig modelConfig,
+                ModelClientConfig modelClientConfig,
+                BaseMessage message
+        ) {
+            this.modelConfig = modelConfig;
+            return "{}";
+        }
     }
 }

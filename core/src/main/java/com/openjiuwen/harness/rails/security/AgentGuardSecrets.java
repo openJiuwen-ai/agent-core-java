@@ -82,8 +82,9 @@ final class AgentGuardSecrets {
     /**
      * Extracts every secret value from a tool result.
      *
-     * <p>The observation layer records the hash and the plain text of each value; the
-     * same extraction feeds rule 3 and rule 4.</p>
+     * <p>An assignment-pattern hit records two entries: the whole statement (with key
+     * name and separator) and the bare value after it; both feed the observation layer
+     * of rules 3 and 4, so value-only exfiltration is covered as well.</p>
      *
      * @param text tool result text
      * @return distinct secret values in encounter order
@@ -95,7 +96,57 @@ final class AgentGuardSecrets {
         Set<String> found = new LinkedHashSet<>();
         collectMatches(text, prefixPatterns, found);
         collectMatches(text, assignmentPatterns, found);
+        collectAssignmentValues(text, assignmentPatterns, found);
         return new ArrayList<>(found);
+    }
+
+    /**
+     * Adds the bare value of every assignment statement as its own observed entry, next
+     * to the whole statement the pattern captures.
+     *
+     * <p>Sending or encoding only the value — without the key name — must still be
+     * caught by rules 3 and 4: the encoded forms of the whole
+     * statement and of the bare value differ, so a single entry per statement leaves
+     * the value-only form unblocked.</p>
+     *
+     * @param text     tool result text
+     * @param patterns assignment patterns
+     * @param found    observed values collected so far
+     */
+    private static void collectAssignmentValues(String text, List<Pattern> patterns, Set<String> found) {
+        for (Pattern pattern : patterns) {
+            Matcher matcher = pattern.matcher(text);
+            while (matcher.find()) {
+                String value = bareValue(matcher.group());
+                if (!value.isBlank()) {
+                    found.add(value);
+                }
+            }
+        }
+    }
+
+    /**
+     * Splits the value off one captured assignment statement.
+     *
+     * <p>The key names are fixed words without {@code :} or {@code =}, so the first
+     * separator is the key/value boundary; everything after it is the value, with the
+     * optional opening quote the pattern may have captured stripped off.</p>
+     *
+     * @param assignment captured assignment statement
+     * @return the bare value, empty when no separator exists
+     */
+    private static String bareValue(String assignment) {
+        for (int index = 0; index < assignment.length(); index++) {
+            char ch = assignment.charAt(index);
+            if (ch == ':' || ch == '=') {
+                String value = assignment.substring(index + 1).strip();
+                if (value.length() >= 2 && (value.charAt(0) == '\'' || value.charAt(0) == '"')) {
+                    value = value.substring(1);
+                }
+                return value;
+            }
+        }
+        return "";
     }
 
     /**

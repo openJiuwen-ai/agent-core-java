@@ -62,7 +62,7 @@ class BaseAgentSkillToolBindingTest {
     @BeforeEach
     void isolateResources() {
         resourceMgr = new ResourceMgr();
-        // These tests register the shared skill_tool ID; keep real registration within this fixture.
+        // Keep the other tool registrations local to this fixture.
         runner = mockStatic(Runner.class, CALLS_REAL_METHODS);
         runner.when(Runner::resourceMgr).thenReturn(resourceMgr);
     }

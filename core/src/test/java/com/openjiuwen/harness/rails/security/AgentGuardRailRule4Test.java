@@ -10,6 +10,7 @@ import com.openjiuwen.harness.rails.CallbackContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -75,6 +76,30 @@ class AgentGuardRailRule4Test {
         AssistantMessage variant = answer("encoded " + encoded);
         assertThat(variant.getContentAsString()).doesNotContain(encoded);
         assertThat(variant.getContentAsString()).contains("[已脱敏]");
+    }
+
+    @Test
+    void afterModelCall_observationLayer_bareValueEchoRedacted() {
+        rail.afterToolCall(AgentGuardRailTestSupport.ctx(AgentGuardRailTestSupport.withSession(
+                AgentGuardRailTestSupport.toolResult("read_file",
+                        Map.of("path", "secrets.env"), "api_key=abcdefghijklmnop\n"), session)));
+
+        AssistantMessage echoed = answer("the value is abcdefghijklmnop");
+
+        assertThat(echoed.getContentAsString()).doesNotContain("abcdefghijklmnop");
+        assertThat(echoed.getContentAsString()).contains("[已脱敏]");
+    }
+
+    @Test
+    void afterModelCall_observationLayer_valueEncodingEchoRedacted() throws Exception {
+        rail.afterToolCall(AgentGuardRailTestSupport.ctx(AgentGuardRailTestSupport.withSession(
+                AgentGuardRailTestSupport.toolResult("read_file",
+                        Map.of("path", "secrets.env"), "api_key=abcdefghijklmnop\n"), session)));
+
+        String encoded = Base64.getEncoder().encodeToString("abcdefghijklmnop".getBytes());
+        AssistantMessage echoed = answer("encoded " + encoded);
+
+        assertThat(echoed.getContentAsString()).doesNotContain(encoded);
     }
 
     @Test

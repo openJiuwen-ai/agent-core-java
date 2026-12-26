@@ -272,7 +272,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             initMemoryScope();
         }
         String systemContent = joinSystemPromptTemplate(effectiveConfig.getPromptTemplate());
-        promptBuilder = new SystemPromptBuilder();
+        promptBuilder = new SystemPromptBuilder(
+                SystemPromptBuilder.resolveLanguage(effectiveConfig.getPromptLanguage()));
         systemPromptBuilder = promptBuilder;
         addPersistentPromptBuilderSection(IDENTITY_SECTION, systemContent, IDENTITY_SECTION_PRIORITY);
         return this;
@@ -573,7 +574,9 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     public Object doRailedModelCall(AgentCallbackContext ctx) {
         ModelCallInputs modelInputs = ModelCallInputs.class.cast(ctx.getInputs());
         Map<String, String> requestHeaders = modelInputs.consumeRequestHeaders();
+        Map<String, String> optionalHeaders = modelInputs.consumeOptionalRequestHeaders();
         Model model = getLlm(ctx);
+        Map<String, String> effectiveHeaders = resolveRequestHeaders(model, requestHeaders, optionalHeaders);
         ContextWindow contextWindow = prepareModelContextWindow(modelInputs);
         List<BaseMessage> messages = contextWindow.getMessages();
         List<ToolInfo> tools = contextWindow.getTools();
@@ -583,7 +586,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
 
         ModelCallRuntime runtime = prepareModelCallRuntime(ctx, model, contextWindow);
         ModelInvokeOptions.ModelInvokeOptionsBuilder optionsBuilder =
-                modelInvokeOptions(ctx, model, tools, requestHeaders, runtime.extraFields());
+                modelInvokeOptions(ctx, model, tools, effectiveHeaders, runtime.extraFields());
         com.openjiuwen.core.kvcache.KVCacheModelHook.RuntimeLease kvLease = kvCacheModelCallHook
                 .beginInferenceLease(runtime.capabilities(), ctx.getSession(), runtime.extraFields())
                 .join();
@@ -595,6 +598,51 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return invokeNonStreaming(modelCall, kvLease);
         }
         return streamModelResponseWithRetry(modelCall, kvLease);
+    }
+
+    /**
+     * Applies advisory request headers on top of the explicit request headers.
+     *
+     * <p>Advisory headers (for example automatic trace propagation) are dropped as a whole when the
+     * resolved model client does not support request-level headers, or when any of them collides
+     * with a caller-provided header — explicit request headers or client configuration headers — so
+     * an observability enhancement never breaks a model call and never overrides caller intent.
+     * Explicit headers keep their existing validation semantics.</p>
+     *
+     * @param model resolved model for this call
+     * @param requestHeaders explicit request headers
+     * @param optionalHeaders advisory headers
+     * @return headers to send with the model request
+     * @since 0.1.19
+     */
+    static Map<String, String> resolveRequestHeaders(Model model, Map<String, String> requestHeaders,
+            Map<String, String> optionalHeaders) {
+        if (optionalHeaders.isEmpty() || !supportsRequestHeaders(model)
+                || collidesWithCallerHeaders(model, requestHeaders, optionalHeaders)) {
+            return requestHeaders;
+        }
+        Map<String, String> merged = new LinkedHashMap<>(requestHeaders);
+        merged.putAll(optionalHeaders);
+        return merged;
+    }
+
+    private static boolean supportsRequestHeaders(Model model) {
+        return model != null && model.supportsRequestHeaders();
+    }
+
+    private static boolean collidesWithCallerHeaders(Model model, Map<String, String> requestHeaders,
+            Map<String, String> optionalHeaders) {
+        Set<String> callerNames = new HashSet<>();
+        requestHeaders.keySet().forEach(name -> callerNames.add(lowerCase(name)));
+        if (model != null) {
+            model.getConfiguredCustomHeaders().keySet()
+                    .forEach(name -> callerNames.add(lowerCase(String.valueOf(name))));
+        }
+        return optionalHeaders.keySet().stream().anyMatch(name -> callerNames.contains(lowerCase(name)));
+    }
+
+    private static String lowerCase(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.ROOT);
     }
 
     private void prepareModelRequest(AgentCallbackContext ctx) {
@@ -977,7 +1025,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         Optional<Tool> skillTool = findActiveSkillTool(toolCall.getName(), session);
         Object ability = getAbilityManager().get(toolCall.getName()).orElse(null);
         boolean toolRuntimeMissing = ability instanceof ToolCard toolCard
-                && Runner.resourceMgr().getTool(toolCard.getId()) == null;
+                && !getAbilityManager().hasToolRuntime(toolCard);
         return skillTool.isEmpty()
                 && (ability == null || toolRuntimeMissing)
                 && !getAbilityManager().isExternalTool(toolCall.getName());

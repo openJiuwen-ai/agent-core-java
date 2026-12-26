@@ -48,6 +48,9 @@ public class ReActAgentConfig {
     @JsonProperty("prompt_template_name")
     private String promptTemplateName = "";
 
+    @JsonProperty("prompt_language")
+    private String promptLanguage;
+
     @JsonProperty("prompt_template")
     private List<Map<String, Object>> promptTemplate = new ArrayList<>();
 
@@ -338,6 +341,14 @@ public class ReActAgentConfig {
 
     public void setPromptTemplateName(String promptTemplateName) {
         this.promptTemplateName = normalizeString(promptTemplateName);
+    }
+
+    public String getPromptLanguage() {
+        return promptLanguage;
+    }
+
+    public void setPromptLanguage(String promptLanguage) {
+        this.promptLanguage = normalizeString(promptLanguage);
     }
 
     public List<Map<String, Object>> getPromptTemplate() {
@@ -644,6 +655,11 @@ public class ReActAgentConfig {
 
         public Builder promptTemplateName(String promptTemplateName) {
             config.setPromptTemplateName(promptTemplateName);
+            return this;
+        }
+
+        public Builder promptLanguage(String promptLanguage) {
+            config.setPromptLanguage(promptLanguage);
             return this;
         }
 

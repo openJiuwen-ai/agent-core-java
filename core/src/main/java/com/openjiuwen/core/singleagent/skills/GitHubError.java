@@ -18,4 +18,10 @@ public class GitHubError extends RuntimeException {
     public GitHubError(String message, Throwable cause) {
         super(message, cause);
     }
+
+    static final class PublicDiagnostic extends GitHubError {
+        PublicDiagnostic(String message) {
+            super(message);
+        }
+    }
 }

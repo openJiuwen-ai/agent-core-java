@@ -7,6 +7,7 @@ package com.openjiuwen.harness.tools;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.common.exception.ErrorHelper;
+import com.openjiuwen.core.common.security.UrlUtils;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.ToolCard;
@@ -50,6 +51,9 @@ public final class WebTools {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final HttpClient DEFAULT_CLIENT = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
+    private static final HttpClient NO_REDIRECT_CLIENT = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)
             .build();
     private static final Pattern DDG_LINK_PATTERN = Pattern.compile(
             "<a[^>]+class=\"result__a\"[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>",
@@ -718,6 +722,8 @@ public final class WebTools {
      * Mirrors Python's {@code WebFetchWebpageTool} in {@code openjiuwen/harness/tools/web_tools.py}.
      */
     public static class WebFetchWebpageTool extends AbstractHarnessTool {
+        private static final int MAX_REDIRECTS = 5;
+        private static final Set<Integer> REDIRECT_STATUSES = Set.of(301, 302, 303, 307, 308);
 
         public WebFetchWebpageTool() {
             super(webToolCard("WebFetchWebpageTool", "fetch_webpage", "Fetch a webpage as text."));
@@ -794,12 +800,35 @@ public final class WebTools {
         }
 
         private static FetchResult fetchWebpage(String url, int timeoutSeconds) throws Exception {
-            HttpResult response = httpRequest("GET", url, Map.of("headers", requestHeaders(), "timeout", timeoutSeconds));
+            String currentUrl = url;
+            HttpResult response = null;
+            for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+                UrlUtils.checkUrlIsValid(currentUrl);
+                response = httpRequest("GET", currentUrl, Map.of(
+                        "headers", requestHeaders(),
+                        "timeout", timeoutSeconds,
+                        "_no_redirect", true));
+                if (!REDIRECT_STATUSES.contains(response.statusCode())) {
+                    break;
+                }
+                String location = header(response, "Location").trim();
+                if (location.isBlank()) {
+                    break;
+                }
+                if (redirects == MAX_REDIRECTS) {
+                    throw new IllegalStateException("Too many redirects");
+                }
+                currentUrl = URI.create(currentUrl).resolve(location).toString();
+            }
+            if (response == null) {
+                throw new IllegalStateException("Failed to fetch webpage");
+            }
             if (Set.of(401, 403, 429).contains(response.statusCode())) {
-                HttpResult reader = httpRequest("GET", "https://r.jina.ai/" + url,
+                UrlUtils.checkUrlIsValid("https://r.jina.ai/");
+                HttpResult reader = httpRequest("GET", "https://r.jina.ai/" + currentUrl,
                         Map.of("headers", requestHeaders(), "timeout", timeoutSeconds));
                 reader.raiseForStatus();
-                return new FetchResult(url, reader.statusCode(), "", decodeResponseText(reader).trim());
+                return new FetchResult(currentUrl, reader.statusCode(), "", decodeResponseText(reader).trim());
             }
             response.raiseForStatus();
             String text = decodeResponseText(response);
@@ -930,7 +959,9 @@ public final class WebTools {
                 .method(spec.method(), requestBody(spec.jsonBody()));
         Map<String, String> headers = spec.headers().isEmpty() ? requestHeaders() : spec.headers();
         headers.forEach(builder::header);
-        HttpResponse<byte[]> response = DEFAULT_CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+        HttpClient client = Boolean.TRUE.equals(spec.kwargs().get("_no_redirect"))
+                ? NO_REDIRECT_CLIENT : DEFAULT_CLIENT;
+        HttpResponse<byte[]> response = client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
         Map<String, String> responseHeaders = new LinkedHashMap<>();
         response.headers().map().forEach((key, values) -> responseHeaders.put(key, String.join(",", values)));
         return HttpResult.of(response.statusCode(), response.uri().toString(), responseHeaders, response.body());
