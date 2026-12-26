@@ -196,11 +196,11 @@ public class PowerShellTool extends AbstractHarnessTool {
 
     private static String resolveCwd(PowerShellInputs parsed, boolean isSandbox) {
         String workdir = parsed.workdir();
-        boolean unspecified = workdir == null || workdir.isBlank();
+        boolean isUnspecified = workdir == null || workdir.isBlank();
         if (isSandbox) {
-            return unspecified ? null : workdir;
+            return isUnspecified ? null : workdir;
         }
-        return unspecified ? Cwd.getCwd() : workdir;
+        return isUnspecified ? Cwd.getCwd() : workdir;
     }
 
     private static PowerShellInputs parseInputs(Map<String, Object> inputs) {

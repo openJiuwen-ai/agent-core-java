@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -134,11 +135,90 @@ final class SandboxFilesystemAccess {
     }
 
     private static boolean contains(BaseFsOperation fs, String path, Pattern pattern) {
-        try {
-            return pattern.matcher(readText(fs, path)).find();
-        } catch (IllegalStateException ignored) {
+        ReadFileResult result = fs.readFile(
+                path,
+                BaseFsOperation.FileMode.TEXT,
+                null,
+                null,
+                null,
+                null,
+                0,
+                null
+        ).join();
+        if (result == null) {
+            throw new IllegalStateException("Sandbox grep failed: " + path);
+        }
+        if (!succeeded(result)) {
+            if (isSkippableFileReadFailure(result)) {
+                return false;
+            }
+            throw new IllegalStateException(failureMessage(result, "Sandbox grep failed: " + path));
+        }
+        if (result.getData() == null || result.getData().getContent() == null) {
             return false;
         }
+        return pattern.matcher(String.valueOf(result.getData().getContent())).find();
+    }
+
+    private static boolean isSkippableFileReadFailure(ReadFileResult result) {
+        if (result.getCode() == StatusCode.SYS_OPERATION_SANDBOX_GATEWAY_ERROR.code()) {
+            return false;
+        }
+        String message = result.getMessage() == null ? "" : result.getMessage().toLowerCase(Locale.ROOT);
+        if (isSandboxServiceFailure(message)) {
+            return false;
+        }
+        return isPathOrContentFailure(message);
+    }
+
+    private static boolean isSandboxServiceFailure(String message) {
+        return containsAny(message,
+                "sandbox service",
+                "sandbox operation failed",
+                "sandbox gateway",
+                "sandbox invoke failed",
+                "sandbox does not exist",
+                "sandbox not found",
+                "connection failed",
+                "connection refused",
+                "timed out",
+                "read timeout",
+                "connect timeout",
+                "connection timeout",
+                "unauthorized",
+                "authentication failed",
+                "session expired",
+                "no route to host",
+                "unknown host");
+    }
+
+    private static boolean isPathOrContentFailure(String message) {
+        return containsAny(message,
+                "file not found",
+                "no such file",
+                "file does not exist",
+                "path does not exist",
+                "is a directory",
+                "not a directory",
+                "not a file",
+                "not a regular file",
+                "permission denied",
+                "access denied",
+                "access is denied",
+                "unsupported encoding",
+                "invalid encoding",
+                "charset error",
+                "malformed input",
+                "unmappable character");
+    }
+
+    private static boolean containsAny(String value, String... needles) {
+        for (String needle : needles) {
+            if (value.contains(needle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void addEntries(List<Map<String, Object>> entries, List<FileSystemItem> items, boolean isDirectory) {

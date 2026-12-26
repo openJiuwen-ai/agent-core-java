@@ -4,6 +4,7 @@
 
 package com.openjiuwen.harness.rails;
 
+import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
@@ -33,6 +34,7 @@ import org.mockito.Mockito;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -157,6 +159,53 @@ class SysOperationRailSandboxRoutingTest {
             assertThat((List<String>) data(output).get("matches")).containsExactly("sandbox-grep.txt");
             Mockito.verify(sandbox.fs).listFiles(anyString(), eq(true), any(), any(),
                     anyBoolean(), any(), any());
+        });
+    }
+
+    @Test
+    void sandboxGrepSkipsUnreadableFileAndKeepsMatches() throws Exception {
+        SandboxDouble sandbox = SandboxDouble.create();
+        sandbox.stubRecursiveFiles("missing.txt", "sandbox-grep.txt");
+        sandbox.stubReadFailure("missing.txt", StatusCode.SYS_OPERATION_FS_EXECUTION_ERROR.code(),
+                "file system operation execution error, execution: read_file, reason: File not found: missing.txt");
+        sandbox.stubReadText("sandbox-grep.txt", "needle-in-sandbox");
+
+        withSandboxRail(sandbox.operation, agent -> {
+            ToolOutput output = invoke(tool(agent, "grep"), Map.of("pattern", "needle"));
+
+            assertThat(output.isSuccess()).isTrue();
+            assertThat((List<String>) data(output).get("matches")).containsExactly("sandbox-grep.txt");
+        });
+    }
+
+    @Test
+    void sandboxGrepSkipsMissingFileWhoseNameContainsTimeout() throws Exception {
+        SandboxDouble sandbox = SandboxDouble.create();
+        sandbox.stubRecursiveFiles("timeout.txt", "sandbox-grep.txt");
+        sandbox.stubReadFailure("timeout.txt", StatusCode.SYS_OPERATION_FS_EXECUTION_ERROR.code(),
+                "file system operation execution error, execution: read_file, reason: File not found: timeout.txt");
+        sandbox.stubReadText("sandbox-grep.txt", "needle-in-sandbox");
+
+        withSandboxRail(sandbox.operation, agent -> {
+            ToolOutput output = invoke(tool(agent, "grep"), Map.of("pattern", "needle"));
+
+            assertThat(output.isSuccess()).isTrue();
+            assertThat((List<String>) data(output).get("matches")).containsExactly("sandbox-grep.txt");
+        });
+    }
+
+    @Test
+    void sandboxGrepServiceFailureIsNotReportedAsNoMatch() throws Exception {
+        SandboxDouble sandbox = SandboxDouble.create();
+        sandbox.stubRecursiveFiles("sandbox-grep.txt");
+        sandbox.stubReadFailure("sandbox-grep.txt", StatusCode.SYS_OPERATION_FS_EXECUTION_ERROR.code(),
+                "file system operation execution error, execution: read_file, reason: sandbox service connection failed");
+
+        withSandboxRail(sandbox.operation, agent -> {
+            ToolOutput output = invoke(tool(agent, "grep"), Map.of("pattern", "needle"));
+
+            assertThat(output.isSuccess()).isFalse();
+            assertThat(output.getError()).contains("sandbox service connection failed");
         });
     }
 
@@ -348,6 +397,15 @@ class SysOperationRailSandboxRoutingTest {
                     .thenReturn(CompletableFuture.completedFuture(result));
         }
 
+        void stubReadFailure(String path, int code, String message) {
+            ReadFileResult result = new ReadFileResult();
+            result.setCode(code);
+            result.setMessage(message);
+            result.setData(null);
+            Mockito.when(fs.readFile(eq(path), any(), any(), any(), any(), any(), anyInt(), any()))
+                    .thenReturn(CompletableFuture.completedFuture(result));
+        }
+
         void stubSearch(String pattern, String match) {
             Mockito.when(fs.searchFiles(anyString(), eq(pattern), any()))
                     .thenReturn(CompletableFuture.completedFuture(new SearchFilesResult(0, "",
@@ -384,16 +442,20 @@ class SysOperationRailSandboxRoutingTest {
                                     .build())));
         }
 
-        void stubRecursiveFiles(String fileName) {
+        void stubRecursiveFiles(String... fileNames) {
+            List<FileSystemItem> items = new ArrayList<>();
+            for (String fileName : fileNames) {
+                items.add(FileSystemItem.builder()
+                        .name(fileName)
+                        .path(fileName)
+                        .isDirectory(false)
+                        .build());
+            }
             Mockito.when(fs.listFiles(anyString(), eq(true), any(), any(), anyBoolean(), any(), any()))
                     .thenReturn(CompletableFuture.completedFuture(new ListFilesResult(0, "",
                             FileSystemData.builder()
-                                    .listItems(List.of(FileSystemItem.builder()
-                                            .name(fileName)
-                                            .path(fileName)
-                                            .isDirectory(false)
-                                            .build()))
-                                    .totalCount(1)
+                                    .listItems(items)
+                                    .totalCount(items.size())
                                     .build())));
         }
 
