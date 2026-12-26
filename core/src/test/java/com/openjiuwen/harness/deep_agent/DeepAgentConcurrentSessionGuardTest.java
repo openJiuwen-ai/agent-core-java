@@ -70,12 +70,10 @@ class DeepAgentConcurrentSessionGuardTest {
     @Timeout(30)
     void concurrentSameSessionIdRejectsDuplicate() throws Exception {
         agent = newTaskLoopAgent();
+        warmUp(agent);
         CountDownLatch modelEntered = new CountDownLatch(1);
         CountDownLatch releaseModel = new CountDownLatch(1);
         installHoldingModel(agent, modelEntered, releaseModel);
-
-        String warmupSession = "warmup-session";
-        agent.invoke(Map.of("query", "warmup", "conversation_id", warmupSession));
 
         String sessionId = "concurrent-guard-session";
         int threadCount = 10;
@@ -155,12 +153,10 @@ class DeepAgentConcurrentSessionGuardTest {
     @Timeout(30)
     void concurrentStreamRejectionFrameCarriesSessionBusyErrorType() throws Exception {
         agent = newTaskLoopAgent();
+        warmUp(agent);
         CountDownLatch modelEntered = new CountDownLatch(1);
         CountDownLatch releaseModel = new CountDownLatch(1);
         installHoldingModel(agent, modelEntered, releaseModel);
-
-        String warmupSession = "warmup-session";
-        agent.invoke(Map.of("query", "warmup", "conversation_id", warmupSession));
 
         String sessionId = "stream-guard-session";
         java.util.concurrent.CompletableFuture<Map<String, Object>> holder =
@@ -218,6 +214,12 @@ class DeepAgentConcurrentSessionGuardTest {
     private static AgentCard uniqueCard(String prefix) {
         String id = prefix + "-" + UUID.randomUUID().toString().replace("-", "");
         return AgentCard.builder().id(id).name(prefix).description("session guard test").build();
+    }
+
+    private static void warmUp(DeepAgent agent) {
+        // Only the request under test should signal that it holds the session.
+        installEchoModel(agent);
+        agent.invoke(Map.of("query", "warmup", "conversation_id", "warmup-session"));
     }
 
     private static void installEchoModel(DeepAgent agent) {

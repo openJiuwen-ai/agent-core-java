@@ -14,6 +14,7 @@ import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillRepository;
 import com.openjiuwen.core.singleagent.skills.repository.SkillRepository;
 import com.openjiuwen.core.singleagent.skills.repository.WorkspaceSkillRepository;
 import com.openjiuwen.core.sysop.BaseFsOperation;
+import com.openjiuwen.core.sysop.local.LocalFsOperation;
 import com.openjiuwen.core.sysop.protocal.BaseFsProtocal;
 import com.openjiuwen.core.sysop.result.FileSystemData;
 import com.openjiuwen.core.sysop.result.FileSystemItem;
@@ -951,6 +952,40 @@ public class SkillManager {
     private SkillDocument loadSkillDocument(BaseFsOperation fs, Path path, boolean shouldUseMetadataName)
             throws IOException {
         description = "";
+        Optional<SkillDocumentCache.CacheKey> cacheKey = SkillDocumentCache.cacheKeyFor(fs, path);
+        if (cacheKey.isPresent()) {
+            Optional<SkillDocumentCache.CachedDocument> cached = SkillDocumentCache.lookup(cacheKey.get());
+            if (cached.isPresent()) {
+                return applyDocument(cached.get().description(), cached.get().metadataName(),
+                        shouldUseMetadataName);
+            }
+        }
+        Optional<SkillDocumentCache.Stamp> before =
+                cacheKey.isEmpty() ? Optional.empty() : SkillDocumentCache.stampOf(cacheKey.get());
+        String text = readSkillText(fs, path);
+        Map<String, Object> yamlData = loadYamlFrontMatter(text);
+        if (yamlData == null || !yamlData.containsKey("description")) {
+            throw new IllegalArgumentException(
+                    "Skill.md file does not contain a description field");
+        }
+        Object rawMetadataName = yamlData.get("name");
+        String metadataName =
+                rawMetadataName instanceof String value && !value.isBlank() ? value : null;
+        String descriptionText = String.valueOf(yamlData.get("description"));
+        cacheParsedDocument(cacheKey, before, descriptionText, metadataName);
+        return applyDocument(descriptionText, metadataName, shouldUseMetadataName);
+    }
+
+    /**
+     * Reads the raw text of a skill document through the file-system channel.
+     *
+     * @param fs file-system channel to read from
+     * @param path SKILL.md path to read
+     * @return the document text
+     * @throws IOException if the channel rejects the read
+     * @throws FileNotFoundException if the channel reports a failure or returns no content
+     */
+    private String readSkillText(BaseFsOperation fs, Path path) throws IOException {
         ReadFileResult result =
                 join(
                         fs.readFile(
@@ -970,23 +1005,48 @@ public class SkillManager {
         if (content == null) {
             throw new FileNotFoundException("read_file is None: " + path);
         }
+        return content instanceof String value ? value : String.valueOf(content);
+    }
 
-        String text = content instanceof String value ? value : String.valueOf(content);
-        Map<String, Object> yamlData = loadYamlFrontMatter(text);
-        if (yamlData == null || !yamlData.containsKey("description")) {
-            throw new IllegalArgumentException(
-                    "Skill.md file does not contain a description field");
-        }
-        Object rawMetadataName = yamlData.get("name");
-        if (shouldUseMetadataName
-                && (!(rawMetadataName instanceof String metadataName) || metadataName.isBlank())) {
+    /**
+     * Applies a parsed document to this manager, preserving the metadata-name contract.
+     *
+     * @param descriptionText description parsed from the front matter
+     * @param metadataName front-matter name, or null when absent or blank
+     * @param shouldUseMetadataName whether the front-matter name is required
+     * @return the document to register
+     * @throws IllegalArgumentException if the name is required but missing
+     */
+    private SkillDocument applyDocument(
+            String descriptionText, String metadataName, boolean shouldUseMetadataName) {
+        if (shouldUseMetadataName && metadataName == null) {
             throw new IllegalArgumentException(
                     "Skill.md file does not contain a valid string name field");
         }
-        description = String.valueOf(yamlData.get("description"));
-        String metadataName =
-                rawMetadataName instanceof String value && !value.isBlank() ? value : null;
-        return new SkillDocument(description, metadataName);
+        description = descriptionText;
+        return new SkillDocument(descriptionText, metadataName);
+    }
+
+    /**
+     * Admits a parsed document to the process-level cache when the file did not change while it
+     * was being read.
+     *
+     * @param cacheKey real-path cache key, empty when the read is not cacheable
+     * @param before revision stamp observed before the read
+     * @param descriptionText description parsed from the front matter
+     * @param metadataName front-matter name, or null when absent or blank
+     */
+    private static void cacheParsedDocument(Optional<SkillDocumentCache.CacheKey> cacheKey,
+            Optional<SkillDocumentCache.Stamp> before, String descriptionText, String metadataName) {
+        if (cacheKey.isEmpty() || before.isEmpty()) {
+            return;
+        }
+        Optional<SkillDocumentCache.Stamp> after = SkillDocumentCache.stampOf(cacheKey.get());
+        if (after.isEmpty() || !before.get().isSameAs(after.get())) {
+            return;
+        }
+        SkillDocumentCache.store(cacheKey.get(), after.get(),
+                new SkillDocumentCache.CachedDocument(descriptionText, metadataName));
     }
 
     private static Map<String, Object> loadYamlFrontMatter(String text) {

@@ -5,9 +5,11 @@
 package com.openjiuwen.core.singleagent.skills;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.openjiuwen.core.common.utils.IsolatedActions;
 import com.openjiuwen.core.singleagent.skills.repository.AbstractRemoteSkillRepository;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -69,8 +71,21 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
     }
 
     @Override
+    protected IllegalStateException preparationFailure(String phase, Throwable cause) {
+        // The exception chain can be rendered by SDK callers and hosting services.
+        String message = "GitHubSkillRepository failed during " + phase;
+        if (cause instanceof GitHubError.PublicDiagnostic diagnostic) {
+            message += ": " + diagnostic.getMessage();
+        }
+        if (cause instanceof IOException || cause instanceof UncheckedIOException) {
+            message += ": Failed to prepare local skill files";
+        }
+        return new IllegalStateException(message);
+    }
+
+    @Override
     protected Selection resolve() {
-        String token = credentials == null ? null : credentials.get();
+        String token = credentials == null ? null : readCredentials();
         GitHubTree pinned = tree.cloneTree();
         String commit = objectId(client.query(tree, "commits/", tree.getTreeRef(), token, false).path("sha"));
         pinned.setTreeRef(commit);
@@ -89,22 +104,33 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
                 TreeEntry entry = queue.remove();
                 JsonNode page = tree(entry.sha(), token, false);
                 if (page.path("truncated").booleanValue()) {
-                    throw new GitHubError("Incomplete GitHub tree at " + entry.path());
+                    throw new GitHubError.PublicDiagnostic("Incomplete GitHub tree");
                 }
                 addEntries(entries, page, entry.path(), scope, queue);
             }
         }
         if (!scope.toString().isEmpty() && (!entries.containsKey(scope)
                 || !"tree".equals(entries.get(scope).path("type").asText()))) {
-            throw new GitHubError("Missing GitHub skill directory " + scope);
+            throw new GitHubError.PublicDiagnostic("Missing GitHub skill directory");
         }
         return new Selection(pinned, token, entries);
+    }
+
+    private String readCredentials() {
+        var outcome = IsolatedActions.callIsolated(credentials::get);
+        if (outcome.failure() instanceof Error fatal) {
+            throw fatal;
+        }
+        if (outcome.hasFailure()) {
+            throw new GitHubError.PublicDiagnostic("GitHub credential provider failed");
+        }
+        return outcome.value();
     }
 
     private JsonNode tree(String sha, String token, boolean isRecursive) {
         JsonNode data = client.query(tree, "git/trees/", sha, token, isRecursive);
         if (!data.path("tree").isArray() || !data.path("truncated").isBoolean()) {
-            throw new GitHubError("Incomplete GitHub tree response for " + sha);
+            throw new GitHubError.PublicDiagnostic("Incomplete GitHub tree response");
         }
         return data;
     }
@@ -116,7 +142,7 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
             for (String segment : raw.split("/", -1)) {
                 if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)
                         || segment.indexOf('\\') >= 0 || segment.indexOf(':') >= 0) {
-                    throw new GitHubError("Unsafe GitHub tree entry " + raw);
+                    throw new GitHubError.PublicDiagnostic("Unsafe GitHub tree entry");
                 }
             }
             Path path = parent.resolve(raw);
@@ -126,7 +152,7 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
             String type = item.path("type").asText();
             if (!List.of("tree", "blob", "commit").contains(type) || entries.putIfAbsent(path, item) != null
                     || entries.size() > 100000) {
-                throw new GitHubError("Invalid or oversized GitHub tree at " + path);
+                throw new GitHubError.PublicDiagnostic("Invalid or oversized GitHub tree");
             }
             if (queue != null && "tree".equals(type)) {
                 queue.add(new TreeEntry(path, objectId(item.path("sha"))));
@@ -145,7 +171,7 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
     byte[] readBlob(Selection candidate, Blob blob) {
         byte[] data = client.downloadFileFromGithub(candidate.pinned, blob.remote(), candidate.token);
         if (!blob.sha().equals(blobId(data))) {
-            throw new GitHubError("Git blob integrity mismatch for " + blob.remote());
+            throw new GitHubError.PublicDiagnostic("Git blob integrity mismatch");
         }
         return data;
     }
@@ -154,7 +180,7 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
     protected void verify(Selection candidate, Path staging) throws IOException {
         for (Blob blob : candidate.blobs) {
             if (!blob.sha().equals(blobId(Files.readAllBytes(staging.resolve(blob.relative()))))) {
-                throw new IOException("Installed Git blob mismatch for " + blob.remote());
+                throw new GitHubError.PublicDiagnostic("Installed Git blob mismatch");
             }
         }
     }
@@ -162,7 +188,7 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
     private static String objectId(JsonNode value) {
         String sha = value.asText();
         if (!sha.matches("[0-9a-fA-F]{40}")) {
-            throw new GitHubError("Invalid Git object ID");
+            throw new GitHubError.PublicDiagnostic("Invalid Git object ID");
         }
         return sha.toLowerCase(Locale.ROOT);
     }
@@ -200,7 +226,7 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
                         Path root = path.getParent();
                         String name = root.getFileName().toString();
                         if (ids.putIfAbsent(name, root.toString().replace('\\', '/')) != null) {
-                            throw new GitHubError("Duplicate GitHub skill directory " + root);
+                            throw new GitHubError.PublicDiagnostic("Duplicate GitHub skill directory");
                         }
                         roots.add(root);
                     }
@@ -227,12 +253,12 @@ public final class GitHubSkillRepository extends AbstractRemoteSkillRepository<G
             String mode = item.path("mode").asText();
             if (!("100644".equals(mode) || "100755".equals(mode))
                     || !"blob".equals(item.path("type").asText())) {
-                throw new GitHubError("Unsupported Git skill entry " + path);
+                throw new GitHubError.PublicDiagnostic("Unsupported Git skill entry");
             }
             Path relative = root.getFileName().resolve(root.relativize(path));
             for (Path segment : relative) {
                 if (!CandidateFiles.safeSegment(segment.toString())) {
-                    throw new GitHubError("Unsafe skill filename " + relative);
+                    throw new GitHubError.PublicDiagnostic("Unsafe skill filename");
                 }
             }
             blobs.add(new Blob(path.toString().replace('\\', '/'), relative,

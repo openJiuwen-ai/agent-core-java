@@ -625,6 +625,39 @@ public class Model {
     }
 
     /**
+     * Whether the underlying client applies request-level headers to the outbound request.
+     *
+     * <p>Callers use this to drop advisory headers (for example automatic trace propagation)
+     * instead of failing a model call on clients without request-level header support.</p>
+     *
+     * @return true when request-level headers are supported
+     * @since 0.1.19
+     */
+    public boolean supportsRequestHeaders() {
+        return client instanceof BaseModelClient baseClient && baseClient.supportsRequestHeaders();
+    }
+
+    /**
+     * Custom headers configured for the outbound request.
+     *
+     * <p>Falls back to the delegate client's own configuration when this facade was built without
+     * one, so callers can detect caller-configured headers before adding advisory ones.</p>
+     *
+     * @return configured custom headers, empty when none are configured
+     * @since 0.1.19
+     */
+    public Map<String, Object> getConfiguredCustomHeaders() {
+        ModelClientConfig config = modelClientConfig;
+        if (config == null && client instanceof BaseModelClient baseClient) {
+            config = baseClient.getModelClientConfig();
+        }
+        if (config == null || config.getCustomHeaders() == null) {
+            return Map.of();
+        }
+        return config.getCustomHeaders();
+    }
+
+    /**
      * Read the underlying client's circuit breaker state when observation is supported.
      *
      * <p>Snapshot fields are sampled independently during concurrent calls. This

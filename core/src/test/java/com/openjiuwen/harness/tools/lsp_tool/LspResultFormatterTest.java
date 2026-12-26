@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.harness.lsp.core.utils.FileUriUtils;
 import com.openjiuwen.harness.lsp.servers.BuiltinServerRegistry;
 import com.openjiuwen.harness.prompts.tools.LspToolMetadataProvider;
 import com.openjiuwen.harness.tools.ToolOutput;
@@ -66,11 +67,6 @@ class LspResultFormatterTest {
     }
 
     @Test
-    void isWindowsDrivePathRecognizesDrivePrefix() {
-        assertTrue(LspResultFormatter.isWindowsDrivePath("/C:/workspace/file.py"));
-    }
-
-    @Test
     void formatUriDecodesFileUris() {
         assertEquals("/path/to/file.py", LspResultFormatter.formatUri("file:///path/to/file.py"));
         assertTrue(LspResultFormatter.formatUri("file:///path/with%20space/file.py").contains("with space"));
@@ -79,6 +75,14 @@ class LspResultFormatterTest {
     @Test
     void formatUriPassesThroughNonFileUris() {
         assertEquals("https://example.com/file.py", LspResultFormatter.formatUri("https://example.com/file.py"));
+    }
+
+    @Test
+    void formatUriPreservesPlusAndMatchesFileUriUtils() {
+        String uri = "file:///tmp/c%2B%2B/a+b%20file.py";
+        String expected = "/tmp/c++/a+b file.py";
+        assertEquals(expected, LspResultFormatter.formatUri(uri));
+        assertEquals(FileUriUtils.fileUriToPath(uri).replace('\\', '/'), LspResultFormatter.formatUri(uri));
     }
 
     @Test

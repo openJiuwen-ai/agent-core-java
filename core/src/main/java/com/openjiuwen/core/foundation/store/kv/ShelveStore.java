@@ -7,6 +7,7 @@ package com.openjiuwen.core.foundation.store.kv;
 import com.openjiuwen.core.foundation.store.BaseKVStore;
 import com.openjiuwen.core.foundation.store.BasedKVStorePipeline;
 import java.io.IOException;
+import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serial;
@@ -30,6 +31,8 @@ public class ShelveStore extends BaseKVStore {
 
     static final String EXCLUSIVE_EXPIRY_KEY = "exclusive_expiry";
     static final String EXCLUSIVE_VALUE_KEY = "exclusive_value";
+    private static final String DESERIALIZATION_ALLOWLIST =
+            "com.openjiuwen.**;java.lang.*;java.util.**;java.time.**;java.math.**;!*";
 
     private final Path dbPath;
 
@@ -194,6 +197,7 @@ public class ShelveStore extends BaseKVStore {
             return new LinkedHashMap<>();
         }
         try (ObjectInputStream input = new ObjectInputStream(Files.newInputStream(dbPath))) {
+            input.setObjectInputFilter(ObjectInputFilter.Config.createFilter(DESERIALIZATION_ALLOWLIST));
             Object loaded = input.readObject();
             if (loaded instanceof Map<?, ?> map) {
                 Map<String, Object> result = new LinkedHashMap<>();

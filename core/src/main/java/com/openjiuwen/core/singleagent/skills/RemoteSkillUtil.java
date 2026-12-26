@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 
@@ -48,7 +49,7 @@ public class RemoteSkillUtil {
     private final Function<String, BaseFsOperation> fsResolver;
 
     public RemoteSkillUtil(String sysOperationId) {
-        this(sysOperationId, HttpClient.newHttpClient());
+        this(sysOperationId, SharedHttpClientHolder.CLIENT);
     }
 
     public RemoteSkillUtil(String sysOperationId, HttpClient httpClient) {
@@ -62,9 +63,31 @@ public class RemoteSkillUtil {
         this.sysOperationId = sysOperationId;
         this.githubApi = normalizeEndpoint(githubApi);
         this.transport = transport == null
-                ? new JavaHttpTransport(HttpClient.newHttpClient())
+                ? new JavaHttpTransport(SharedHttpClientHolder.CLIENT)
                 : transport;
         this.fsResolver = fsResolver == null ? RemoteSkillUtil::resolveFsOperation : fsResolver;
+    }
+
+    /**
+     * Returns the process-wide GitHub client so tests can assert that instances share it.
+     *
+     * @return the shared client
+     * @since 0.1.19
+     */
+    static HttpClient sharedHttpClientForTesting() {
+        return SharedHttpClientHolder.CLIENT;
+    }
+
+    /**
+     * Returns the client this instance sends GitHub requests with.
+     *
+     * @return the client of the instance transport, or empty for a custom transport
+     * @since 0.1.19
+     */
+    Optional<HttpClient> httpClientForTesting() {
+        return transport instanceof JavaHttpTransport javaTransport
+                ? Optional.of(javaTransport.httpClient())
+                : Optional.empty();
     }
 
     public String getSysOperationId() {
@@ -111,8 +134,8 @@ public class RemoteSkillUtil {
     }
 
     public static byte[] downloadFileFromGitHub(GitHubTree tree, String filePath, String token) {
-        return downloadFileFromGithub(GITHUB_API, new JavaHttpTransport(HttpClient.newHttpClient()), tree, filePath,
-                token);
+        return downloadFileFromGithub(GITHUB_API, new JavaHttpTransport(SharedHttpClientHolder.CLIENT), tree,
+                filePath, token);
     }
 
     /**
@@ -288,18 +311,20 @@ public class RemoteSkillUtil {
     private JsonNode readGitHubJson(String url, String token, Map<String, String> params) {
         String fullUrl = url + buildQuery(params);
         HttpResult response = sendGet(fullUrl, token, ACCEPT_GITHUB_JSON);
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new GitHubError.PublicDiagnostic("HTTP " + response.statusCode() + " resolving GitHub metadata");
+        }
         try {
             JsonNode data = JSON.readTree(response.body());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new GitHubError("HTTP " + response.statusCode() + " resolving " + url + ": "
-                        + data.path("message").asText("GitHub API error"));
+            if (data == null || !data.isObject()) {
+                throw new GitHubError.PublicDiagnostic("Invalid GitHub metadata response");
             }
             if (data.has("message")) {
-                throw new GitHubError(data.path("message").asText());
+                throw new GitHubError.PublicDiagnostic("GitHub returned an error response");
             }
             return data;
         } catch (IOException error) {
-            throw new GitHubError("failed to parse GitHub response: " + fullUrl, error);
+            throw new GitHubError.PublicDiagnostic("Invalid GitHub metadata response");
         }
     }
 
@@ -313,7 +338,7 @@ public class RemoteSkillUtil {
                 + buildQuery(Map.of("ref", tree.getTreeRef()));
         HttpResult response = sendGet(transport, url, token, ACCEPT_GITHUB_RAW);
         if (response.statusCode() != 200) {
-            throw new GitHubError("HTTP " + response.statusCode() + " while downloading " + filePath);
+            throw new GitHubError.PublicDiagnostic("HTTP " + response.statusCode() + " downloading GitHub skill file");
         }
         return response.body();
     }
@@ -331,10 +356,10 @@ public class RemoteSkillUtil {
         try {
             return transport.get(url, headers);
         } catch (IOException error) {
-            throw new GitHubError("failed to query GitHub API: " + url, error);
+            throw new GitHubError.PublicDiagnostic("GitHub API request failed");
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            throw new GitHubError("interrupted while querying GitHub API: " + url, error);
+            throw new GitHubError.PublicDiagnostic("GitHub API request interrupted");
         }
     }
 
@@ -443,6 +468,22 @@ public class RemoteSkillUtil {
                 }
                 return new HttpResult(response.statusCode(), body);
             }
+        }
+    }
+
+    /**
+     * Lazily initialized holder for the process-wide GitHub client.
+     *
+     * <p>The holder idiom keeps construction lazy and thread safe without synchronization. The
+     * client carries no client-level credential or session state, so one instance can serve every
+     * caller.</p>
+     *
+     * @since 0.1.19
+     */
+    private static final class SharedHttpClientHolder {
+        private static final HttpClient CLIENT = HttpClient.newHttpClient();
+
+        private SharedHttpClientHolder() {
         }
     }
 }
