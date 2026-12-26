@@ -120,7 +120,7 @@ class VerificationRailPythonParityTest {
         assertTrue(Boolean.TRUE.equals(ctx.get("_skip_tool")), "Out-of-scope path should be blocked");
         String error = toolError(ctx);
         assertTrue(error.contains("outside the workspace scope"));
-        assertTrue(error.contains(workspace.toRealPath().toString()));
+        assertTrue(error.contains("workspace root: '" + workspace.toAbsolutePath().normalize() + "'"));
     }
 
     private void outOfScopePathIsBlockedJsonArgs() throws IOException {

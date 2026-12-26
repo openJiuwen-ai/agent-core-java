@@ -474,7 +474,7 @@ class RemoteSkillInstallationTest {
             assertThatThrownBy(() -> executionPath(rail)).hasMessageContaining("not been installed");
             deep.ensureSkillsInstalledAsync(targets.get("B")).toCompletableFuture().join();
             assertThat(hub.checks.get()).isEqualTo(2);
-            assertThat(rail.getSkillsMeta().get(0).directory()).startsWith(temp.toString());
+            assertThat(rail.getSkillsMeta().get(0).directory()).startsWith(temp.toRealPath().toString());
         } finally {
             SessionContextHolder.clearCurrentSession();
         }
