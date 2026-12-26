@@ -27,7 +27,6 @@ import java.util.regex.Pattern;
  * Routes harness filesystem tools through a sandbox {@link SysOperation}.
  */
 final class SandboxFilesystemAccess {
-
     private SandboxFilesystemAccess() {
     }
 
@@ -146,7 +145,7 @@ final class SandboxFilesystemAccess {
         }
     }
 
-    private static void addEntries(List<Map<String, Object>> entries, List<FileSystemItem> items, boolean directory) {
+    private static void addEntries(List<Map<String, Object>> entries, List<FileSystemItem> items, boolean isDirectory) {
         if (items == null) {
             return;
         }
@@ -159,7 +158,7 @@ final class SandboxFilesystemAccess {
             String name = item.getName() == null || item.getName().isBlank() ? path : item.getName();
             entry.put("name", name);
             entry.put("path", path);
-            entry.put("is_dir", directory || item.isDirectory());
+            entry.put("is_dir", isDirectory || item.isDirectory());
             entries.add(entry);
         }
     }

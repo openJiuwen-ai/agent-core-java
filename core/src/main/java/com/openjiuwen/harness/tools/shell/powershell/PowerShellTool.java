@@ -126,10 +126,10 @@ public class PowerShellTool extends AbstractHarnessTool {
     }
 
     private ToolOutput executeWithOperation(SysOperation target, PowerShellInputs parsed, String warning,
-                                            boolean requireSandbox) {
+                                            boolean isSandbox) {
         ExecuteCmdResult result;
         try {
-            result = executeOperation(target, parsed, requireSandbox);
+            result = executeOperation(target, parsed, isSandbox);
         } catch (RuntimeException exception) {
             return ToolOutput.failure(exception.getMessage());
         }
@@ -176,12 +176,12 @@ public class PowerShellTool extends AbstractHarnessTool {
                 rendered.isError() ? rendered.content() : null);
     }
 
-    private ExecuteCmdResult executeOperation(SysOperation target, PowerShellInputs parsed, boolean requireSandbox) {
+    private ExecuteCmdResult executeOperation(SysOperation target, PowerShellInputs parsed, boolean isSandbox) {
         BaseShellOperation shell = target.shell();
         if (shell == null) {
             throw new IllegalStateException("PowerShell operation has no shell");
         }
-        if (requireSandbox && shell.getMode() != com.openjiuwen.core.sysop.OperationMode.SANDBOX) {
+        if (isSandbox && shell.getMode() != com.openjiuwen.core.sysop.OperationMode.SANDBOX) {
             throw new IllegalStateException("Sandbox shell is unavailable");
         }
         return shell.executeCmd(
