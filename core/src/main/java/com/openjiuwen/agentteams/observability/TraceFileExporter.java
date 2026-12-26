@@ -21,6 +21,8 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.Collection;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -39,9 +41,9 @@ import java.util.stream.Stream;
  * disk with no in-memory buffer; {@code flush()} and {@code shutdown()}
  * are no-ops.</p>
  *
- * <p>Trace files whose last-modified time predicates
- * {@code retentionDays} are lazily pruned at most every
- * {@link #CLEANUP_INTERVAL} exports.</p>
+ * <p>Only daily trace files last modified more than {@code retentionDays}
+ * days ago are pruned, at most every {@link #CLEANUP_INTERVAL} exports.
+ * Other JSONL files in the directory are preserved.</p>
  *
  * <p>Mirrors Python's {@code openjiuwen.agent_teams.observability.file_exporter.TraceFileExporter}.</p>
  *
@@ -53,7 +55,8 @@ public class TraceFileExporter implements SpanExporter {
     /** Cleanup runs at most every N export cycles. */
     private static final int CLEANUP_INTERVAL = 64;
 
-    private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    private static final DateTimeFormatter TRACE_FILE_NAME = DateTimeFormatter
+            .ofPattern("'traces-'uuuu-MM-dd'.jsonl'").withResolverStyle(ResolverStyle.STRICT);
 
     private final Path rootDir;
     private final int retentionDays;
@@ -83,7 +86,7 @@ public class TraceFileExporter implements SpanExporter {
             return CompletableResultCode.ofSuccess();
         }
 
-        String fileName = "traces-" + LocalDate.now().format(DATE_FMT) + ".jsonl";
+        String fileName = LocalDate.now().format(TRACE_FILE_NAME);
         Path filePath = rootDir.resolve(fileName);
 
         StringBuilder sb = new StringBuilder();
@@ -250,6 +253,19 @@ public class TraceFileExporter implements SpanExporter {
         }
     }
 
+    private static boolean isDailyTraceFile(Path path) {
+        String name = path.getFileName().toString();
+        if (name.length() != "traces-yyyy-MM-dd.jsonl".length() || !name.startsWith("traces-")) {
+            return false;
+        }
+        try {
+            LocalDate.parse(name, TRACE_FILE_NAME);
+            return true;
+        } catch (DateTimeParseException ignored) {
+            return false;
+        }
+    }
+
     /**
      * Delete trace files older than the retention cutoff.
      *
@@ -261,7 +277,7 @@ public class TraceFileExporter implements SpanExporter {
                 - (long) retentionDays * 86_400_000L;
 
         try (Stream<Path> stream = Files.list(rootDir)) {
-            stream.filter(p -> p.getFileName().toString().endsWith(".jsonl"))
+            stream.filter(TraceFileExporter::isDailyTraceFile)
                     .filter(Files::isRegularFile)
                     .forEach(p -> {
                         try {
