@@ -16,6 +16,8 @@ import io.opentelemetry.sdk.trace.data.SpanData;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 
 import java.util.HashSet;
 import java.util.List;
@@ -247,6 +249,31 @@ class ObservabilityRailTest extends ObservabilityTestBase {
     // Two runs produce two separate traces
     // Mirrors: test_two_runs_produce_two_separate_traces
     // ================================================================
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @DisplayName("a new team trace without a session must not inherit the previous session")
+    void finalizeTeamTrace_nextRunWithoutSession_omitsSessionAttributes(String sessionId) {
+        String team = "test_team";
+        ObservabilitySetup.startTeamTrace(team, "first-session");
+        assertThat(OtelSpanContext.getSessionId()).contains("first-session");
+        ObservabilitySetup.finalizeTeamTrace(team);
+
+        ObservabilitySetup.startTeamTrace(team, sessionId);
+        ObservabilityRail rail = new ObservabilityRail();
+        AgentCallbackContext ctx = invokeContext(stubAgent(team, "leader"), "next query");
+        rail.beforeInvoke(ctx);
+        rail.afterInvoke(ctx);
+        ObservabilitySetup.finalizeTeamTrace(team);
+
+        List<SpanData> agents = spansByName("agent.leader.invoke");
+        assertThat(agents).hasSize(1);
+        SpanData agent = agents.get(0);
+        assertThat(attr(agent, ObservabilitySemConv.AT_SESSION_ID)).isNull();
+        assertThat(attr(agent, ObservabilitySemConv.OJ_SESSION_ID)).isNull();
+        assertThat(attr(agent, ObservabilitySemConv.LANGFUSE_SESSION_ID)).isNull();
+        assertThat(OtelSpanContext.getSessionId()).isEmpty();
+    }
 
     @Test
     @DisplayName("two runs produce two separate traces with independent trace IDs")
