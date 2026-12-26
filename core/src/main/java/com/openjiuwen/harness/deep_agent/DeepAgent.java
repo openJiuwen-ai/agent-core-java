@@ -1837,7 +1837,9 @@ public class DeepAgent implements AutoCloseable {
                     () -> runTaskLoop(normalized, effectiveSession, lastRoundForwardedAnswer)
             );
             boolean isCompleted = isSuccessfulTaskLoopResult(result);
-            if (isCompleted) {
+            if (isCompleted
+                    && !loadState(effectiveSession).hasPendingFollowUps()
+                    && !hasRemainingTasks(effectiveSession)) {
                 effectiveSession.writeFinalResult(new ControllerOutputChunk(0,
                         ControllerOutputPayload.allTasksProcessed("All tasks have been successfully processed"), true));
             }

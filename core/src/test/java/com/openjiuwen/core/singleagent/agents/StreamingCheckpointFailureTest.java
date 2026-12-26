@@ -374,8 +374,9 @@ class StreamingCheckpointFailureTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void taskLoopDeliversFirstRoundBeforeNextModelCallAndFinalResultAfterOuterSave(boolean reject) {
+    @CsvSource({"true, false", "false, false", "false, true"})
+    void taskLoopDeliversFirstRoundBeforeNextModelCallAndFinalResultAfterOuterSave(
+            boolean reject, boolean hasPendingFollowUp) {
         String id = "checkpoint-rounds";
         Checkpointer store = mock(Checkpointer.class);
         installCheckpointer(store);
@@ -394,7 +395,7 @@ class StreamingCheckpointFailureTest {
             when(model.stream(anyList(), any(ModelInvokeOptions.class))).thenAnswer(invocation -> {
                 snapshots.add(List.copyOf(callbacks));
                 int round = calls.incrementAndGet();
-                if (round == 1) {
+                if (round == 1 || hasPendingFollowUp) {
                     deep.isFollowUp("follow-up", session);
                 }
                 return List.of(AssistantMessageChunk.builder().content("round" + round)
@@ -428,8 +429,11 @@ class StreamingCheckpointFailureTest {
             List<String> expected = new ArrayList<>(List.of("llm_output", "processing", "answer",
                     "processing.answer", "task_completion", "llm_output", "processing"));
             if (!reject) {
-                expected.addAll(List.of("answer", "processing.answer", "task_completion",
-                        "all_tasks_processed"));
+                assertEquals(hasPendingFollowUp, deep.loadState(session).hasPendingFollowUps());
+                expected.addAll(List.of("answer", "processing.answer", "task_completion"));
+                if (!hasPendingFollowUp) {
+                    expected.add("all_tasks_processed");
+                }
             }
             assertEquals(expected, events);
             assertEquals(events, callbacks);
