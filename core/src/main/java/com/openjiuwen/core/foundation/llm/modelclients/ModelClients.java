@@ -46,7 +46,8 @@ public final class ModelClients {
             ProviderType.DASH_SCOPE.getValue(),
             ProviderType.ASCEND_AFFINITY.getValue(),
             ProviderType.DEEP_SEEK.getValue(),
-            ProviderType.INTELLI_ROUTER.getValue()
+            ProviderType.INTELLI_ROUTER.getValue(),
+            ProviderType.AIMLAPI.getValue()
     );
 
     private static final String PACKAGE_NAME = ModelClients.class.getPackageName();
@@ -64,6 +65,8 @@ public final class ModelClients {
         BUILTIN_CLASS_NAMES.put(ProviderType.ASCEND_AFFINITY.getValue(), PACKAGE_NAME + ".OpenAIModelClient");
         BUILTIN_CLASS_NAMES.put(ProviderType.DEEP_SEEK.getValue(), PACKAGE_NAME + ".DeepSeekModelClient");
         BUILTIN_CLASS_NAMES.put(ProviderType.INTELLI_ROUTER.getValue(), PACKAGE_NAME + ".IntelliRouterModelClient");
+        // AI/ML API (https://api.aimlapi.com/v1) exposes an OpenAI-compatible chat completions endpoint.
+        BUILTIN_CLASS_NAMES.put(ProviderType.AIMLAPI.getValue(), PACKAGE_NAME + ".OpenAIModelClient");
     }
 
     private ModelClients() {

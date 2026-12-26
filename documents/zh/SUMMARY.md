@@ -266,6 +266,7 @@
             - [OpenAiCompatibleModelClient](2.开发指南/API文档/com.openjiuwen.core/foundation/llm/modelclients/OpenAiCompatibleModelClient.md)
             - [OpenAiModelClientFactory](2.开发指南/API文档/com.openjiuwen.core/foundation/llm/modelclients/OpenAiModelClientFactory.md)
             - [OpenRouterModelClientFactory](2.开发指南/API文档/com.openjiuwen.core/foundation/llm/modelclients/OpenRouterModelClientFactory.md)
+            - [AimlapiModelClientFactory](2.开发指南/API文档/com.openjiuwen.core/foundation/llm/modelclients/AimlapiModelClientFactory.md)
             - [SiliconFlowModelClientFactory](2.开发指南/API文档/com.openjiuwen.core/foundation/llm/modelclients/SiliconFlowModelClientFactory.md)
           - [output_parsers](2.开发指南/API文档/com.openjiuwen.core/foundation/llm/output_parsers.README.md)
             - [BaseOutputParser](2.开发指南/API文档/com.openjiuwen.core/foundation/llm/output_parsers/BaseOutputParser.md)

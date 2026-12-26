@@ -13,6 +13,7 @@
 | [`OpenAiCompatibleModelClient`](modelclients/OpenAiCompatibleModelClient.md) | 复用 OpenAI Compatible 接口的通用 HTTP 调用逻辑与响应解析流程。 |
 | [`OpenAiModelClientFactory`](modelclients/OpenAiModelClientFactory.md) | 创建 OpenAI provider 客户端的默认工厂。 |
 | [`OpenRouterModelClientFactory`](modelclients/OpenRouterModelClientFactory.md) | 创建 OpenRouter provider alias 对应客户端的工厂。 |
+| [`AimlapiModelClientFactory`](modelclients/AimlapiModelClientFactory.md) | 创建 AI/ML API（`AIMLAPI`）provider alias 对应客户端的工厂。 |
 | [`SiliconFlowModelClientFactory`](modelclients/SiliconFlowModelClientFactory.md) | 创建 SiliconFlow provider 客户端的默认工厂。 |
 
 ## 说明

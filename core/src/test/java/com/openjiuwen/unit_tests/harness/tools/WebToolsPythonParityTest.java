@@ -46,6 +46,7 @@ class WebToolsPythonParityTest {
             "PERPLEXITY_API_KEY",
             "SERPER_API_KEY",
             "JINA_API_KEY",
+            "AIMLAPI_API_KEY",
             "PPLX_MODEL",
             "JINA_MODEL",
             "JINA_BUDGET_TOKENS",

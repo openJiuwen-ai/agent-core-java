@@ -37,6 +37,8 @@ public class AgentBuilderExecutor {
             "OpenAI", "OpenAI",
             "openrouter", "OpenRouter",
             "OpenRouter", "OpenRouter",
+            "aimlapi", "AIMLAPI",
+            "AIMLAPI", "AIMLAPI",
             "siliconflow", "SiliconFlow",
             "SiliconFlow", "SiliconFlow",
             "dashscope", "DashScope",
