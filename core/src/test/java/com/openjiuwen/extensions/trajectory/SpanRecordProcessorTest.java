@@ -118,6 +118,31 @@ class SpanRecordProcessorTest {
     }
 
     @Test
+    void equalConsumersReceiveRecordsAndUnregisterIndependently() {
+        record Sink(List<OtlpSpanRecord> records) implements TrajectoryRecordConsumer {
+            @Override
+            public void consume(OtlpSpanRecord record) {
+                records.add(record);
+            }
+        }
+
+        Sink first = new Sink(new CopyOnWriteArrayList<>());
+        Sink second = new Sink(new CopyOnWriteArrayList<>());
+        assertThat(second).isEqualTo(first).isNotSameAs(first);
+
+        processor.registerConsumer(first);
+        processor.registerConsumer(second);
+        tracer.spanBuilder("both").startSpan().end();
+        assertThat(first.records()).hasSize(1);
+        assertThat(second.records()).containsExactlyElementsOf(first.records());
+
+        processor.unregisterConsumer(second);
+        tracer.spanBuilder("first-only").startSpan().end();
+        assertThat(first.records()).hasSize(2);
+        assertThat(second.records()).hasSize(1);
+    }
+
+    @Test
     void unregisteredConsumerStopsReceivingRecords() {
         RecordingConsumer consumer = new RecordingConsumer();
         processor.registerConsumer(consumer);
