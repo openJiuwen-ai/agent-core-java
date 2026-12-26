@@ -709,6 +709,11 @@ public final class FilesystemTools {
         private static Object writeSandboxFile(SysOperation target, String requested, String content) {
             var result = SandboxFilesystemAccess.writeText(
                     SandboxFilesystemAccess.requireFs(target), requested, content);
+            if (result == null || result.getCode() != 0) {
+                return ToolOutput.failure(sandboxWriteFailure(
+                        "Sandbox write failed: " + requested,
+                        result == null ? null : result.getMessage()));
+            }
             int bytesWritten = result.getData() == null
                     ? content.getBytes(StandardCharsets.UTF_8).length
                     : result.getData().getSize();
@@ -770,7 +775,12 @@ public final class FilesystemTools {
                 return ToolOutput.failure("old_string not found");
             }
             String updated = content.replace(oldText, newText);
-            SandboxFilesystemAccess.writeText(fs, requested, updated);
+            var writeResult = SandboxFilesystemAccess.writeText(fs, requested, updated);
+            if (writeResult == null || writeResult.getCode() != 0) {
+                return ToolOutput.failure(sandboxWriteFailure(
+                        "Sandbox edit failed: " + requested,
+                        writeResult == null ? null : writeResult.getMessage()));
+            }
             return ToolOutput.success(Map.of("file_path", requested, "replacements", 1));
         }
     }
@@ -1090,6 +1100,13 @@ public final class FilesystemTools {
         Path tmp = Path.of(historyPath.toString() + ".tmp");
         OBJECT_MAPPER.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), history);
         Files.move(tmp, historyPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static String sandboxWriteFailure(String fallback, String message) {
+        if (message != null && !message.isBlank()) {
+            return fallback + " (" + message + ")";
+        }
+        return fallback;
     }
 
     private static boolean exists(String path) {

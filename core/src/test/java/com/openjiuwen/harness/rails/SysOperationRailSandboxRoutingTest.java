@@ -212,7 +212,28 @@ class SysOperationRailSandboxRoutingTest {
                     "content", "should-not-land"));
 
             assertThat(output.isSuccess()).isFalse();
+            assertThat(output.getError()).contains("sandbox unavailable");
             assertThat(Files.exists(hostFile)).isFalse();
+        });
+    }
+
+    @Test
+    void sandboxEditWriteFailureDoesNotReportSuccess() throws Exception {
+        Files.writeString(workspace.resolve("edit-fail.txt"), "host-original", StandardCharsets.UTF_8);
+        SandboxDouble sandbox = SandboxDouble.create();
+        sandbox.stubReadText("edit-fail.txt", "sandbox-alpha");
+        sandbox.stubWriteFailure("permission denied");
+
+        withSandboxRail(sandbox.operation, agent -> {
+            ToolOutput output = invoke(tool(agent, "edit_file"), Map.of(
+                    "file_path", "edit-fail.txt",
+                    "old_string", "sandbox-alpha",
+                    "new_string", "sandbox-beta"));
+
+            assertThat(output.isSuccess()).isFalse();
+            assertThat(output.getError()).contains("permission denied");
+            assertThat(Files.readString(workspace.resolve("edit-fail.txt"), StandardCharsets.UTF_8))
+                    .isEqualTo("host-original");
         });
     }
 

@@ -56,7 +56,7 @@ final class SandboxFilesystemAccess {
     }
 
     static WriteFileResult writeText(BaseFsOperation fs, String path, String content) {
-        WriteFileResult result = fs.writeFile(
+        return fs.writeFile(
                 path,
                 content,
                 BaseFsOperation.FileMode.TEXT,
@@ -68,10 +68,6 @@ final class SandboxFilesystemAccess {
                 StandardCharsets.UTF_8.name(),
                 null
         ).join();
-        if (!succeeded(result)) {
-            throw new IllegalStateException(failureMessage(result, "Sandbox write failed: " + path));
-        }
-        return result;
     }
 
     static List<String> search(BaseFsOperation fs, String path, String pattern) {
