@@ -57,6 +57,34 @@ public class ToolCard extends BaseCard {
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean isTrustedDeclared;
 
+    /**
+     * Whether the tool can be unloaded while the process keeps running.
+     *
+     * <p>Defaults to {@code true} because the overwhelming majority of tools are stateless wrappers.
+     * A tool that pins process-wide resources declares {@code false}, and the plugin platform then
+     * defers its removal to the next restart rather than producing a half-unloaded tool whose closures
+     * still reference a closed class loader.</p>
+     *
+     * <p>Stored as {@code null} for the default so JSON serialization omits the field on cards that
+     * never changed the default, keeping legacy output byte-identical.</p>
+     */
+    private Boolean unloadable;
+
+    /**
+     * Whether the tool can be reloaded after being unloaded.
+     *
+     * <p>Defaults to {@code true}. Meaningful only when the tool is unloadable.</p>
+     */
+    private Boolean reloadable;
+
+    /**
+     * Owning plugin id, {@code null} for a platform built-in tool.
+     *
+     * <p>Lets unload bookkeeping attribute a tool to the plugin that contributed it, which is what makes
+     * "unload everything plugin X added" possible without a separate index.</p>
+     */
+    private String pluginId;
+
     public ToolCard() {
         super();
     }
@@ -181,6 +209,116 @@ public class ToolCard extends BaseCard {
     }
 
     /**
+     * Whether the tool can be unloaded at runtime.
+     *
+     * @return {@code true} when the tool supports runtime removal
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public boolean isUnloadable() {
+        return unloadable == null || unloadable;
+    }
+
+    /**
+     * JSON view of the unload flag, omitted while it holds the default value.
+     *
+     * @return {@code null} for the default, otherwise the declared value
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("unloadable")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getUnloadableSetting() {
+        return unloadable;
+    }
+
+    /**
+     * Declares whether the tool can be unloaded at runtime.
+     *
+     * @param unloadable {@code false} to require a restart for removal
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public void setUnloadable(boolean unloadable) {
+        this.unloadable = unloadable ? null : Boolean.FALSE;
+    }
+
+    /**
+     * JSON setter for the unload flag.
+     *
+     * @param unloadable the declared value, {@code null} for the default
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("unloadable")
+    public void setUnloadableSetting(Boolean unloadable) {
+        this.unloadable = unloadable;
+    }
+
+    /**
+     * Whether the tool can be reloaded after removal.
+     *
+     * @return {@code true} when the tool supports reloading
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public boolean isReloadable() {
+        return reloadable == null || reloadable;
+    }
+
+    /**
+     * JSON view of the reload flag, omitted while it holds the default value.
+     *
+     * @return {@code null} for the default, otherwise the declared value
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("reloadable")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Boolean getReloadableSetting() {
+        return reloadable;
+    }
+
+    /**
+     * Declares whether the tool can be reloaded after removal.
+     *
+     * @param reloadable {@code false} to require a restart for reload
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public void setReloadable(boolean reloadable) {
+        this.reloadable = reloadable ? null : Boolean.FALSE;
+    }
+
+    /**
+     * JSON setter for the reload flag.
+     *
+     * @param reloadable the declared value, {@code null} for the default
+     */
+    @com.fasterxml.jackson.annotation.JsonProperty("reloadable")
+    public void setReloadableSetting(Boolean reloadable) {
+        this.reloadable = reloadable;
+    }
+
+    /**
+     * The plugin that contributes this tool.
+     *
+     * @return the plugin id, or {@code null} for a platform built-in
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getPluginId() {
+        return pluginId;
+    }
+
+    /**
+     * Attributes this tool to a plugin.
+     *
+     * @param pluginId the plugin id, {@code null} for a platform built-in
+     */
+    public void setPluginId(String pluginId) {
+        this.pluginId = pluginId;
+    }
+
+    /**
+     * Whether removing this tool requires a process restart.
+     *
+     * @return {@code true} when the tool is not unloadable
+     */
+    public boolean requiresRestart() {
+        return !isUnloadable();
+    }
+
+    /**
      * Build the tool function-calling descriptor.
      *
      * @return tool information with this card's name, description, and input parameters
@@ -231,7 +369,10 @@ public class ToolCard extends BaseCard {
                 && isStateless == toolCard.isStateless
                 && isIdempotent == toolCard.isIdempotent
                 && Objects.equals(isTrusted, toolCard.isTrusted)
-                && isTrustedDeclared == toolCard.isTrustedDeclared;
+                && isTrustedDeclared == toolCard.isTrustedDeclared
+                && isUnloadable() == toolCard.isUnloadable()
+                && isReloadable() == toolCard.isReloadable()
+                && Objects.equals(pluginId, toolCard.pluginId);
     }
 
     /**
@@ -242,7 +383,7 @@ public class ToolCard extends BaseCard {
     @Override
     public int hashCode() {
         return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent,
-                isTrusted, isTrustedDeclared);
+                isTrusted, isTrustedDeclared, isUnloadable(), isReloadable(), pluginId);
     }
 
     /**
@@ -265,6 +406,9 @@ public class ToolCard extends BaseCard {
         private Boolean isIdempotent;
         private Boolean isTrusted;
         private boolean isTrustedDeclared;
+        private Boolean unloadable;
+        private Boolean reloadable;
+        private String pluginId;
 
         protected Builder() {
         }
@@ -346,6 +490,39 @@ public class ToolCard extends BaseCard {
             return this;
         }
 
+        /**
+         * Declares whether the tool can be unloaded at runtime.
+         *
+         * @param unloadable {@code false} to require a restart for removal
+         * @return this builder
+         */
+        public Builder unloadable(boolean unloadable) {
+            this.unloadable = unloadable;
+            return this;
+        }
+
+        /**
+         * Declares whether the tool can be reloaded after removal.
+         *
+         * @param reloadable {@code false} to require a restart for reload
+         * @return this builder
+         */
+        public Builder reloadable(boolean reloadable) {
+            this.reloadable = reloadable;
+            return this;
+        }
+
+        /**
+         * Attributes the tool to a plugin.
+         *
+         * @param pluginId the plugin id, {@code null} for a platform built-in
+         * @return this builder
+         */
+        public Builder pluginId(String pluginId) {
+            this.pluginId = pluginId;
+            return this;
+        }
+
         public ToolCard build() {
             ToolCard card = id == null ? new ToolCard() : new ToolCard(id, name, description);
             card.setName(name);
@@ -363,6 +540,15 @@ public class ToolCard extends BaseCard {
             }
             if (isTrustedDeclared) {
                 card.setTrusted(isTrusted);
+            }
+            if (unloadable != null) {
+                card.setUnloadable(unloadable);
+            }
+            if (reloadable != null) {
+                card.setReloadable(reloadable);
+            }
+            if (pluginId != null) {
+                card.setPluginId(pluginId);
             }
             return card;
         }
