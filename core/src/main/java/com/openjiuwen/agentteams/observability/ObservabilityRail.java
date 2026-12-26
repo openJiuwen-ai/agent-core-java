@@ -345,8 +345,8 @@ public class ObservabilityRail extends AgentRail {
                 toolSpan.setAttribute(ObservabilitySemConv.LANGFUSE_OBSERVATION_OUTPUT, redacted);
             }
 
-            boolean reportedFailure = toolResult instanceof ToolOutput output && !output.isSuccess();
-            toolSpan.setStatus(reportedFailure ? StatusCode.ERROR : StatusCode.OK);
+            boolean hasReportedFailure = toolResult instanceof ToolOutput output && !output.isSuccess();
+            toolSpan.setStatus(hasReportedFailure ? StatusCode.ERROR : StatusCode.OK);
             toolSpan.end();
         } catch (NullPointerException | IllegalStateException | SecurityException e) {
             LOG.warn("otel rail: afterToolCall failed: {}", e.getMessage());
