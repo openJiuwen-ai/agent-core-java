@@ -46,7 +46,7 @@
         <sqlite.jdbc.version>3.53.2.1</sqlite.jdbc.version>
         <testcontainers.version>1.21.4</testcontainers.version>
         <pulsar.version>4.2.3</pulsar.version>
-        <reactor.version>3.8.6</reactor.version>
+        <reactor.version>3.8.7</reactor.version>
         <h2.version>2.2.224</h2.version>
 
         <open-telemetry.version>1.64.0</open-telemetry.version>

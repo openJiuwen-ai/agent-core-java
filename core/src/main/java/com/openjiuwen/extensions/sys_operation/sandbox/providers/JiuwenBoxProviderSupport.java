@@ -31,15 +31,20 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
 import java.net.StandardProtocolFamily;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.UnixDomainSocketAddress;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.channels.Channels;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -97,7 +102,10 @@ final class JiuwenBoxProviderSupport {
 
     private static final int DEFAULT_PROVIDER_TIMEOUT_SECONDS = 30;
     private static final int DEFAULT_RECREATE_RETRIES = 3;
+    private static final int MAX_EXCEPTION_CAUSE_DEPTH = 16;
     private static final long RECREATE_RETRY_SLEEP_MILLIS = 1_000L;
+    private static final String DEFAULT_OPERATION_FAILURE = "sandbox operation failed";
+    private static final String CONNECTION_FAILURE = "sandbox service connection failed";
     private static final java.util.concurrent.Executor LOCAL_PROCESS_IO_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("jiuwenbox-local-process-io", true);
 
@@ -182,6 +190,61 @@ final class JiuwenBoxProviderSupport {
 
     static <T, R> R buildCodeErrorResult(String execution, String errorMessage, Class<R> resultClass, T data) {
         return AioProviderSupport.buildCodeErrorResult(execution, errorMessage, resultClass, data);
+    }
+
+    /**
+     * Builds a non-empty failure reason for sandbox operations.
+     *
+     * <p>Mirrors Python's {@code str(exc)} usage in
+     * {@code openjiuwen/extensions/sys_operation/sandbox/providers/jiuwenbox.py},
+     * and falls back when the JVM leaves the exception message empty.
+     *
+     * @param exception failure thrown by the sandbox provider
+     * @return a non-blank reason suitable for the operation error template
+     */
+    static String exceptionReason(Throwable exception) {
+        if (exception == null) {
+            return DEFAULT_OPERATION_FAILURE;
+        }
+        String message = firstNonBlankExceptionMessage(exception);
+        if (message != null) {
+            return message;
+        }
+        if (isConnectionFailure(exception)) {
+            return CONNECTION_FAILURE;
+        }
+        String text = exception.toString();
+        if (text != null && !text.isBlank()) {
+            return text;
+        }
+        return DEFAULT_OPERATION_FAILURE;
+    }
+
+    private static String firstNonBlankExceptionMessage(Throwable exception) {
+        Throwable cursor = exception;
+        for (int depth = 0; cursor != null && depth < MAX_EXCEPTION_CAUSE_DEPTH; depth++) {
+            String message = cursor.getMessage();
+            if (message != null && !message.isBlank()) {
+                return message;
+            }
+            cursor = cursor.getCause();
+        }
+        return null;
+    }
+
+    private static boolean isConnectionFailure(Throwable exception) {
+        Throwable cursor = exception;
+        for (int depth = 0; cursor != null && depth < MAX_EXCEPTION_CAUSE_DEPTH; depth++) {
+            if (cursor instanceof ConnectException
+                    || cursor instanceof HttpConnectTimeoutException
+                    || cursor instanceof ClosedChannelException
+                    || cursor instanceof UnknownHostException
+                    || cursor instanceof NoRouteToHostException) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     static boolean isSandboxNotFoundError(Throwable throwable) {
@@ -690,8 +753,7 @@ final class JiuwenBoxProviderSupport {
         }
 
         private static String normalizeRuntime(String runtime) {
-            String normalized = runtime.trim().toLowerCase(Locale.ROOT);
-            return "bwrap".equals(normalized) ? "process" : normalized;
+            return runtime.trim().toLowerCase(Locale.ROOT);
         }
 
         private static void validateRedirectPath(Map<String, Object> options, String key) {

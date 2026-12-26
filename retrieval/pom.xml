@@ -27,7 +27,7 @@
         <dashscope.version>2.22.17</dashscope.version>
         <testcontainers.version>1.21.4</testcontainers.version>
         <lombok.version>1.18.32</lombok.version>
-        <reactor.version>3.8.6</reactor.version>
+        <reactor.version>3.8.7</reactor.version>
         <jsoup.version>1.23.2</jsoup.version>
 
         <junit.version>6.0.3</junit.version>

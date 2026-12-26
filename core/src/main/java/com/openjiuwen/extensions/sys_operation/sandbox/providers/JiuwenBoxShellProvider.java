@@ -151,7 +151,7 @@ public class JiuwenBoxShellProvider extends BaseShellProvider implements Sandbox
             } catch (Exception exception) {
                 return JiuwenBoxProviderSupport.buildShellErrorResult(
                         "execute_cmd_background",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         ExecuteCmdBackgroundResult.class);
             }
         }, IO_EXECUTOR);
@@ -288,7 +288,7 @@ public class JiuwenBoxShellProvider extends BaseShellProvider implements Sandbox
                 }
                 return JiuwenBoxProviderSupport.buildShellErrorResult(
                         "execute_cmd",
-                        exception.getMessage(),
+                        JiuwenBoxProviderSupport.exceptionReason(exception),
                         ExecuteCmdResult.class);
             }
         }, IO_EXECUTOR);

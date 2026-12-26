@@ -19,7 +19,11 @@ import com.openjiuwen.core.multiagent.schema.TeamCard;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.sysop.OperationMode;
 import com.openjiuwen.core.sysop.SysOperationCard;
+import com.openjiuwen.core.sysop.config.ContainerScope;
 import com.openjiuwen.core.sysop.config.LocalWorkConfig;
+import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
+import com.openjiuwen.core.sysop.config.SandboxIsolationConfig;
+import com.openjiuwen.core.sysop.config.SandboxLauncherConfig;
 import com.openjiuwen.core.workflow.Workflow;
 import com.openjiuwen.core.workflow.WorkflowCard;
 
@@ -30,6 +34,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -640,6 +650,64 @@ class ResourceMgrTest {
         WorkflowCard card = new WorkflowCard();
         card.setId(id);
         card.setName(id);
+        return card;
+    }
+
+    @Test
+    void concurrentSandboxCardsWithSameIsolationKeyKeepSingleRegistration() throws Exception {
+        int rounds = 50;
+        ExecutorService pool = new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(4), runnable -> {
+                    Thread thread = new Thread(runnable, "resource-mgr-sandbox-isolation");
+                    thread.setUncaughtExceptionHandler((failedThread, error) ->
+                            System.err.println("Uncaught exception in " + failedThread.getName()
+                                    + ": " + error.getMessage()));
+                    return thread;
+                });
+        try {
+            for (int round = 0; round < rounds; round++) {
+                ResourceMgr manager = new ResourceMgr();
+                String idA = "sandbox-a-" + round;
+                String idB = "sandbox-b-" + round;
+                CountDownLatch ready = new CountDownLatch(2);
+                CountDownLatch go = new CountDownLatch(1);
+                Future<Boolean> first = pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    return manager.addSysOperation(sandboxCard(idA)).isOk();
+                });
+                Future<Boolean> second = pool.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    return manager.addSysOperation(sandboxCard(idB)).isOk();
+                });
+                assertTrue(ready.await(5, TimeUnit.SECONDS));
+                go.countDown();
+                boolean firstOk = first.get(5, TimeUnit.SECONDS);
+                boolean secondOk = second.get(5, TimeUnit.SECONDS);
+                assertTrue(firstOk ^ secondOk, "round " + round + " must accept exactly one sandbox card");
+                manager.removeSysOperation(idA);
+                manager.removeSysOperation(idB);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static SysOperationCard sandboxCard(String id) {
+        SysOperationCard card = new SysOperationCard();
+        card.setId(id);
+        card.setMode(OperationMode.SANDBOX);
+        card.setGatewayConfig(SandboxGatewayConfig.builder()
+                .isolation(SandboxIsolationConfig.builder()
+                        .containerScope(ContainerScope.SYSTEM)
+                        .prefix("shared")
+                        .build())
+                .launcherConfig(SandboxLauncherConfig.builder()
+                        .launcherType("pre_deploy")
+                        .sandboxType("aio")
+                        .build())
+                .build());
         return card;
     }
 

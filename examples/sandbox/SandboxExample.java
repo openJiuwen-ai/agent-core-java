@@ -832,6 +832,8 @@ public final class SandboxExample {
                 .language("cn")
                 .build();
 
+        SysOperation sandboxOperation = (SysOperation) Runner.resourceMgr().getSysOperation(
+                sysOpId, null, TagMatchStrategy.ALL);
         DeepAgentConfig config = DeepAgentConfig.builder()
                 .systemPrompt(systemPrompt)
                 .maxIterations(maxIterations)
@@ -839,6 +841,7 @@ public final class SandboxExample {
                 .workspacePath(skillsDir.toString())
                 .skillDirectories(List.of(skillsDir.toString()))
                 .skillMode("all")
+                .sysOperation(sandboxOperation)
                 .build();
 
         configureDeepAgentModel(config);
