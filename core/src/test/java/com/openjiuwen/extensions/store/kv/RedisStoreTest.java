@@ -294,6 +294,49 @@ class RedisStoreTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void fallsBackBeforeEnqueueWhenPipelineCannotReturnReplies(boolean hasVoidSync) {
+        class PipelineWithoutSync {
+            int commands;
+
+            public void set(String key, Object value) {
+                commands++;
+            }
+        }
+        class PipelineWithVoidSync extends PipelineWithoutSync {
+            public void sync() {
+                throw new AssertionError("A void sync must not be called");
+            }
+        }
+        var pipeline = hasVoidSync ? new PipelineWithVoidSync() : new PipelineWithoutSync();
+        class Client {
+            final Map<String, Object> values = new ConcurrentHashMap<>();
+            int acquisitions;
+            int writes;
+
+            public Object pipeline() {
+                acquisitions++;
+                return pipeline;
+            }
+
+            public void set(String key, Object value) {
+                writes++;
+                values.put(key, value);
+            }
+        }
+        var client = new Client();
+        var batch = new RedisStore(client).pipeline();
+        batch.set("type", "json", null).join();
+
+        batch.execute().join();
+
+        assertEquals(1, client.acquisitions);
+        assertEquals(0, pipeline.commands);
+        assertEquals(1, client.writes);
+        assertEquals("json", client.values.get("type"));
+    }
+
     static class BatchClient extends FakeRedisClient {
         private final String fault;
         private int commands;
