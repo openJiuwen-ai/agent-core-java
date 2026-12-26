@@ -392,25 +392,36 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
         }
         Object pipeline = null;
         try {
-            InvocationOutcome pipelineOutcome = tryInvoke(redisClient, new String[]{"pipeline", "pipelined"});
+            InvocationOutcome pipelineOutcome;
+            try {
+                pipelineOutcome = tryInvoke(redisClient, new String[]{"pipeline", "pipelined"});
+            } catch (IllegalStateException failure) {
+                if (failure.getCause() instanceof UnsupportedOperationException) {
+                    return null;
+                }
+                throw failure;
+            }
             if (!pipelineOutcome.handled() || pipelineOutcome.value() == null) {
                 return null;
             }
             pipeline = pipelineOutcome.value();
-            for (BasedKVStorePipeline.PipelineOperation operation : operations) {
-                if (!enqueuePipelineOperation(pipeline, operation)) {
-                    return null;
-                }
-            }
-            InvocationOutcome syncOutcome = tryInvoke(pipeline,
-                    new String[]{"syncAndReturnAll", "sync", "execute", "exec"});
-            if (!syncOutcome.handled()) {
+            MethodMatch sync = findMethod(pipeline, new String[]{"syncAndReturnAll", "execute", "exec", "sync"},
+                    null, List.of());
+            if (sync == null || sync.method().getReturnType() == void.class) {
                 return null;
             }
-            return mapPipelineReplies(syncOutcome.value(), operations);
-        } catch (IllegalStateException ex) {
-            logger.warn("Real pipeline batch failed, falling back to per-op execution: {}", ex.getMessage());
-            return null;
+            List<MethodMatch> commands = new ArrayList<>(operations.size());
+            for (BasedKVStorePipeline.PipelineOperation operation : operations) {
+                MethodMatch command = pipelineCommand(pipeline, operation);
+                if (command == null) {
+                    return null;
+                }
+                commands.add(command);
+            }
+            for (MethodMatch command : commands) {
+                invokeMatched(pipeline, command);
+            }
+            return mapPipelineReplies(invokeMatched(pipeline, sync), operations);
         } finally {
             closePipelineQuietly(pipeline);
         }
@@ -427,48 +438,39 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
         }
     }
 
-    private boolean enqueuePipelineOperation(Object pipeline, BasedKVStorePipeline.PipelineOperation operation) {
+    private MethodMatch pipelineCommand(Object pipeline, BasedKVStorePipeline.PipelineOperation operation) {
         return switch (operation.kind()) {
-            case "set" -> enqueueSetOperation(pipeline, operation);
-            case "get" -> enqueueGetOperation(pipeline, operation);
-            case "exists" -> tryInvoke(pipeline, new String[]{"exists"}, operation.key()).handled();
+            case "set" -> pipelineSet(pipeline, operation);
+            case "get" -> {
+                MethodMatch binary = findMethod(pipeline, new String[]{"get"}, byte[].class,
+                        List.of(operation.key().getBytes(StandardCharsets.UTF_8)));
+                yield binary != null ? binary
+                        : findMethod(pipeline, new String[]{"get"}, null, Collections.singletonList(operation.key()));
+            }
+            case "exists" -> findMethod(pipeline, new String[]{"exists"}, null,
+                    Collections.singletonList(operation.key()));
             default -> throw new IllegalArgumentException("Unsupported pipeline op: " + operation.kind());
         };
     }
 
-    private boolean enqueueGetOperation(Object pipeline, BasedKVStorePipeline.PipelineOperation operation) {
-        InvocationOutcome binaryGet = tryInvoke(pipeline, new String[]{"get"}, byte[].class,
-            operation.key().getBytes(StandardCharsets.UTF_8));
-        if (binaryGet.handled()) {
-            return true;
-        }
-        return tryInvoke(pipeline, new String[]{"get"}, operation.key()).handled();
-    }
-
-    private boolean enqueueSetOperation(Object pipeline, BasedKVStorePipeline.PipelineOperation operation) {
+    private MethodMatch pipelineSet(Object pipeline, BasedKVStorePipeline.PipelineOperation operation) {
         Integer ttl = operation.ttl();
+        boolean hasTtl = ttl != null && ttl > 0;
         if (operation.value() instanceof byte[] valueBytes) {
             byte[] keyBytes = operation.key().getBytes(StandardCharsets.UTF_8);
-            if (ttl != null && ttl > 0) {
-                InvocationOutcome setex = tryInvoke(pipeline, new String[]{"setex", "setEx"},
-                        byte[].class, keyBytes, ttl, valueBytes);
-                if (setex.handled()) {
-                    return true;
-                }
-            }
-            return tryInvoke(pipeline, new String[]{"set"}, byte[].class, keyBytes, valueBytes).handled();
+            MethodMatch setex = hasTtl ? findMethod(pipeline, new String[]{"setex", "setEx"},
+                    byte[].class, List.of(keyBytes, ttl, valueBytes)) : null;
+            return hasTtl ? setex
+                    : findMethod(pipeline, new String[]{"set"}, byte[].class, List.of(keyBytes, valueBytes));
         }
-        if (ttl != null && ttl > 0) {
-            InvocationOutcome setex = tryInvoke(pipeline, new String[]{"setex", "setEx"},
-                    operation.key(), ttl, operation.value());
-            if (setex.handled()) {
-                return true;
-            }
-            InvocationOutcome setWithTtl = tryInvoke(pipeline, new String[]{"set"},
-                    operation.key(), operation.value(), ttl);
-            return setWithTtl.handled();
+        if (hasTtl) {
+            MethodMatch setex = findMethod(pipeline, new String[]{"setex", "setEx"},
+                    null, Arrays.asList(operation.key(), ttl, operation.value()));
+            return setex != null ? setex
+                    : findMethod(pipeline, new String[]{"set"}, null,
+                            Arrays.asList(operation.key(), operation.value(), ttl));
         }
-        return tryInvoke(pipeline, new String[]{"set"}, operation.key(), operation.value()).handled();
+        return findMethod(pipeline, new String[]{"set"}, null, Arrays.asList(operation.key(), operation.value()));
     }
 
     private List<Object> mapPipelineReplies(Object rawReplies,
@@ -481,10 +483,14 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
         List<Object> results = new ArrayList<>(operations.size());
         for (int index = 0; index < operations.size(); index++) {
             BasedKVStorePipeline.PipelineOperation operation = operations.get(index);
+            Object reply = replies.get(index);
+            if (reply instanceof Throwable cause) {
+                throw new IllegalStateException("Redis pipeline command failed at index " + index, cause);
+            }
             switch (operation.kind()) {
             case "set" -> results.add(null);
-            case "get" -> results.add(normalizeValue(replies.get(index)));
-            case "exists" -> results.add(asBoolean(replies.get(index)));
+            case "get" -> results.add(normalizeValue(reply));
+            case "exists" -> results.add(asBoolean(reply));
             default -> throw new IllegalArgumentException("Unsupported pipeline op: " + operation.kind());
             }
         }
@@ -575,7 +581,6 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
 
     private void setBinaryValue(String key, byte[] value, Integer expiry) {
         byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
-        boolean expiryApplied = false;
         if (expiry != null && expiry > 0) {
             InvocationOutcome combinedSet =
                     tryInvoke(redisClient, new String[]{"set"}, byte[].class, keyBytes, value, expiry);
@@ -584,20 +589,14 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
                         redisClient, new String[]{"set"}, byte[].class, keyBytes, value, Boolean.FALSE, expiry);
             }
             if (combinedSet.handled()) {
-                expiryApplied = true;
+                return;
             }
         }
-        InvocationOutcome binarySet = expiryApplied
-                ? InvocationOutcome.notHandled()
-                : tryInvoke(redisClient, new String[]{"set"}, byte[].class, keyBytes, value);
+        InvocationOutcome binarySet = tryInvoke(redisClient, new String[]{"set"}, byte[].class, keyBytes, value);
         if (!binarySet.handled()) {
             invokeRequired(redisClient, new String[]{"set"}, key, value);
-            if (expiry != null && expiry > 0) {
-                expireKey(key, expiry);
-            }
-            return;
         }
-        if (expiry != null && expiry > 0 && !expiryApplied) {
+        if (expiry != null && expiry > 0) {
             expireKey(key, expiry);
         }
     }
@@ -1024,6 +1023,13 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
 
     private InvocationOutcome tryInvoke(
             Object target, String[] methodNames, Class<?> requiredFirstParamType, Object... args) {
+        MethodMatch match = findMethod(target, methodNames, requiredFirstParamType, Arrays.asList(args));
+        return match == null ? InvocationOutcome.notHandled()
+                : new InvocationOutcome(true, invokeMatched(target, match));
+    }
+
+    private MethodMatch findMethod(Object target, String[] methodNames, Class<?> requiredFirstParamType,
+                                   List<?> args) {
         MethodMatch bestMatch = null;
         for (int nameIndex = 0; nameIndex < methodNames.length; nameIndex++) {
             String methodName = methodNames[nameIndex];
@@ -1049,15 +1055,15 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
             }
         }
 
-        if (bestMatch == null) {
-            return InvocationOutcome.notHandled();
-        }
+        return bestMatch;
+    }
 
+    private Object invokeMatched(Object target, MethodMatch match) {
         try {
-            if (!bestMatch.method().canAccess(target)) {
-                bestMatch.method().setAccessible(true);
+            if (!match.method().canAccess(target)) {
+                match.method().setAccessible(true);
             }
-            return new InvocationOutcome(true, bestMatch.method().invoke(target, bestMatch.arguments()));
+            return match.method().invoke(target, match.arguments());
         } catch (InvocationTargetException invocationFailure) {
             Throwable cause = invocationFailure.getCause();
             if (cause instanceof Error error) {
@@ -1083,22 +1089,22 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
         }
     }
 
-    private Optional<MethodMatch> prepareMethodMatch(Method method, Object[] args, int namePreference) {
+    private Optional<MethodMatch> prepareMethodMatch(Method method, List<?> args, int namePreference) {
         Class<?>[] parameterTypes = method.getParameterTypes();
         boolean isVarArgs = method.isVarArgs();
         int score = namePreference * 100;
 
-        if (!isVarArgs && parameterTypes.length != args.length) {
+        if (!isVarArgs && parameterTypes.length != args.size()) {
             return Optional.empty();
         }
-        if (isVarArgs && args.length < parameterTypes.length - 1) {
+        if (isVarArgs && args.size() < parameterTypes.length - 1) {
             return Optional.empty();
         }
 
         Object[] invocationArgs = new Object[parameterTypes.length];
         int fixedArgCount = isVarArgs ? parameterTypes.length - 1 : parameterTypes.length;
         for (int index = 0; index < fixedArgCount; index++) {
-            Optional<ArgumentMatch> argumentMatch = convertArgument(args[index], parameterTypes[index]);
+            Optional<ArgumentMatch> argumentMatch = convertArgument(args.get(index), parameterTypes[index]);
             if (argumentMatch.isEmpty()) {
                 return Optional.empty();
             }
@@ -1108,46 +1114,41 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
 
         if (isVarArgs) {
             Class<?> varArgType = parameterTypes[parameterTypes.length - 1].getComponentType();
-            Object varArgValue;
-            int remaining = args.length - fixedArgCount;
-            if (remaining == 1 && args[fixedArgCount] != null && args[fixedArgCount].getClass().isArray()) {
-                Object existingArray = args[fixedArgCount];
-                if (existingArray.getClass().getComponentType() != null
-                        && isAssignable(varArgType, existingArray.getClass().getComponentType())) {
-                    varArgValue = existingArray;
-                    // Direct array pass-through must always outrank lossy single-argument conversions.
-                    score += 12;
-                } else {
-                    return Optional.empty();
-                }
-            } else if (remaining == 1 && args[fixedArgCount] instanceof Collection<?> collection) {
-                Object array = Array.newInstance(varArgType, collection.size());
-                int offset = 0;
-                for (Object item : collection) {
-                    Optional<ArgumentMatch> convertedItem = convertArgument(item, varArgType);
-                    if (convertedItem.isEmpty()) {
-                        return Optional.empty();
-                    }
-                    Array.set(array, offset++, convertedItem.get().value());
-                    score += convertedItem.get().score();
-                }
-                varArgValue = array;
-            } else {
-                Object array = Array.newInstance(varArgType, remaining);
-                for (int index = 0; index < remaining; index++) {
-                    Optional<ArgumentMatch> convertedItem = convertArgument(args[fixedArgCount + index], varArgType);
-                    if (convertedItem.isEmpty()) {
-                        return Optional.empty();
-                    }
-                    Array.set(array, index, convertedItem.get().value());
-                    score += convertedItem.get().score();
-                }
-                varArgValue = array;
+            Optional<ArgumentMatch> varArgsMatch = prepareVarArgs(args.subList(fixedArgCount, args.size()), varArgType);
+            if (varArgsMatch.isEmpty()) {
+                return Optional.empty();
             }
-            invocationArgs[invocationArgs.length - 1] = varArgValue;
+            invocationArgs[fixedArgCount] = varArgsMatch.get().value();
+            score += varArgsMatch.get().score();
         }
 
         return Optional.of(new MethodMatch(method, invocationArgs, score));
+    }
+
+    private Optional<ArgumentMatch> prepareVarArgs(List<?> args, Class<?> varArgType) {
+        Object singleArg = args.size() == 1 ? args.get(0) : null;
+        if (singleArg != null && singleArg.getClass().isArray()) {
+            Class<?> componentType = singleArg.getClass().getComponentType();
+            if (!isAssignable(varArgType, componentType)) {
+                return Optional.empty();
+            }
+            // Direct array pass-through must always outrank lossy single-argument conversions.
+            return Optional.of(new ArgumentMatch(singleArg, 12));
+        }
+
+        Collection<?> items = singleArg instanceof Collection<?> collection ? collection : args;
+        Object array = Array.newInstance(varArgType, items.size());
+        int index = 0;
+        int score = 0;
+        for (Object item : items) {
+            Optional<ArgumentMatch> convertedItem = convertArgument(item, varArgType);
+            if (convertedItem.isEmpty()) {
+                return Optional.empty();
+            }
+            Array.set(array, index++, convertedItem.get().value());
+            score += convertedItem.get().score();
+        }
+        return Optional.of(new ArgumentMatch(array, score));
     }
 
     private Optional<ArgumentMatch> convertArgument(Object argument, Class<?> targetType) {
