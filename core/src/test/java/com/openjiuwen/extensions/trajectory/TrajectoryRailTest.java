@@ -159,15 +159,8 @@ class TrajectoryRailTest {
 
     @Test
     void usageAttributesCarryTokenCounts() throws Exception {
-        AssistantMessage response = new AssistantMessage("ok");
-        response.setUsageMetadata(UsageMetadata.builder()
+        JsonNode spanNode = modelSpanWithUsage(UsageMetadata.builder()
                 .inputTokens(20).outputTokens(6).totalTokens(26).cacheTokens(8).build());
-        rail.beforeModelCall(modelContext(ModelCallInputs.builder()
-                .messages(List.of("hi")).build()));
-        rail.afterModelCall(callbackContext(Map.of("response", response)));
-
-        JsonNode spanNode = MAPPER.readTree(finals.get(0).otlpJson())
-                .at("/resourceSpans/0/scopeSpans/0/spans/0");
         assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_INPUT_TOKENS))
                 .hasValue("20");
         assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_OUTPUT_TOKENS))
@@ -176,6 +169,38 @@ class TrajectoryRailTest {
                 .hasValue("26");
         assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS))
                 .hasValue("8");
+    }
+
+    @Test
+    void usageAttributesPreserveExplicitZeroCounts() throws Exception {
+        JsonNode spanNode = modelSpanWithUsage(UsageMetadata.builder()
+                .inputTokens(0).outputTokens(0).totalTokens(0).cacheTokens(0).build());
+
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_INPUT_TOKENS)).hasValue("0");
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_OUTPUT_TOKENS)).hasValue("0");
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_TOTAL_TOKENS)).hasValue("0");
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS)).hasValue("0");
+    }
+
+    @Test
+    void usageAttributesSkipMissingAndNegativeCounts() throws Exception {
+        JsonNode spanNode = modelSpanWithUsage(UsageMetadata.builder()
+                .inputTokens(8).cacheTokens(-1).build());
+
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_INPUT_TOKENS)).hasValue("8");
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_OUTPUT_TOKENS)).isEmpty();
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_TOTAL_TOKENS)).isEmpty();
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS)).isEmpty();
+    }
+
+    private JsonNode modelSpanWithUsage(UsageMetadata usage) throws Exception {
+        AssistantMessage response = new AssistantMessage("ok");
+        response.setUsageMetadata(usage);
+        rail.beforeModelCall(modelContext(ModelCallInputs.builder()
+                .messages(List.of("hi")).build()));
+        rail.afterModelCall(callbackContext(Map.of("response", response)));
+        return MAPPER.readTree(finals.get(0).otlpJson())
+                .at("/resourceSpans/0/scopeSpans/0/spans/0");
     }
 
     private static TrajectorySpanContext.RunInfo runInfo() {
