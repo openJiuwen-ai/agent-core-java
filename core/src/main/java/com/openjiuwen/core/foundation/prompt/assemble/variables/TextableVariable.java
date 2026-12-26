@@ -9,11 +9,13 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.common.logging.events.LogEventType;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -168,13 +170,21 @@ public class TextableVariable extends Variable {
             return "null";
         }
         if (rawValue instanceof BaseMessage message) {
-            return String.valueOf(message.modelDump());
+            return String.valueOf(dumpMessage(message));
+        }
+        if (rawValue instanceof Map<?, ?> map && ContextUtils.isContentBlockMap(map)) {
+            return ContextUtils.extractTextContent(map);
         }
         if (rawValue instanceof List<?> list) {
+            if (ContextUtils.isContentBlockList(list)) {
+                return ContextUtils.extractTextContent(list);
+            }
             List<Object> normalized = new ArrayList<>(list.size());
             for (Object item : list) {
                 if (item instanceof BaseMessage message) {
-                    normalized.add(message.modelDump());
+                    normalized.add(dumpMessage(message));
+                } else if (item instanceof Map<?, ?> map && ContextUtils.isContentBlockMap(map)) {
+                    normalized.add(ContextUtils.extractTextContent(map));
                 } else {
                     normalized.add(item);
                 }
@@ -185,6 +195,21 @@ public class TextableVariable extends Variable {
             return String.valueOf(rawValue);
         }
         return String.valueOf(rawValue);
+    }
+
+    private static Map<String, Object> dumpMessage(BaseMessage message) {
+        Map<String, Object> dumped = new LinkedHashMap<>(message.modelDump());
+        if (isMultimodalContent(message.getContent())) {
+            dumped.put("content", ContextUtils.extractTextContent(message.getContent()));
+        }
+        return dumped;
+    }
+
+    private static boolean isMultimodalContent(Object content) {
+        if (content instanceof Map<?, ?> map) {
+            return ContextUtils.isContentBlockMap(map);
+        }
+        return content instanceof List<?> list && ContextUtils.isContentBlockList(list);
     }
 
     public String getText() {

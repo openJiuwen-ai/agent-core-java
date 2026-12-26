@@ -8,6 +8,7 @@ import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.exception.ErrorHelper;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
@@ -15,14 +16,17 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.prompt.PromptTemplate;
 import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.workflow.ComponentExecutable;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -238,13 +242,77 @@ public class LLMExecutable extends ComponentExecutable {
                                                                   List<BaseMessage> userPrompt) {
         List<BaseMessage> result = new ArrayList<>(systemPrompt);
         if (config.isEnableHistory() && context != null) {
-            List<BaseMessage> chatHistory = context.getMessages(null, true);
-            if (chatHistory != null) {
-                result.addAll(chatHistory);
-            }
+            appendVisibleHistory(result, context.getMessages(null, true));
         }
         result.addAll(userPrompt);
         return result;
+    }
+
+    private static void appendVisibleHistory(List<BaseMessage> target, List<BaseMessage> chatHistory) {
+        if (chatHistory == null) {
+            return;
+        }
+        for (BaseMessage message : chatHistory) {
+            if (message == null || isSyntheticForHistory(message)) {
+                continue;
+            }
+            target.add(historyMessageForPrompt(message));
+        }
+    }
+
+    private static boolean isSyntheticForHistory(BaseMessage message) {
+        if (!ContextUtils.isSyntheticHistoryMessage(message)) {
+            return false;
+        }
+        return !ContextMessageOrigin.WORKFLOW_INSTRUCTION.equals(ContextMessageOrigin.origin(message));
+    }
+
+    private static BaseMessage historyMessageForPrompt(BaseMessage message) {
+        Object content = message.getContent();
+        if (content instanceof String) {
+            return message;
+        }
+        String text = ContextUtils.extractTextOrFallback(content);
+        BaseMessage copy = createPromptMessage(message, text);
+        copy.setName(message.getName());
+        copy.setMetadata(message.getMetadata() == null ? null : new LinkedHashMap<>(message.getMetadata()));
+        return copy;
+    }
+
+    private static BaseMessage createPromptMessage(BaseMessage message, String text) {
+        if (message instanceof AssistantMessage assistantMessage) {
+            AssistantMessage assistant = new AssistantMessage(text);
+            assistant.setToolCalls(assistantMessage.getToolCalls());
+            return assistant;
+        }
+        if (message instanceof ToolMessage toolMessage) {
+            return new ToolMessage(text, toolMessage.getToolCallId(), toolMessage.getName());
+        }
+        if (message instanceof SystemMessage) {
+            return new SystemMessage(text);
+        }
+        String role = message.getRole();
+        if ("assistant".equals(role)) {
+            return new AssistantMessage(text);
+        }
+        if ("tool".equals(role)) {
+            return new ToolMessage(text, extractToolCallId(message), message.getName());
+        }
+        if ("system".equals(role)) {
+            return new SystemMessage(text);
+        }
+        if ("user".equals(role)) {
+            return new UserMessage(text);
+        }
+        return new BaseMessage(role, text);
+    }
+
+    private static String extractToolCallId(BaseMessage message) {
+        Map<String, Object> metadata = message.getMetadata();
+        if (metadata != null && metadata.get("tool_call_id") instanceof String toolCallId) {
+            return toolCallId;
+        }
+        return null;
     }
 
     private Map<String, Object> createOutput(String llmOutput) {
@@ -345,8 +413,17 @@ public class LLMExecutable extends ComponentExecutable {
         if (inputs instanceof Map<?, ?> inputMap) {
             inputMap.forEach((key, value) -> variables.put(String.valueOf(key), value));
         }
-        List<BaseMessage> messages = new ArrayList<>(buildUserPromptContent(variables));
-        messages.add(new AssistantMessage(response));
+        List<BaseMessage> messages = new ArrayList<>();
+        for (BaseMessage promptMessage : buildUserPromptContent(variables)) {
+            if ("user".equals(promptMessage.getRole())) {
+                messages.add(ContextMessageOrigin.markSynthetic(promptMessage,
+                        ContextMessageOrigin.WORKFLOW_INSTRUCTION));
+            } else {
+                messages.add(promptMessage);
+            }
+        }
+        messages.add(ContextMessageOrigin.markSynthetic(
+                new AssistantMessage(response), ContextMessageOrigin.WORKFLOW_INSTRUCTION));
         context.addMessages(messages).toCompletableFuture().join();
     }
 

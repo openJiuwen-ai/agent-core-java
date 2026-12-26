@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -130,6 +131,48 @@ class LLMCallTest {
         assertEquals("assistant", messages.get(1).getRole());
         assertEquals("prefill", messages.get(1).getContentAsString());
         assertInstanceOf(AssistantMessage.class, client.invokeResponse);
+    }
+
+    @Test
+    void listOfDictPromptsKeepsCamelCaseAndSingularToolCallsWhenSnakeCaseIsNull() {
+        RecordingClient client = new RecordingClient();
+        Map<String, Object> camelAssistant = new LinkedHashMap<>();
+        camelAssistant.put("role", "assistant");
+        camelAssistant.put("content", "plan");
+        camelAssistant.put("tool_calls", null);
+        camelAssistant.put("toolCalls", List.of(Map.of(
+                "id", "call-1",
+                "type", "function",
+                "function", Map.of("name", "search", "arguments", "{}"))));
+        Map<String, Object> singularAssistant = new LinkedHashMap<>();
+        singularAssistant.put("role", "assistant");
+        singularAssistant.put("content", "plan");
+        singularAssistant.put("tool_calls", null);
+        singularAssistant.put("tool_call", Map.of(
+                "id", "call-2",
+                "type", "function",
+                "function", Map.of("name", "lookup", "arguments", "{}")));
+        LLMCall call = new LLMCall(
+                "model-d",
+                new Model(client),
+                "sys",
+                List.of(camelAssistant, singularAssistant),
+                false,
+                true,
+                "llm_call"
+        );
+
+        call.invoke(Map.of("query", "go"), null).toCompletableFuture().join();
+
+        List<BaseMessage> messages = client.invokeMessages.get(0);
+        AssistantMessage camel = assertInstanceOf(AssistantMessage.class, messages.get(1));
+        assertEquals(1, camel.getToolCalls().size());
+        assertEquals("call-1", camel.getToolCalls().get(0).getId());
+        assertEquals("search", camel.getToolCalls().get(0).getName());
+        AssistantMessage singular = assertInstanceOf(AssistantMessage.class, messages.get(2));
+        assertEquals(1, singular.getToolCalls().size());
+        assertEquals("call-2", singular.getToolCalls().get(0).getId());
+        assertEquals("lookup", singular.getToolCalls().get(0).getName());
     }
 
     private static final class RecordingClient implements Model.ModelClient {

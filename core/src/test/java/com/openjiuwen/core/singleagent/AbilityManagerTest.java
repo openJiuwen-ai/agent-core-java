@@ -636,6 +636,8 @@ class AbilityManagerTest {
         Map<String, Object> contentData = new LinkedHashMap<>();
         contentData.put("content", null);
         assertEquals("", AbilityManager.buildToolMessageContent(Map.of("data", contentData)));
+        assertEquals("Tool succeeded but returned empty content.",
+                AbilityManager.buildToolMessageContent(Map.of("success", true, "data", contentData)));
         assertEquals("boom", AbilityManager.buildToolMessageContent(Map.of("success", false, "error", "boom")));
         assertEquals("{\"value\":42}", AbilityManager.buildToolMessageContent(Map.of("value", 42)));
     }

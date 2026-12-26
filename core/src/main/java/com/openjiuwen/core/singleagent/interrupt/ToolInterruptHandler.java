@@ -17,6 +17,7 @@ import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -156,7 +157,8 @@ public class ToolInterruptHandler {
         Optional<Map<String, Object>> result = resumeTools(resumeContext);
         if (result.isEmpty()) {
             // Append only after tool results to keep assistant/tool pairs contiguous.
-            resumeMessage.ifPresent(message -> resumeContext.getContext().addMessages(message)
+            resumeMessage.ifPresent(message -> resumeContext.getContext()
+                    .addMessages(ContextMessageOrigin.markRealUser(message))
                     .toCompletableFuture().join());
         }
         return result.orElse(null);

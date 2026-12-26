@@ -5,6 +5,7 @@
 package com.openjiuwen.core.multiagent.teams.handoff;
 
 import com.openjiuwen.core.common.exception.BaseError;
+import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.AgentTeamSession;
@@ -97,6 +98,41 @@ class ContainerAgentTest {
     }
 
     @Test
+    void stripHandoffMessagesDropsAssistantMessageWithMetadataSingularToolCall() {
+        AssistantMessage assistant = new AssistantMessage("handoff");
+        assistant.setMetadata(new LinkedHashMap<>(Map.of("tool_call", Map.of("id", "call-1"))));
+
+        List<Object> cleaned = ContainerAgent.stripHandoffMessages(List.of(
+                Map.of("role", "user", "content", "keep"),
+                assistant));
+
+        assertThat(cleaned).containsExactly(Map.of("role", "user", "content", "keep"));
+    }
+
+    @Test
+    void stripHandoffMessagesDistinguishesEmptyToolCallsFromRealOnes() {
+        Map<String, Object> emptyCalls = new LinkedHashMap<>();
+        emptyCalls.put("role", "assistant");
+        emptyCalls.put("content", "keep empty");
+        emptyCalls.put("tool_calls", new LinkedHashMap<>());
+
+        Map<String, Object> metadataSingular = new LinkedHashMap<>();
+        metadataSingular.put("role", "assistant");
+        metadataSingular.put("content", "drop metadata");
+        metadataSingular.put("metadata", new LinkedHashMap<>(Map.of("tool_call", Map.of("id", "call-2"))));
+
+        Map<String, Object> realCalls = new LinkedHashMap<>();
+        realCalls.put("role", "assistant");
+        realCalls.put("content", "drop real");
+        realCalls.put("tool_calls", Map.of("id", "call-3", "type", "function"));
+
+        List<Object> cleaned = ContainerAgent.stripHandoffMessages(
+                List.of(emptyCalls, metadataSingular, realCalls));
+
+        assertThat(cleaned).containsExactly(emptyCalls);
+    }
+
+    @Test
     void contextHistoryIsSavedWithDedupAndInjectedIntoAgentSession() {
         TestableContainerAgent agent = new TestableContainerAgent(card("a"),
                 () -> new StubAgent(card("a"), Map.of()));
@@ -125,6 +161,26 @@ class ContainerAgentTest {
         Map<?, ?> defaultContext = (Map<?, ?>) context.get(ContainerAgent.DEFAULT_CONTEXT_ID);
         assertThat(asObjectList(defaultContext.get("messages"))).containsExactly(userMessage);
         assertThat((Map<?, ?>) defaultContext.get("offload_messages")).isEmpty();
+    }
+
+    @Test
+    void contextHistoryKeepsDistinctMultimodalMessagesWithSameText() {
+        TestableContainerAgent agent = new TestableContainerAgent(card("a"),
+                () -> new StubAgent(card("a"), Map.of()));
+        AgentSession sourceSession = AgentSession.createAgentSession("sid", null, card("a"));
+        AgentTeamSession teamSession = new AgentTeamSession("sid", null, "team");
+        Map<String, Object> firstImage = multimodalUserMessage("data:image/png;base64,QUFB");
+        Map<String, Object> secondImage = multimodalUserMessage("data:image/png;base64,QkJC");
+        sourceSession.updateState(Map.of("context", Map.of(
+                ContainerAgent.DEFAULT_CONTEXT_ID,
+                Map.of("messages", List.of(firstImage, secondImage))
+        )));
+
+        agent.save(sourceSession, teamSession);
+        agent.save(sourceSession, teamSession);
+
+        assertThat(asObjectList(teamSession.getState(ContainerAgent.CONTEXT_HISTORY_KEY)))
+                .containsExactly(firstImage, secondImage);
     }
 
     @Test
@@ -195,6 +251,15 @@ class ContainerAgentTest {
         assertThat(chunks.hasNext()).isTrue();
         assertThat(chunks.next()).isEqualTo(Map.of());
         assertThat(chunks.hasNext()).isFalse();
+    }
+
+    private static Map<String, Object> multimodalUserMessage(String imageUrl) {
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("role", "user");
+        message.put("content", List.of(
+                Map.of("type", "text", "text", "describe"),
+                Map.of("type", "image_url", "image_url", Map.of("url", imageUrl))));
+        return message;
     }
 
     private static AgentCard card(String id) {

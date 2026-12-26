@@ -8,6 +8,7 @@ import com.openjiuwen.core.application.llm.LlmController;
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.constants.ControllerType;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.controller.schema.Event;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
@@ -24,6 +25,7 @@ import com.openjiuwen.core.session.stream.StreamMode;
 import com.openjiuwen.core.singleagent.legacy.agent.ControllerAgent;
 import com.openjiuwen.core.singleagent.legacy.config.LegacyReActAgentConfig;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -188,13 +190,22 @@ public class LLMAgent extends ControllerAgent {
             return CompletableFuture.completedFuture(null);
         }
 
-        List<BaseMessage> messages = new ArrayList<>();
         Object query = safeInputs.get(QUERY);
-        if (query instanceof String text && !text.isEmpty()) {
-            messages.add(new UserMessage(text));
-        } else if (query != null && !(query instanceof String)) {
-            Loggers.AGENT.warning("Unexpected query in write_messages_to_memory: {}", query);
+        String queryText = ContextUtils.extractStructuredText(query);
+        if (queryText.isEmpty()) {
+            if (query != null && !(query instanceof String)) {
+                Loggers.AGENT.warning("Unexpected query in write_messages_to_memory: {}", query);
+            }
             return CompletableFuture.completedFuture(null);
+        }
+        List<BaseMessage> messages = new ArrayList<>();
+        UserMessage userMessage = new UserMessage(queryText);
+        Object origin = safeInputs.get(ContextMessageOrigin.METADATA_KEY);
+        if (origin instanceof String originText && !originText.isBlank()
+                && !ContextMessageOrigin.REAL_USER.equals(originText)) {
+            messages.add(ContextMessageOrigin.markSynthetic(userMessage, originText));
+        } else {
+            messages.add(ContextMessageOrigin.markRealUser(userMessage));
         }
 
         if (result != null) {

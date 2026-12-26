@@ -99,6 +99,22 @@ class LLMAgentSessionMemoryTest {
     }
 
     @Test
+    void nonStringQueryWithoutTextSkipsMemoryWrite() throws Exception {
+        RecordingLongTermMemory memory = installRecordingMemory();
+        TestableLLMAgent agent = new TestableLLMAgent(memoryEnabledConfig(), answer("Described image."));
+
+        agent.invoke(Map.of(
+                "query", List.of(Map.of("type", "image_url", "image_url",
+                        Map.of("url", "data:image/png;base64,QUJD"))),
+                "user_id", "test_multimodal_user",
+                "conversation_id", "test_multimodal_session"
+        )).toCompletableFuture().join();
+        TimeUnit.MILLISECONDS.sleep(100L);
+
+        assertThat(memory.calls()).isEmpty();
+    }
+
+    @Test
     void memoryDisabledSkipsMemoryWrites() throws Exception {
         RecordingLongTermMemory memory = installRecordingMemory();
         TestableLLMAgent agent = new TestableLLMAgent(memoryDisabledConfig(), answer("Test response"));
