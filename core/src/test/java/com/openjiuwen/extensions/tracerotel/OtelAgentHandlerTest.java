@@ -103,6 +103,43 @@ class OtelAgentHandlerTest {
         }
 
         @Test
+        @DisplayName("onLlmRequest exports numeric sampling attributes and retains request events")
+        void testLlmRequestAttributes() {
+            OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);
+            TraceAgentSpan span = newSpan();
+            handler.onLlmStart(span, Map.of(), instanceInfo("MyModel"));
+            handler.onLlmRequest(span, Map.of("llm_params", Map.of(
+                    "temperature", 0, "top_p", 0.75, "max_tokens", 128)));
+            handler.onLlmRequest(span, Map.of("llm_response", "done"));
+            handler.onLlmEnd(span, Map.of());
+
+            SpanData data = firstSpan();
+            assertThat(data.getAttributes().get(AttributeKey.doubleKey(SemConv.GEN_AI_REQUEST_TEMPERATURE)))
+                    .isEqualTo(0.0);
+            assertThat(data.getAttributes().get(AttributeKey.doubleKey(SemConv.GEN_AI_REQUEST_TOP_P)))
+                    .isEqualTo(0.75);
+            assertThat(data.getAttributes().get(AttributeKey.longKey(SemConv.GEN_AI_REQUEST_MAX_TOKENS)))
+                    .isEqualTo(128L);
+            assertThat(data.getEvents()).extracting(event -> event.getName())
+                    .containsExactly("llm.request", "llm.request");
+        }
+
+        @Test
+        @DisplayName("onLlmRequest ignores invalid and missing sampling parameters")
+        void testLlmRequestMissingAttributes() {
+            OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);
+            TraceAgentSpan span = newSpan();
+            handler.onLlmStart(span, Map.of(), instanceInfo("MyModel"));
+            handler.onLlmRequest(span, Map.of("llm_params", Map.of("temperature", Double.NaN, "max_tokens", 1.5)));
+            handler.onLlmEnd(span, Map.of());
+
+            SpanData data = firstSpan();
+            assertThat(data.getAttributes().get(AttributeKey.doubleKey(SemConv.GEN_AI_REQUEST_TEMPERATURE))).isNull();
+            assertThat(data.getAttributes().get(AttributeKey.doubleKey(SemConv.GEN_AI_REQUEST_TOP_P))).isNull();
+            assertThat(data.getAttributes().get(AttributeKey.longKey(SemConv.GEN_AI_REQUEST_MAX_TOKENS))).isNull();
+        }
+
+        @Test
         @DisplayName("onLlmEnd sets completion and closes span")
         void testLlmEndSetsCompletion() {
             OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);

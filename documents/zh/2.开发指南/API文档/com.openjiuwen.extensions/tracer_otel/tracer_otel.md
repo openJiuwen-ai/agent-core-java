@@ -606,7 +606,7 @@ public class OtelAgentHandler extends TraceExtAgentHandler
 | 签名 | 说明 |
 | --- | --- |
 | `onLlmStart(TraceAgentSpan span, Object inputs, Map instanceInfo)` | 创建 CLIENT Span，设置 `gen_ai.request.model`、`gen_ai.operation.name="chat"`、`gen_ai.prompt`（脱敏后） |
-| `onLlmRequest(TraceAgentSpan span, Map kwargs)` | 添加 `llm.request` 事件 |
+| `onLlmRequest(TraceAgentSpan span, Map kwargs)` | 添加 `llm.request` 事件，并将 `llm_params` 中提供的 `temperature`、`top_p` 和 `max_tokens` 写入对应的 `gen_ai.request.*` Span 属性 |
 | `onLlmEnd(TraceAgentSpan span, Object outputs)` | 设置 `gen_ai.completion`（脱敏后），写入 token 用量、成本、延迟指标、`finish_reason` 与 `gen_ai.response.model`，结束 Span，状态置 OK |
 | `onLlmError(TraceAgentSpan span, Throwable error)` | 状态置 ERROR，记录异常事件，设置 `openjiuwen.error` 与 `openjiuwen.agent.error_message` |
 
