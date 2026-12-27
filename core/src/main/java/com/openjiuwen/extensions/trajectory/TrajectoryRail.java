@@ -11,6 +11,7 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.rails.CallbackContext;
 import com.openjiuwen.harness.rails.DeepAgentRail;
+import com.openjiuwen.harness.tools.ToolOutput;
 
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
@@ -206,9 +207,11 @@ public final class TrajectoryRail extends DeepAgentRail {
         }
         TrajectorySpanContext.ToolSpanState state = stateOpt.get();
         try {
-            stringify(ctx.get(VALUE_TOOL_RESULT)).ifPresent(result ->
-                    state.span().setAttribute(TrajectorySemConv.GEN_AI_TOOL_CALL_RESULT, result));
-            state.span().setStatus(StatusCode.OK);
+            Object result = ctx.get(VALUE_TOOL_RESULT);
+            stringify(result).ifPresent(value ->
+                    state.span().setAttribute(TrajectorySemConv.GEN_AI_TOOL_CALL_RESULT, value));
+            boolean failed = result instanceof ToolOutput output && !output.isSuccess();
+            state.span().setStatus(failed ? StatusCode.ERROR : StatusCode.OK);
         } catch (NullPointerException | IllegalStateException | SecurityException ex) {
             LOG.warn("trajectory rail: afterToolCall failed: {}", ex.getMessage());
         } finally {

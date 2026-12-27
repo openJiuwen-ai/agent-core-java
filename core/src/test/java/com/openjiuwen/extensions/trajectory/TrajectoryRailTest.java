@@ -18,6 +18,7 @@ import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.rails.CallbackContext;
+import com.openjiuwen.harness.tools.ToolOutput;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -155,6 +156,31 @@ class TrajectoryRailTest {
                 .hasValueSatisfying(value -> assertThat(value).contains("ls"));
         assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_TOOL_CALL_RESULT))
                 .hasValueSatisfying(value -> assertThat(value).contains("exit"));
+    }
+
+    @Test
+    void explicitToolFailureMarksErrorAndPreservesResult() throws Exception {
+        rail.beforeToolCall(callbackContext(Map.of("tool_name", "lookup")));
+        rail.afterToolCall(callbackContext(Map.of("tool_name", "lookup",
+                "tool_result", ToolOutput.failure("not found"))));
+
+        assertThat(finals).hasSize(1);
+        OtlpSpanRecord record = finals.get(0);
+        assertThat(record.hasError()).isTrue();
+        JsonNode span = MAPPER.readTree(record.otlpJson()).at("/resourceSpans/0/scopeSpans/0/spans/0");
+        assertThat(span.at("/status/code").asInt()).isEqualTo(2);
+        assertThat(attribute(span, TrajectorySemConv.GEN_AI_TOOL_CALL_RESULT))
+                .hasValueSatisfying(value -> assertThat(value).contains("not found"));
+    }
+
+    @Test
+    void successfulToolAndPlainPayloadKeepOkStatus() {
+        for (Object result : List.of(ToolOutput.success("ok"), Map.of("success", false))) {
+            rail.beforeToolCall(callbackContext(Map.of("tool_name", "lookup")));
+            rail.afterToolCall(callbackContext(Map.of("tool_name", "lookup", "tool_result", result)));
+        }
+
+        assertThat(finals).hasSize(2).allSatisfy(record -> assertThat(record.hasError()).isFalse());
     }
 
     @Test
