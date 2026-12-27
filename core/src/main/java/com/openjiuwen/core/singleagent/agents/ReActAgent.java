@@ -3369,7 +3369,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private static boolean runsStreamInBackground(AgentSessionApi session) {
-        return session instanceof AgentSessionApi.Streaming;
+        return StreamCheckpoint.streamSession(session) != null;
     }
 
     public void clearSession(String sessionId) {

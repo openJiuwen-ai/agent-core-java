@@ -23,26 +23,6 @@ import java.util.Optional;
  */
 public interface AgentSessionApi {
 
-    /** Built-in sessions whose stream producer owns checkpointing and stream completion. */
-    interface Streaming extends AgentSessionApi {
-        /**
-         * Returns the session that owns the stream writer.
-         *
-         * @return backing session
-         */
-        BaseSession getInner();
-
-        /**
-         * Commit once per run. Stream producers publish pending results before closing the stream.
-         */
-        default void commitPostRun() {
-            if (!isPostRunDone()) {
-                commit();
-                markPostRunDone();
-            }
-        }
-    }
-
     String getSessionId();
 
     Object getState(String key);

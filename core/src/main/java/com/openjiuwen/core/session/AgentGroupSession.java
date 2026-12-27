@@ -15,7 +15,7 @@ import java.util.UUID;
 /**
  * Public agent-group session facade. Same product layer as {@link AgentSession}.
  */
-public class AgentGroupSession implements AgentSessionApi.Streaming {
+public class AgentGroupSession implements AgentSessionApi {
 
     private final AgentSession inner;
     private String teamId;

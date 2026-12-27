@@ -13,7 +13,12 @@ import com.openjiuwen.core.common.utils.IsolatedActions;
 import com.openjiuwen.core.multitenant.TenantContext;
 import com.openjiuwen.core.multitenant.TenantContextHolder;
 import com.openjiuwen.core.operator.OperatorStream;
+import com.openjiuwen.core.session.AgentGroupSession;
+import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.session.AgentTeamSession;
+import com.openjiuwen.core.session.BaseSession;
+import com.openjiuwen.harness.deep_agent.DeepAgentSession;
 
 import java.util.Iterator;
 import java.util.Map;
@@ -30,14 +35,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class StreamCheckpoint {
     private static final StatusCode SAVE_FAILED = StatusCode.CHECKPOINTER_POST_AGENT_EXECUTION_ERROR;
 
-    private final AgentSessionApi.Streaming session;
+    private final AgentSessionApi session;
     private final StreamEmitter emitter;
     private final TenantContext runTenant;
     private final AtomicBoolean finished = new AtomicBoolean();
 
-    private StreamCheckpoint(AgentSessionApi.Streaming session) {
+    private StreamCheckpoint(AgentSessionApi session, BaseSession inner) {
         this.session = session;
-        this.emitter = session.getInner().streamWriterManager().streamEmitter();
+        this.emitter = inner.streamWriterManager().streamEmitter();
         this.runTenant = TenantContextHolder.getCurrentTenant();
         emitter.beginCheckpoint();
     }
@@ -50,12 +55,27 @@ public final class StreamCheckpoint {
      * @return coordinator, or null when checkpointing is disabled
      */
     public static StreamCheckpoint begin(AgentSessionApi session) {
-        return Optional.ofNullable(session)
-                .filter(AgentSessionApi.Streaming.class::isInstance)
-                .map(AgentSessionApi.Streaming.class::cast)
-                .filter(AgentSessionApi::isCheckpointEnabled)
-                .map(StreamCheckpoint::new)
-                .orElse(null);
+        BaseSession inner = streamSession(session);
+        return inner == null || !session.isCheckpointEnabled() ? null : new StreamCheckpoint(session, inner);
+    }
+
+    /**
+     * Return the backing session for built-in agent stream producers.
+     *
+     * @param session agent session
+     * @return backing session or null for other implementations
+     */
+    public static BaseSession streamSession(AgentSessionApi session) {
+        if (session instanceof AgentSession agent) {
+            return agent.getInner();
+        }
+        if (session instanceof AgentGroupSession group) {
+            return group.getInner();
+        }
+        if (session instanceof AgentTeamSession team) {
+            return team.getInner();
+        }
+        return session instanceof DeepAgentSession deep ? deep.getInner() : null;
     }
 
     /**
@@ -104,7 +124,12 @@ public final class StreamCheckpoint {
                 TenantContext previousTenant = TenantContextHolder.getCurrentTenant();
                 try {
                     TenantContextHolder.setCurrentTenant(runTenant);
-                    runStreamAction(session::commitPostRun).ifPresent(failure -> {
+                    runStreamAction(() -> {
+                        if (!session.isPostRunDone()) {
+                            session.commit();
+                            session.markPostRunDone();
+                        }
+                    }).ifPresent(failure -> {
                         session.recordCheckpointFailure(saveFailure(failure));
                         Loggers.SESSION.warning("Agent checkpoint save failed, sessionId={}, errorType={}",
                                 session.getSessionId(), failure.getClass().getSimpleName());

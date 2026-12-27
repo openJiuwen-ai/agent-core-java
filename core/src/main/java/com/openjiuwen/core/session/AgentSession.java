@@ -28,7 +28,7 @@ import java.util.UUID;
  * Public single-agent session facade.
  *
  */
-public class AgentSession implements AgentSessionApi.Streaming {
+public class AgentSession implements AgentSessionApi {
 
     private final String sessionId;
     private final Object card;
@@ -329,7 +329,8 @@ public class AgentSession implements AgentSessionApi.Streaming {
             return this;
         }
         try {
-            commitPostRun();
+            commit();
+            postRunDone = true;
             return this;
         } finally {
             // Restore default so pooled threads do not leak the prior session id.

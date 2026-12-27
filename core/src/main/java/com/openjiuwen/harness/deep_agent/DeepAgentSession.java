@@ -29,7 +29,7 @@ import java.util.Optional;
  *
  * @since 0.1.14
  */
-public class DeepAgentSession implements AgentSessionApi.Streaming {
+public class DeepAgentSession implements AgentSessionApi {
 
     private final AgentSession facade;
     private boolean shouldDeferTaskLoopCompletion;
