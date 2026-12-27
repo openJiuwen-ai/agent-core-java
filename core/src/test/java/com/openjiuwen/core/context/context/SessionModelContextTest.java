@@ -222,6 +222,25 @@ class SessionModelContextTest {
         String page = tool.reloadOriginalContextMessages("handle-far", "in_memory", 50, 2);
 
         assertThat(page).contains("b1").contains("b2");
+        assertThat(page).contains("message 1:", "message 2:").doesNotContain("offset=");
+    }
+
+    @Test
+    void reloaderToolNumbersTrailingWindowFromItsActualStart() {
+        SessionModelContext context = new SessionModelContext("ctx", "session", new ContextEngineConfig());
+        context.offloadMessages("handle-tail", List.of(
+                new BaseMessage("user", "first"),
+                new BaseMessage("assistant", "second"),
+                new BaseMessage("user", "third")));
+
+        assertThat(context.reloaderTool()).isInstanceOfSatisfying(SessionModelContext.ReloaderTool.class, tool -> {
+            Object result = tool.invoke(Map.of("offload_handle", "handle-tail", "offload_type", "in_memory",
+                    "offset", Integer.MAX_VALUE, "limit", 2));
+            assertThat(result).isInstanceOfSatisfying(String.class, page -> {
+                assertThat(page).contains("offset=1", "message 2:", "second", "message 3:", "third");
+                assertThat(page).doesNotContain("first", "message -");
+            });
+        });
     }
 
     @Test
@@ -262,6 +281,8 @@ class SessionModelContextTest {
         assertThat(page).contains("offset=1");
         assertThat(page).contains("r2").contains("r3");
         assertThat(page).doesNotContain("r1");
+        assertThat(tool.reloadOriginalContextMessages("handle-rest", "in_memory", 1, Integer.MAX_VALUE))
+                .isEqualTo(page);
     }
 
     @Test
