@@ -256,6 +256,30 @@ class TraceFileExporterTest {
     // ================================================================
 
     @Test
+    @DisplayName("array attributes retain element boundaries and types in JSONL")
+    void testArrayAttributesRetainTypes() throws IOException {
+        TraceFileExporter exporter = new TraceFileExporter(tempDir.toString(), 7);
+        var span = provider.get("ut").spanBuilder("array.span").startSpan();
+        span.setAttribute(AttributeKey.stringArrayKey("labels"), List.of("a, b", "line\n\"two\""));
+        span.setAttribute(AttributeKey.booleanArrayKey("flags"), List.of(true, false));
+        span.setAttribute(AttributeKey.longArrayKey("counts"), List.of(0L, Long.MAX_VALUE));
+        span.setAttribute(AttributeKey.doubleArrayKey("scores"), List.of(0.5, Double.NaN));
+        span.setAttribute(AttributeKey.stringArrayKey("empty"), List.of());
+        span.end();
+        provider.forceFlush();
+
+        assertTrue(exporter.export(List.of(findSpanByName("array.span"))).isSuccess());
+        List<JsonNode> spans = readSpans(dayFile());
+        assertEquals(1, spans.size());
+        JsonNode attrs = spans.get(0).get("attributes");
+        assertEquals(mapper.createArrayNode().add("a, b").add("line\n\"two\""), attrs.get("labels"));
+        assertEquals(mapper.createArrayNode().add(true).add(false), attrs.get("flags"));
+        assertEquals(mapper.createArrayNode().add(0).add(Long.MAX_VALUE), attrs.get("counts"));
+        assertEquals(mapper.createArrayNode().add(0.5).add("NaN"), attrs.get("scores"));
+        assertEquals(mapper.createArrayNode(), attrs.get("empty"));
+    }
+
+    @Test
     @DisplayName("span attributes serialized as JSON object")
     void test_span_attributes_serialized_as_json() throws IOException {
         TraceFileExporter exporter = new TraceFileExporter(tempDir.toString(), 7);

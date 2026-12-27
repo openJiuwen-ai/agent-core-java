@@ -4,6 +4,8 @@
 
 package com.openjiuwen.agentteams.observability;
 
+import com.openjiuwen.core.common.security.JsonUtils;
+
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.sdk.common.CompletableResultCode;
@@ -166,6 +168,7 @@ public class TraceFileExporter implements SpanExporter {
 
     /**
      * Convert an attribute value to its JSON representation.
+     * Array attributes retain their element boundaries and types as JSON arrays.
      *
      * @param key   the attribute key
      * @param value the attribute value
@@ -177,6 +180,11 @@ public class TraceFileExporter implements SpanExporter {
             return "null";
         }
         switch (key.getType()) {
+            case STRING_ARRAY:
+            case BOOLEAN_ARRAY:
+            case LONG_ARRAY:
+            case DOUBLE_ARRAY:
+                return JsonUtils.safeJsonDumps(value);
             case STRING:
                 return "\"" + escapeJson(value.toString()) + "\"";
             case BOOLEAN:
