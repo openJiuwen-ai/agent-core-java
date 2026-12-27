@@ -210,8 +210,8 @@ public final class TrajectoryRail extends DeepAgentRail {
             Object result = ctx.get(VALUE_TOOL_RESULT);
             stringify(result).ifPresent(value ->
                     state.span().setAttribute(TrajectorySemConv.GEN_AI_TOOL_CALL_RESULT, value));
-            boolean failed = result instanceof ToolOutput output && !output.isSuccess();
-            state.span().setStatus(failed ? StatusCode.ERROR : StatusCode.OK);
+            boolean hasFailed = result instanceof ToolOutput output && !output.isSuccess();
+            state.span().setStatus(hasFailed ? StatusCode.ERROR : StatusCode.OK);
         } catch (NullPointerException | IllegalStateException | SecurityException ex) {
             LOG.warn("trajectory rail: afterToolCall failed: {}", ex.getMessage());
         } finally {
