@@ -415,9 +415,8 @@ public class OtelAgentHandler extends TraceExtAgentHandler {
         if (params.get("top_p") instanceof Number topP && Double.isFinite(topP.doubleValue())) {
             span.setAttribute(SemConv.GEN_AI_REQUEST_TOP_P, topP.doubleValue());
         }
-        Object maxTokens = params.get("max_tokens");
-        if (maxTokens instanceof Integer || maxTokens instanceof Long) {
-            span.setAttribute(SemConv.GEN_AI_REQUEST_MAX_TOKENS, ((Number) maxTokens).longValue());
+        if (params.get("max_tokens") instanceof Number count && (count instanceof Integer || count instanceof Long)) {
+            span.setAttribute(SemConv.GEN_AI_REQUEST_MAX_TOKENS, count.longValue());
         }
     }
 
