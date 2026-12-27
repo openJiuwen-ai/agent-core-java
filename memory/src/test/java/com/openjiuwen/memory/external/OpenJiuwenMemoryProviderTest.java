@@ -25,7 +25,13 @@ import com.openjiuwen.memory.config.MemoryScopeConfig;
 import com.openjiuwen.memory.manage.mem_model.MemoryType;
 import com.openjiuwen.memory.migration.operation.BaseOperation;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import javax.sql.DataSource;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,6 +56,44 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class OpenJiuwenMemoryProviderTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Test
+    void sqliteKvStoreWritesToNewDirectory(@TempDir Path root) {
+        Path path = root.resolve("kv/nested/memory.db");
+        OpenJiuwenMemoryProvider provider = new OpenJiuwenMemoryProvider(Map.of(
+                "kv", Map.of("backend", "sqlite", "path", path.toString())));
+
+        BaseKVStore store = provider.createKvStore();
+        store.set("key", "value").join();
+
+        assertEquals("value", store.get("key").join());
+        assertTrue(Files.isRegularFile(path));
+    }
+
+    @Test
+    void sqliteDbStoreOpensInNewDirectory(@TempDir Path root) throws SQLException {
+        Path path = root.resolve("db/nested/memory.db");
+        OpenJiuwenMemoryProvider provider = new OpenJiuwenMemoryProvider(Map.of(
+                "db", Map.of("backend", "sqlite", "path", path.toString())));
+
+        DataSource source = (DataSource) provider.createDbStore().getAsyncEngine();
+        try (Connection connection = source.getConnection()) {
+            assertFalse(connection.isClosed());
+            assertTrue(Files.isRegularFile(path));
+        }
+    }
+
+    @Test
+    void sqliteDbStoreKeepsInMemoryUrls() throws SQLException {
+        for (String path : List.of(":memory:", "jdbc:sqlite::memory:")) {
+            OpenJiuwenMemoryProvider provider = new OpenJiuwenMemoryProvider(Map.of(
+                    "db", Map.of("backend", "sqlite", "path", path)));
+            DataSource source = (DataSource) provider.createDbStore().getAsyncEngine();
+            try (Connection connection = source.getConnection()) {
+                assertEquals("jdbc:sqlite::memory:", connection.getMetaData().getURL());
+            }
+        }
+    }
 
     @Test
     void nameReturnsOpenjiuwen() {
