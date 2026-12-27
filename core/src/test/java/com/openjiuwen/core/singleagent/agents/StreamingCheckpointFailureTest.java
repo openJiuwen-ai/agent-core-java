@@ -242,7 +242,7 @@ class StreamingCheckpointFailureTest {
         session.preRun(Map.of());
         try {
             List<String> callbacks = recordCallbacks(session.getSessionId());
-            StreamCheckpoint checkpoint = StreamCheckpoint.begin(session);
+            StreamCheckpoint checkpoint = StreamCheckpoint.begin(session).orElseThrow();
             session.writeFinalResult(new OutputSchema("interaction", 0, Map.of()));
             session.writeFinalResult(new OutputSchema("__interaction__", 1, Map.of()));
             session.writeFinalResult(new OutputSchema("external_tool_call_required", 2, Map.of()));
@@ -309,7 +309,7 @@ class StreamingCheckpointFailureTest {
                 // No external store is needed for writer dispatch.
             }
         };
-        StreamCheckpoint checkpoint = StreamCheckpoint.begin(session);
+        StreamCheckpoint checkpoint = StreamCheckpoint.begin(session).orElseThrow();
         session.writeFinalResult(new OutputSchema("answer", 0, "result"));
         checkpoint.finish(() -> { });
         Iterator<Object> stream = session.streamIterator();
@@ -351,7 +351,7 @@ class StreamingCheckpointFailureTest {
         };
         try {
             List<String> callbacks = recordCallbacks(session.getSessionId());
-            StreamCheckpoint checkpoint = StreamCheckpoint.begin(session);
+            StreamCheckpoint checkpoint = StreamCheckpoint.begin(session).orElseThrow();
             session.writeStream(new OutputSchema("llm_output", 0, "progress"));
             session.writeFinalResult(new OutputSchema("answer", 1, "result"));
             assertEquals(List.of("llm_output"), writes);

@@ -3155,7 +3155,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 && agentSession.getInner().renewClosedStream()) {
             agentSession.resetPostRunState();
         }
-        StreamCheckpoint checkpoint = StreamCheckpoint.begin(session);
+        StreamCheckpoint checkpoint = StreamCheckpoint.begin(session).orElse(null);
         StreamCancellation cancellation = new StreamCancellation();
         CANCEL_STREAMS.put(cancelKey, cancellation);
         CancellationFuture streamFuture = new CancellationFuture(
@@ -3369,7 +3369,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private static boolean runsStreamInBackground(AgentSessionApi session) {
-        return StreamCheckpoint.streamSession(session) != null;
+        return StreamCheckpoint.streamSession(session).isPresent();
     }
 
     public void clearSession(String sessionId) {

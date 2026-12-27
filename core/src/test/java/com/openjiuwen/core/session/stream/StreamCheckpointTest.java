@@ -96,7 +96,7 @@ class StreamCheckpointTest {
                 }
             }
         };
-        StreamCheckpoint checkpoint = StreamCheckpoint.begin(session);
+        StreamCheckpoint checkpoint = StreamCheckpoint.begin(session).orElseThrow();
         session.writeFinalResult(new OutputSchema("answer", 0, "original"));
         assertTrue(invoked.isEmpty());
         checkpoint.finish(() -> { });

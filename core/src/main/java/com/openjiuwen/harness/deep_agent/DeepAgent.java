@@ -1796,7 +1796,7 @@ public class DeepAgent implements AutoCloseable {
         if (session != null) {
             mergeSessionState(session, effectiveSession);
         }
-        StreamCheckpoint checkpoint = StreamCheckpoint.begin(effectiveSession);
+        StreamCheckpoint checkpoint = StreamCheckpoint.begin(effectiveSession).orElseThrow();
         if (config.isEnableTaskLoop() && !resumeInput) {
             effectiveSession.deferCompletionToTaskLoop();
             return streamTaskLoop(normalized, effectiveSession, session, checkpoint);

@@ -52,30 +52,31 @@ public final class StreamCheckpoint {
      * active checkpointer.
      *
      * @param session agent session
-     * @return coordinator, or null when checkpointing is disabled
+     * @return coordinator, or an empty Optional when checkpointing is unavailable
      */
-    public static StreamCheckpoint begin(AgentSessionApi session) {
-        BaseSession inner = streamSession(session);
-        return inner == null || !session.isCheckpointEnabled() ? null : new StreamCheckpoint(session, inner);
+    public static Optional<StreamCheckpoint> begin(AgentSessionApi session) {
+        return streamSession(session)
+                .filter(inner -> session.isCheckpointEnabled())
+                .map(inner -> new StreamCheckpoint(session, inner));
     }
 
     /**
      * Return the backing session for built-in agent stream producers.
      *
      * @param session agent session
-     * @return backing session or null for other implementations
+     * @return backing session, or an empty Optional when unavailable
      */
-    public static BaseSession streamSession(AgentSessionApi session) {
+    public static Optional<BaseSession> streamSession(AgentSessionApi session) {
         if (session instanceof AgentSession agent) {
-            return agent.getInner();
+            return Optional.ofNullable(agent.getInner());
         }
         if (session instanceof AgentGroupSession group) {
-            return group.getInner();
+            return Optional.ofNullable(group.getInner());
         }
         if (session instanceof AgentTeamSession team) {
-            return team.getInner();
+            return Optional.ofNullable(team.getInner());
         }
-        return session instanceof DeepAgentSession deep ? deep.getInner() : null;
+        return session instanceof DeepAgentSession deep ? Optional.ofNullable(deep.getInner()) : Optional.empty();
     }
 
     /**
