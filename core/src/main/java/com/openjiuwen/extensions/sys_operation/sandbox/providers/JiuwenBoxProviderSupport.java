@@ -898,6 +898,17 @@ final class JiuwenBoxProviderSupport {
                 JiuwenBoxScopeCoordinator.CheckedSupplier creator,
                 Consumer<String> compensator,
                 boolean isExplicitPinLeader) throws Exception {
+            return acquireManaged(
+                    scope, staleSandboxId, creator, compensator, isExplicitPinLeader, false);
+        }
+
+        private String acquireManaged(
+                SandboxLifecycleProvider.GenerationScope scope,
+                String staleSandboxId,
+                JiuwenBoxScopeCoordinator.CheckedSupplier creator,
+                Consumer<String> compensator,
+                boolean isExplicitPinLeader,
+                boolean isSameIdRecreationAllowed) throws Exception {
             JiuwenBoxScopeCoordinator.AcquireRequest request = new JiuwenBoxScopeCoordinator.AcquireRequest(
                     scope,
                     scope,
@@ -908,7 +919,8 @@ final class JiuwenBoxProviderSupport {
                     creator,
                     this::publishManagedCandidate,
                     compensator,
-                    this::deleteStaleSandboxBestEffort);
+                    this::deleteStaleSandboxBestEffort,
+                    isSameIdRecreationAllowed);
             String resolvedId = isExplicitPinLeader
                     ? coordinator.acquireExplicitPinOrCreate(request)
                     : coordinator.acquireOrCreate(request);
@@ -919,6 +931,14 @@ final class JiuwenBoxProviderSupport {
                 String sharedKey,
                 String staleSandboxId,
                 JiuwenBoxScopeCoordinator.CheckedSupplier creator) throws Exception {
+            return acquireDirect(sharedKey, staleSandboxId, creator, false);
+        }
+
+        private String acquireDirect(
+                String sharedKey,
+                String staleSandboxId,
+                JiuwenBoxScopeCoordinator.CheckedSupplier creator,
+                boolean isSameIdRecreationAllowed) throws Exception {
             String resolvedId = coordinator.acquireOrCreate(new JiuwenBoxScopeCoordinator.AcquireRequest(
                     sharedKey,
                     null,
@@ -929,7 +949,8 @@ final class JiuwenBoxProviderSupport {
                     creator,
                     candidate -> publishDirectCandidate(sharedKey, candidate),
                     this::compensateDeleteDynamicSandbox,
-                    this::deleteStaleSandboxBestEffort));
+                    this::deleteStaleSandboxBestEffort,
+                    isSameIdRecreationAllowed));
             return adoptAndPublish(resolvedId);
         }
 
@@ -1161,6 +1182,11 @@ final class JiuwenBoxProviderSupport {
         }
 
         <T> T executeWithSandboxRetry(CheckedFunction<String, T> operation) throws Exception {
+            return executeWithSandboxRetry(operation, true);
+        }
+
+        <T> T executeWithSandboxRetry(
+                CheckedFunction<String, T> operation, boolean shouldRetryConflict) throws Exception {
             int maxRetries = resolveRecreateRetries();
             String current = getSandboxId();
             Exception last = null;
@@ -1170,8 +1196,10 @@ final class JiuwenBoxProviderSupport {
                     return operation.apply(current);
                 } catch (Exception exception) {
                     last = exception;
-                    if (exception instanceof JiuwenBoxHttpException http
-                            && http.getStatusCode() == 409 && attempt < maxRetries) {
+                    if (shouldRetryConflict
+                            && exception instanceof JiuwenBoxHttpException http
+                            && http.getStatusCode() == 409
+                            && attempt < maxRetries) {
                         // Conflict caused by a non-ready sandbox: recover state and retry once.
                         continue;
                     }
@@ -1197,28 +1225,30 @@ final class JiuwenBoxProviderSupport {
             if (command == null || command.isBlank()) {
                 throw new IllegalArgumentException("command can not be empty");
             }
-            String physicalSandboxId = getSandboxId();
-            ensureReady(physicalSandboxId);
             SandboxBackgroundJobRequest request = new SandboxBackgroundJobRequest(
                     shellCommand(command),
                     jobId,
                     cwd == null || ".".equals(cwd) ? null : cwd,
                     environment,
                     null);
+            // A ready sandbox returning 409 means the custom job id is already in use.
+            // That conflict must not be retried by the shared sandbox-not-ready loop.
+            return executeWithSandboxRetry(sandboxId -> submitBackgroundJob(sandboxId, request), false);
+        }
+
+        private SandboxBackgroundJob submitBackgroundJob(
+                String sandboxId, SandboxBackgroundJobRequest request) throws Exception {
             try {
-                return getClient().execBackground(physicalSandboxId, request);
+                return getClient().execBackground(sandboxId, request);
             } catch (JiuwenBoxHttpException exception) {
                 if (exception.getStatusCode() != 409) {
                     throw exception;
                 }
-                // A ready sandbox with 409 means the custom job_id is already in use.
-                // A non-ready sandbox only needs one recovery attempt.
                 if (describe(sandboxId).ready()) {
                     throw exception;
                 }
-                String recoveredId = getSandboxId();
-                ensureReady(recoveredId);
-                return getClient().execBackground(recoveredId, request);
+                ensureReady(sandboxId);
+                return getClient().execBackground(sandboxId, request);
             }
         }
 
@@ -1246,6 +1276,8 @@ final class JiuwenBoxProviderSupport {
                 throw new IllegalArgumentException("jiuwenbox provider requires endpoint.base_url");
             }
             String sharedKey = sharedScopeKey();
+            boolean isSameIdRecreationAllowed = isRequestedSameSandboxId(
+                    sandboxCreateOptionsFromLauncherExtraParams(), staleSandboxId);
             if (managedContext != null) {
                 String launcherPin = sandboxIdFromLauncherExtraParams();
                 boolean isExplicitPinLeader = isNonBlank(launcherPin) && !Objects.equals(launcherPin, staleSandboxId);
@@ -1257,12 +1289,13 @@ final class JiuwenBoxProviderSupport {
                             return resolveOrCreateForRecreate(staleSandboxId);
                         },
                         this::compensateDeleteDynamicSandbox,
-                        isExplicitPinLeader);
+                        isExplicitPinLeader,
+                        isSameIdRecreationAllowed);
             }
             return acquireDirect(sharedKey, staleSandboxId, () -> {
                 coordinator.invalidateDirectCacheIfMatch(sharedKey, staleSandboxId);
                 return resolveOrCreateForRecreate(staleSandboxId);
-            });
+            }, isSameIdRecreationAllowed);
         }
 
         private JiuwenBoxScopeCoordinator.CreateCandidate resolveOrCreateForRecreate(String staleSandboxId)
@@ -1316,7 +1349,7 @@ final class JiuwenBoxProviderSupport {
             Map<String, Object> createOptions = sandboxCreateOptionsFromLauncherExtraParams();
             SandboxInfo created = activeClient.createSandboxRef(createOptions);
             String newId = created.id();
-            if (!isNonBlank(newId) || Objects.equals(newId, staleSandboxId)) {
+            if (!isAcceptableCreatedSandboxId(newId, staleSandboxId, createOptions)) {
                 throw new IOException("JiuwenBox createSandbox returned invalid or stale id: " + newId);
             }
             DynamicCreationCleanupGuard cleanupGuard = new DynamicCreationCleanupGuard(
@@ -1338,6 +1371,23 @@ final class JiuwenBoxProviderSupport {
 
         private static boolean hasCreationMeaningfulSandboxId(Map<String, Object> createOptions) {
             return createOptions.get("sandbox_id") instanceof String sandboxId && !sandboxId.isBlank();
+        }
+
+        private static boolean isRequestedSameSandboxId(Map<String, Object> createOptions, String staleSandboxId) {
+            return isNonBlank(staleSandboxId)
+                    && hasCreationMeaningfulSandboxId(createOptions)
+                    && Objects.equals(createOptions.get("sandbox_id"), staleSandboxId);
+        }
+
+        private static boolean isAcceptableCreatedSandboxId(
+                String newId, String staleSandboxId, Map<String, Object> createOptions) {
+            if (!isNonBlank(newId)) {
+                return false;
+            }
+            if (!Objects.equals(newId, staleSandboxId)) {
+                return true;
+            }
+            return isRequestedSameSandboxId(createOptions, staleSandboxId);
         }
 
         private SandboxLifecycleProvider.PublishOutcome publishManagedCandidate(
@@ -2397,12 +2447,38 @@ final class JiuwenBoxProviderSupport {
                 CheckedSupplier creatorAndUploader,
                 CheckedFunction<CreateCandidate, SandboxLifecycleProvider.PublishOutcome> publisher,
                 Consumer<String> lateCompensator,
-                Consumer<String> staleCleaner) {
+                Consumer<String> staleCleaner,
+                boolean isSameIdRecreationAllowed) {
             AcquireRequest {
                 if (publicationMonitor != null) {
                     Objects.requireNonNull(scopeStillValid,
                             "scopeStillValid is required when publicationMonitor is present");
                 }
+            }
+
+            AcquireRequest(
+                    Object flightKey,
+                    SandboxLifecycleProvider.GenerationScope publicationMonitor,
+                    String staleSandboxId,
+                    long waitBudgetMillis,
+                    BooleanSupplier scopeStillValid,
+                    Supplier<String> currentCacheReader,
+                    CheckedSupplier creatorAndUploader,
+                    CheckedFunction<CreateCandidate, SandboxLifecycleProvider.PublishOutcome> publisher,
+                    Consumer<String> lateCompensator,
+                    Consumer<String> staleCleaner) {
+                this(
+                        flightKey,
+                        publicationMonitor,
+                        staleSandboxId,
+                        waitBudgetMillis,
+                        scopeStillValid,
+                        currentCacheReader,
+                        creatorAndUploader,
+                        publisher,
+                        lateCompensator,
+                        staleCleaner,
+                        false);
             }
         }
 
@@ -2531,7 +2607,7 @@ final class JiuwenBoxProviderSupport {
                 throw new IOException("Sandbox generation was invalidated while waiting for creation");
             }
             String latest = request.currentCacheReader().get();
-            if (isUsableCandidate(latest, request.staleSandboxId())) {
+            if (isAcceptablePublishedId(latest, request)) {
                 return Optional.of(latest);
             }
             LOGGER.debug("In-flight sandbox {} disappeared before waiter wakeup; re-entering", publishedId);
@@ -2646,7 +2722,7 @@ final class JiuwenBoxProviderSupport {
 
         private CreateCandidate createCandidate(AcquireRequest request) throws Exception {
             CreateCandidate candidate = request.creatorAndUploader().get();
-            if (candidate == null || !isUsableCandidate(candidate.sandboxId(), request.staleSandboxId())) {
+            if (candidate == null || !isAcceptablePublishedId(candidate.sandboxId(), request)) {
                 throw new IOException("Sandbox provider returned invalid or stale sandbox id: "
                         + (candidate == null ? "null" : candidate.sandboxId()));
             }
@@ -2795,6 +2871,15 @@ final class JiuwenBoxProviderSupport {
 
         private static boolean isUsableCandidate(String candidateId, String staleSandboxId) {
             return isNonBlank(candidateId) && !Objects.equals(candidateId, staleSandboxId);
+        }
+
+        private static boolean isAcceptablePublishedId(String candidateId, AcquireRequest request) {
+            if (isUsableCandidate(candidateId, request.staleSandboxId())) {
+                return true;
+            }
+            return request.isSameIdRecreationAllowed()
+                    && isNonBlank(candidateId)
+                    && Objects.equals(candidateId, request.staleSandboxId());
         }
 
         private static Exception rethrow(Throwable throwable) throws Exception {
