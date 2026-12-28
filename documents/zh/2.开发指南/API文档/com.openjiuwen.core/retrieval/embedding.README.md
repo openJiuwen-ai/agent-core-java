@@ -18,6 +18,7 @@
 - `Embedding` 统一定义查询向量化、批量文档向量化、维度查询与批次上限接口。
 - `HashEmbedding` 适合测试或无远程模型时使用，输出稳定且不依赖网络。
 - `APIEmbedding` 支持重试、批量并发、回调通知与多种响应格式解析。
+- `com.openjiuwen.retrieval.embedding.DashscopeEmbedding` 批量处理文档时，若传入的 `batchSize` 为零或负数，每批处理一条文档。
 - `OpenAIEmbedding` 在 `baseUrl` 尾部存在 `/embeddings` 时会自动规范化为基础地址，并支持 base64 float32 向量响应。
 - `VLLMEmbedding` 会把 `MultimodalDocument` 转换为 `extra_body.messages` 结构，再复用 OpenAI 兼容请求路径执行向量化。
 
