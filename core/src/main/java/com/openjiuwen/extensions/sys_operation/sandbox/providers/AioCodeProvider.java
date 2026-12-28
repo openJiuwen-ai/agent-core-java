@@ -117,6 +117,14 @@ public class AioCodeProvider extends BaseCodeProvider {
     /**
      * Blank code and unsupported languages produce one error chunk per subscription
      * without starting a sandbox command.
+     *
+     * @param code source code to execute
+     * @param language execution language, either python or javascript
+     * @param timeoutSeconds execution timeout in seconds
+     * @param environment environment variables for the command
+     * @param cwd working directory for the command
+     * @param options execution options, including force_file
+     * @return publisher of execution chunks or a single validation error chunk per subscriber
      */
     @Override
     public Flow.Publisher<ExecuteCodeStreamResult> executeCodeStream(
