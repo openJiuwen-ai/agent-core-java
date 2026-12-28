@@ -341,7 +341,7 @@ final class AioProviderSupport {
             if (started.compareAndSet(false, true)) {
                 try {
                     publisherThread.start();
-                } catch (RuntimeException error) {
+                } catch (IllegalThreadStateException | SecurityException error) {
                     publisher.closeExceptionally(error);
                 }
             }
