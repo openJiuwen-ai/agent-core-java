@@ -67,6 +67,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -909,6 +910,24 @@ final class JiuwenBoxProviderSupport {
                 Consumer<String> compensator,
                 boolean isExplicitPinLeader,
                 boolean isSameIdRecreationAllowed) throws Exception {
+            return acquireManaged(
+                    scope,
+                    staleSandboxId,
+                    creator,
+                    compensator,
+                    isExplicitPinLeader,
+                    isSameIdRecreationAllowed,
+                    Long.MAX_VALUE);
+        }
+
+        private String acquireManaged(
+                SandboxLifecycleProvider.GenerationScope scope,
+                String staleSandboxId,
+                JiuwenBoxScopeCoordinator.CheckedSupplier creator,
+                Consumer<String> compensator,
+                boolean isExplicitPinLeader,
+                boolean isSameIdRecreationAllowed,
+                long observedPublishEpoch) throws Exception {
             JiuwenBoxScopeCoordinator.AcquireRequest request = new JiuwenBoxScopeCoordinator.AcquireRequest(
                     scope,
                     scope,
@@ -920,7 +939,8 @@ final class JiuwenBoxProviderSupport {
                     this::publishManagedCandidate,
                     compensator,
                     this::deleteStaleSandboxBestEffort,
-                    isSameIdRecreationAllowed);
+                    isSameIdRecreationAllowed,
+                    observedPublishEpoch);
             String resolvedId = isExplicitPinLeader
                     ? coordinator.acquireExplicitPinOrCreate(request)
                     : coordinator.acquireOrCreate(request);
@@ -939,6 +959,15 @@ final class JiuwenBoxProviderSupport {
                 String staleSandboxId,
                 JiuwenBoxScopeCoordinator.CheckedSupplier creator,
                 boolean isSameIdRecreationAllowed) throws Exception {
+            return acquireDirect(sharedKey, staleSandboxId, creator, isSameIdRecreationAllowed, Long.MAX_VALUE);
+        }
+
+        private String acquireDirect(
+                String sharedKey,
+                String staleSandboxId,
+                JiuwenBoxScopeCoordinator.CheckedSupplier creator,
+                boolean isSameIdRecreationAllowed,
+                long observedPublishEpoch) throws Exception {
             String resolvedId = coordinator.acquireOrCreate(new JiuwenBoxScopeCoordinator.AcquireRequest(
                     sharedKey,
                     null,
@@ -950,7 +979,8 @@ final class JiuwenBoxProviderSupport {
                     candidate -> publishDirectCandidate(sharedKey, candidate),
                     this::compensateDeleteDynamicSandbox,
                     this::deleteStaleSandboxBestEffort,
-                    isSameIdRecreationAllowed));
+                    isSameIdRecreationAllowed,
+                    observedPublishEpoch));
             return adoptAndPublish(resolvedId);
         }
 
@@ -1072,6 +1102,7 @@ final class JiuwenBoxProviderSupport {
         }
 
         void ensureReady(String sandboxId) throws Exception {
+            long observedPublishEpoch = coordinator.currentPublishEpoch(createFlightKey());
             SandboxInfo info = describe(sandboxId);
             switch (info.phase()) {
                 case READY:
@@ -1088,7 +1119,7 @@ final class JiuwenBoxProviderSupport {
                 default:
                     // An externally deleted sandbox must self-heal: wait for it to disappear, then recreate.
                     awaitGone(sandboxId);
-                    awaitReady(recreateSandboxAfterLoss(sandboxId));
+                    awaitReady(recreateSandboxAfterLoss(sandboxId, observedPublishEpoch));
             }
         }
 
@@ -1191,6 +1222,7 @@ final class JiuwenBoxProviderSupport {
             String current = getSandboxId();
             Exception last = null;
             for (int attempt = 0; attempt <= maxRetries; attempt++) {
+                long observedPublishEpoch = coordinator.currentPublishEpoch(createFlightKey());
                 try {
                     ensureReady(current);
                     return operation.apply(current);
@@ -1206,7 +1238,7 @@ final class JiuwenBoxProviderSupport {
                     if (!isSandboxNotFoundError(exception)) {
                         throw exception;
                     }
-                    current = recreateSandboxAfterLoss(current);
+                    current = recreateSandboxAfterLoss(current, observedPublishEpoch);
                     // Dynamic recreation is ready/uploaded before publication; the next attempt
                     // revalidates an adopted pin without a second generation-fenced poll here.
                 }
@@ -1272,6 +1304,11 @@ final class JiuwenBoxProviderSupport {
         }
 
         String recreateSandboxAfterLoss(String staleSandboxId) throws Exception {
+            return recreateSandboxAfterLoss(
+                    staleSandboxId, coordinator.currentPublishEpoch(createFlightKey()));
+        }
+
+        String recreateSandboxAfterLoss(String staleSandboxId, long observedPublishEpoch) throws Exception {
             if (!isNonBlank(baseUrl())) {
                 throw new IllegalArgumentException("jiuwenbox provider requires endpoint.base_url");
             }
@@ -1290,12 +1327,17 @@ final class JiuwenBoxProviderSupport {
                         },
                         this::compensateDeleteDynamicSandbox,
                         isExplicitPinLeader,
-                        isSameIdRecreationAllowed);
+                        isSameIdRecreationAllowed,
+                        observedPublishEpoch);
             }
             return acquireDirect(sharedKey, staleSandboxId, () -> {
                 coordinator.invalidateDirectCacheIfMatch(sharedKey, staleSandboxId);
                 return resolveOrCreateForRecreate(staleSandboxId);
-            }, isSameIdRecreationAllowed);
+            }, isSameIdRecreationAllowed, observedPublishEpoch);
+        }
+
+        private Object createFlightKey() {
+            return managedContext != null ? managedContext.generationScope() : sharedScopeKey();
         }
 
         private JiuwenBoxScopeCoordinator.CreateCandidate resolveOrCreateForRecreate(String staleSandboxId)
@@ -2432,6 +2474,7 @@ final class JiuwenBoxProviderSupport {
         private final SlotTable<CreateFlight> createSlots = new SlotTable<>();
         private final SlotTable<TimeoutFlight> timeoutSlots = new SlotTable<>();
         private final ConcurrentHashMap<String, String> directSharedSandboxIds = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<Object, AtomicLong> publishEpochs = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<String, TimeoutConfig> appliedTimeouts = new ConcurrentHashMap<>();
 
         record CreateCandidate(String sandboxId, boolean isNewlyCreatedDynamicId) {
@@ -2448,7 +2491,8 @@ final class JiuwenBoxProviderSupport {
                 CheckedFunction<CreateCandidate, SandboxLifecycleProvider.PublishOutcome> publisher,
                 Consumer<String> lateCompensator,
                 Consumer<String> staleCleaner,
-                boolean isSameIdRecreationAllowed) {
+                boolean isSameIdRecreationAllowed,
+                long observedPublishEpoch) {
             AcquireRequest {
                 if (publicationMonitor != null) {
                     Objects.requireNonNull(scopeStillValid,
@@ -2478,7 +2522,35 @@ final class JiuwenBoxProviderSupport {
                         publisher,
                         lateCompensator,
                         staleCleaner,
-                        false);
+                        false,
+                        Long.MAX_VALUE);
+            }
+
+            AcquireRequest(
+                    Object flightKey,
+                    SandboxLifecycleProvider.GenerationScope publicationMonitor,
+                    String staleSandboxId,
+                    long waitBudgetMillis,
+                    BooleanSupplier scopeStillValid,
+                    Supplier<String> currentCacheReader,
+                    CheckedSupplier creatorAndUploader,
+                    CheckedFunction<CreateCandidate, SandboxLifecycleProvider.PublishOutcome> publisher,
+                    Consumer<String> lateCompensator,
+                    Consumer<String> staleCleaner,
+                    boolean isSameIdRecreationAllowed) {
+                this(
+                        flightKey,
+                        publicationMonitor,
+                        staleSandboxId,
+                        waitBudgetMillis,
+                        scopeStillValid,
+                        currentCacheReader,
+                        creatorAndUploader,
+                        publisher,
+                        lateCompensator,
+                        staleCleaner,
+                        isSameIdRecreationAllowed,
+                        Long.MAX_VALUE);
             }
         }
 
@@ -2566,7 +2638,7 @@ final class JiuwenBoxProviderSupport {
                     if (toWait == null) {
                         checkScopeStillValid(request);
                         String cached = request.currentCacheReader().get();
-                        if (isUsableCandidate(cached, request.staleSandboxId())) {
+                        if (isAcceptableCachedId(cached, request)) {
                             return AcquireAttempt.completed(cached);
                         }
                         myFlight = new CreateFlight(new CompletableFuture<>());
@@ -2587,7 +2659,7 @@ final class JiuwenBoxProviderSupport {
                 toWait = slot.inFlight;
                 if (toWait == null) {
                     String cached = request.currentCacheReader().get();
-                    if (isUsableCandidate(cached, request.staleSandboxId())) {
+                    if (isAcceptableCachedId(cached, request)) {
                         return AcquireAttempt.completed(cached);
                     }
                     myFlight = new CreateFlight(new CompletableFuture<>());
@@ -2686,6 +2758,7 @@ final class JiuwenBoxProviderSupport {
                     publishedId = failure == null ? result.publishedId() : null;
                 }
                 if (failure == null) {
+                    bumpPublishEpoch(request.flightKey());
                     return publishedId;
                 }
                 throw rethrow(failure);
@@ -2880,6 +2953,30 @@ final class JiuwenBoxProviderSupport {
             return request.isSameIdRecreationAllowed()
                     && isNonBlank(candidateId)
                     && Objects.equals(candidateId, request.staleSandboxId());
+        }
+
+        private boolean isAcceptableCachedId(String cachedId, AcquireRequest request) {
+            if (isUsableCandidate(cachedId, request.staleSandboxId())) {
+                return true;
+            }
+            // Same ID in cache may still be the dead pin observed at loss time. Accept it only
+            // after a later successful publish, which is the completed same-ID recreation.
+            return isAcceptablePublishedId(cachedId, request)
+                    && currentPublishEpoch(request.flightKey()) > request.observedPublishEpoch();
+        }
+
+        long currentPublishEpoch(Object flightKey) {
+            if (flightKey == null) {
+                return 0L;
+            }
+            AtomicLong epoch = publishEpochs.get(flightKey);
+            return epoch == null ? 0L : epoch.get();
+        }
+
+        private void bumpPublishEpoch(Object flightKey) {
+            if (flightKey != null) {
+                publishEpochs.computeIfAbsent(flightKey, key -> new AtomicLong()).incrementAndGet();
+            }
         }
 
         private static Exception rethrow(Throwable throwable) throws Exception {

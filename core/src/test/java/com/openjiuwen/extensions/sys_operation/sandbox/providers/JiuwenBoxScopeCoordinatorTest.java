@@ -1229,6 +1229,32 @@ class JiuwenBoxScopeCoordinatorTest {
     }
 
     @Test
+    void lateSameIdRecreateAdmitsRepublishedCacheWithoutSecondCreate() throws Exception {
+        String flightKey = "same-id-late-admit";
+        coordinator.putDirectSandboxId(flightKey, "pin-P");
+        AtomicInteger creates = new AtomicInteger();
+        long observedAtLoss = coordinator.currentPublishEpoch(flightKey);
+
+        String first = coordinator.acquireOrCreate(sameIdRecreateRequest(
+                flightKey, observedAtLoss, creates));
+        assertEquals("pin-P", first);
+        assertEquals(1, creates.get());
+        assertTrue(coordinator.currentPublishEpoch(flightKey) > observedAtLoss);
+
+        String late = coordinator.acquireOrCreate(sameIdRecreateRequest(
+                flightKey, observedAtLoss, creates));
+        assertEquals("pin-P", late);
+        assertEquals(1, creates.get(), "Late same-ID recreate must reuse the republished pin");
+
+        long observedAfterPublish = coordinator.currentPublishEpoch(flightKey);
+        String secondLoss = coordinator.acquireOrCreate(sameIdRecreateRequest(
+                flightKey, observedAfterPublish, creates));
+        assertEquals("pin-P", secondLoss);
+        assertEquals(2, creates.get(), "A later loss observation must recreate the dead cached pin");
+        assertEquals(0, coordinator.activeSlotCount());
+    }
+
+    @Test
     void staleCleanupCompletesBeforeWaitersWakeUpOnRecreate() throws Exception {
         String flightKey = "stale-before-wakeup";
         coordinator.putDirectSandboxId(flightKey, "old-1");
@@ -1563,6 +1589,29 @@ class JiuwenBoxScopeCoordinatorTest {
         active.set(true);
         coordinator.registerEvictionCleanup(ctx, null);
         assertNull(evictionCleanup(scope), "Active null registration must clear the prior hook");
+    }
+
+    private JiuwenBoxScopeCoordinator.AcquireRequest sameIdRecreateRequest(
+            String flightKey, long observedPublishEpoch, AtomicInteger creates) {
+        return new JiuwenBoxScopeCoordinator.AcquireRequest(
+                flightKey,
+                null,
+                "pin-P",
+                5_000L,
+                null,
+                () -> coordinator.getDirectSandboxId(flightKey),
+                () -> {
+                    creates.incrementAndGet();
+                    return new JiuwenBoxScopeCoordinator.CreateCandidate("pin-P", true);
+                },
+                candidate -> {
+                    coordinator.putDirectSandboxId(flightKey, candidate.sandboxId());
+                    return SandboxLifecycleProvider.PublishOutcome.COMMITTED;
+                },
+                null,
+                null,
+                true,
+                observedPublishEpoch);
     }
 
     private static SandboxLifecycleProvider.ManagedSandboxCoordinator managedCoordinator(

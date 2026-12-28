@@ -206,6 +206,48 @@ class JiuwenBoxPinnedSandboxRecreateTest {
     }
 
     @Test
+    void concurrentPinnedRecreateAfterLossCreatesOnce() throws Exception {
+        try (ContractServer server = new ContractServer()) {
+            String pinnedId = "concurrent-recreate-pin";
+            SandboxGateway gateway = new SandboxGateway();
+            SandboxGatewayConfig config = pinnedGatewayConfig(server.baseUrl(), pinnedId);
+            String isolationKey = "session:pinned:recreate";
+
+            GatewayResponse first = gateway.handleRequest(config, shellRequest(isolationKey)).join();
+            ExecuteCmdResult firstResult = (ExecuteCmdResult) first.data();
+            assertEquals(StatusCode.SUCCESS.getCode(), firstResult.getCode(), firstResult.getMessage());
+            assertEquals(1, server.createCount.get());
+            server.existingIds.remove(pinnedId);
+
+            int workers = 8;
+            ExecutorService executor = Executors.newFixedThreadPool(workers);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<ExecuteCmdResult>> futures = new ArrayList<>();
+            try {
+                for (int index = 0; index < workers; index++) {
+                    futures.add(executor.submit(() -> {
+                        start.await(5, TimeUnit.SECONDS);
+                        GatewayResponse response = gateway.handleRequest(
+                                config, shellRequest(isolationKey)).join();
+                        return (ExecuteCmdResult) response.data();
+                    }));
+                }
+                start.countDown();
+                for (Future<ExecuteCmdResult> future : futures) {
+                    ExecuteCmdResult result = future.get(10, TimeUnit.SECONDS);
+                    assertEquals(StatusCode.SUCCESS.getCode(), result.getCode(), result.getMessage());
+                }
+            } finally {
+                executor.shutdownNow();
+            }
+            assertEquals(2, server.createCount.get());
+            assertEquals(List.of(pinnedId, pinnedId), server.createdIds);
+            assertFalse(server.deletedIds.contains(pinnedId));
+            gateway.releaseSandbox(isolationKey, "delete").join();
+        }
+    }
+
+    @Test
     void dynamicRecreateStillRejectsReturnedStaleId() throws Exception {
         try (ContractServer server = new ContractServer()) {
             server.forcedCreateId = "stale-dynamic";
@@ -370,7 +412,10 @@ class JiuwenBoxPinnedSandboxRecreateTest {
                     : requested == null || requested.isBlank()
                     ? "generated-" + generated.incrementAndGet()
                     : requested;
-            existingIds.add(createdId);
+            if (!existingIds.add(createdId)) {
+                write(exchange, 409, "{\"error\":\"sandbox id already exists\"}");
+                return;
+            }
             createdIds.add(createdId);
             createCount.incrementAndGet();
             write(exchange, 201, "{\"id\":\"" + createdId + "\",\"phase\":\"ready\",\"runtime\":\"process\"}");
