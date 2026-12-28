@@ -172,20 +172,22 @@ public class InMemoryCheckpointer extends Checkpointer {
     @Override
     public void postAgentExecute(BaseSession session) {
         String tid = tenantAwareSessionId(session.sessionId());
-        try {
-            AgentStorage agentStorage = agentStores.get(tid);
-            if (agentStorage == null) {
-                // 收尾时存储缺失（显式释放或策略淘汰）：重建空存储保存——宁可丢历史 checkpoint，
-                // 也不让执行线程抛未捕获异常
-                LOGGER.warn("checkpointer agent store missing at post execute, recreating: sessionId={}",
-                        session.sessionId());
-                agentStorage = agentStores.computeIfAbsent(tid, ignored -> new AgentStorage());
-            }
-            touchSession(tid);
-            agentStorage.save(session);
-        } finally {
-            unpinSession(tid);
+        AgentStorage agentStorage = agentStores.get(tid);
+        if (agentStorage == null) {
+            // 存储缺失（显式释放或策略淘汰）：重建空存储保存——宁可丢历史 checkpoint，
+            // 也不让执行线程抛未捕获异常
+            LOGGER.warn("checkpointer agent store missing at post execute, recreating: sessionId={}",
+                    session.sessionId());
+            agentStorage = agentStores.computeIfAbsent(tid, ignored -> new AgentStorage());
         }
+        // 这里不解钉：step 边界的中途持久化也走本方法，解钉会让在途会话提前失去保护
+        touchSession(tid);
+        agentStorage.save(session);
+    }
+
+    @Override
+    public void agentExecutionFinished(BaseSession session) {
+        unpinSession(tenantAwareSessionId(session.sessionId()));
     }
 
     @Override

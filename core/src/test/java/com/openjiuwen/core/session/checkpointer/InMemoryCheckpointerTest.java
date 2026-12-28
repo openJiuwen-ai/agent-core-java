@@ -224,6 +224,7 @@ class InMemoryCheckpointerTest {
         TestSession session1 = TestSession.agent("session-1", "agent-1", new AgentStateCollection());
         checkpointer.preAgentExecute(session1, null);
         checkpointer.postAgentExecute(session1);
+        checkpointer.agentExecutionFinished(session1);
         assertTrue(checkpointer.sessionExists("session-1"));
 
         now.set(1_000_000L + 60_001L);
@@ -243,6 +244,7 @@ class InMemoryCheckpointerTest {
             TestSession session = TestSession.agent(sessionId, sessionId, new AgentStateCollection());
             checkpointer.preAgentExecute(session, null);
             checkpointer.postAgentExecute(session);
+            checkpointer.agentExecutionFinished(session);
         }
         now.set(1_000_000L + 1L);
         checkpointer.preAgentExecute(TestSession.agent("session-3", "agent-3", new AgentStateCollection()), null);
@@ -260,10 +262,13 @@ class InMemoryCheckpointerTest {
 
         TestSession inFlight = TestSession.agent("session-inflight", "agent-1", new AgentStateCollection());
         checkpointer.preAgentExecute(inFlight, null);
+        // 中途 step 边界也走 postAgentExecute：不得因此解钉
+        checkpointer.postAgentExecute(inFlight);
         for (String sessionId : List.of("session-2", "session-3")) {
             TestSession session = TestSession.agent(sessionId, sessionId, new AgentStateCollection());
             checkpointer.preAgentExecute(session, null);
             checkpointer.postAgentExecute(session);
+            checkpointer.agentExecutionFinished(session);
             now.incrementAndGet();
         }
         checkpointer.cleanUpRegistry();
@@ -271,6 +276,28 @@ class InMemoryCheckpointerTest {
         assertTrue(checkpointer.sessionExists("session-inflight"));
         assertDoesNotThrow(() -> checkpointer.postAgentExecute(inFlight));
         assertTrue(checkpointer.sessionExists("session-inflight"));
+        checkpointer.agentExecutionFinished(inFlight);
+    }
+
+    @Test
+    void finishedSessionBecomesEvictableAgain() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        InMemoryCheckpointer checkpointer = new InMemoryCheckpointer(0, 2, now::get);
+
+        TestSession done = TestSession.agent("session-done", "agent-1", new AgentStateCollection());
+        checkpointer.preAgentExecute(done, null);
+        checkpointer.postAgentExecute(done);
+        checkpointer.agentExecutionFinished(done);
+        for (String sessionId : List.of("session-2", "session-3")) {
+            TestSession session = TestSession.agent(sessionId, sessionId, new AgentStateCollection());
+            checkpointer.preAgentExecute(session, null);
+            checkpointer.postAgentExecute(session);
+            checkpointer.agentExecutionFinished(session);
+            now.incrementAndGet();
+        }
+        checkpointer.cleanUpRegistry();
+
+        assertFalse(checkpointer.sessionExists("session-done"));
     }
 
     @Test

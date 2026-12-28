@@ -46,6 +46,7 @@ class InMemoryCheckpointerProviderConfTest {
         for (int i = 1; i <= 7; i++) {
             checkpointer.preAgentExecute(new ConfTestSession("session-" + i), null);
             checkpointer.postAgentExecute(new ConfTestSession("session-" + i));
+            checkpointer.agentExecutionFinished(new ConfTestSession("session-" + i));
         }
         assertFalse(checkpointer.sessionExists("session-1"));
         assertFalse(checkpointer.sessionExists("session-2"));

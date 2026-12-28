@@ -361,6 +361,18 @@ public abstract class Checkpointer implements AutoCloseable {
     }
 
     /**
+     * Marks the end of one agent execution for a session. Mid-execution step boundaries also go
+     * through {@link #postAgentExecute}, so backends that protect in-flight sessions must release
+     * that protection here instead; the default is a no-op.
+     *
+     * @param session session whose execution finished
+     * @since 0.1.19
+     */
+    public void agentExecutionFinished(BaseSession session) {
+        // 默认无操作：只有需要在途保护的实现覆盖
+    }
+
+    /**
      * Persist a completed step boundary: writes the cursor into the session
      * state under {@link StepCursor#STATE_KEY} and flushes the full snapshot
      * through the regular agent-state save, keeping cursor and state in the
