@@ -28,6 +28,11 @@ public class A2AClient implements AutoCloseable {
     private final boolean polling;
     private final A2AClientTransport client;
 
+    /**
+     * Consulted before a call reaches the transport; permits everything until a host installs a policy.
+     */
+    private volatile A2AOutboundPolicy outboundPolicy = A2AOutboundPolicy.ALLOW_ALL;
+
     public A2AClient() {
         this(null, false);
     }
@@ -66,13 +71,41 @@ public class A2AClient implements AutoCloseable {
             config.setHttpClient(httpClient);
             config.setAuthHeaders(authHeaders == null ? Map.of() : Map.copyOf(authHeaders));
             this.client = Objects.requireNonNull(factory, "factory").create(config, card);
-        } catch (Exception exception) {
+        } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException exception) {
             throw new RuntimeException("Failed to create A2A client: " + exception.getMessage(), exception);
         }
     }
 
     public Object getCard() {
         return card;
+    }
+
+    /**
+     * Installs the policy that decides whether an outbound call may leave this process.
+     *
+     * @param policy the policy, or {@code null} to permit every call
+     * @return this client
+     * @since 0.1.19
+     */
+    public A2AClient setOutboundPolicy(A2AOutboundPolicy policy) {
+        this.outboundPolicy = policy == null ? A2AOutboundPolicy.ALLOW_ALL : policy;
+        return this;
+    }
+
+    /**
+     * Returns the installed outbound policy.
+     *
+     * @return the installed outbound policy
+     */
+    public A2AOutboundPolicy getOutboundPolicy() {
+        return outboundPolicy;
+    }
+
+    private void requirePermitted(String operation) {
+        if (!outboundPolicy.permits(operation, card)) {
+            // The call stops here: nothing reaches the transport.
+            throw new A2AAccessDeniedException(operation, null);
+        }
     }
 
     public boolean isPolling() {
@@ -84,6 +117,7 @@ public class A2AClient implements AutoCloseable {
     }
 
     public A2AEventStream sendMessage(SendMessageRequest request) {
+        requirePermitted(A2AOutboundPolicy.OPERATION_SEND);
         return client.sendMessage(request);
     }
 
@@ -96,14 +130,42 @@ public class A2AClient implements AutoCloseable {
         String sessionId = resolveSessionId(inputs);
         A2AEventStream eventStream = sendMessage(request);
         try {
-            if (eventStream.hasNext()) {
-                AgentResult result = A2ATransformer.fromA2aResponse(eventStream.next());
-                return CompletableFuture.completedFuture(withSessionId(result, sessionId));
+            // The answer of a remote agent is every event of its stream, merged into one result.
+            AgentResult aggregate = new AgentResult();
+            while (eventStream.hasNext()) {
+                aggregate = mergeAgentResults(aggregate, A2ATransformer.fromA2aResponse(eventStream.next()));
             }
-            return CompletableFuture.completedFuture(withSessionId(new AgentResult(), sessionId));
+            return CompletableFuture.completedFuture(withSessionId(aggregate, sessionId));
         } finally {
             closeStream(eventStream);
         }
+    }
+
+    /**
+     * Merges one event of a remote agent into the result collected so far, the way Python's
+     * {@code A2AClient._merge_agent_results} does.
+     *
+     * @param base the result collected so far
+     * @param update the result of the event
+     * @return a result with the artifacts of both, the metadata of both, and what the event names
+     */
+    static AgentResult mergeAgentResults(AgentResult base, AgentResult update) {
+        var artifacts = new ArrayList<>(base.getArtifacts() == null ? List.of() : base.getArtifacts());
+        if (update.getArtifacts() != null) {
+            artifacts.addAll(update.getArtifacts());
+        }
+        Map<String, Object> metadata = new java.util.LinkedHashMap<>(
+                base.getMetadata() == null ? Map.of() : base.getMetadata());
+        if (update.getMetadata() != null) {
+            metadata.putAll(update.getMetadata());
+        }
+        AgentResult merged = new AgentResult();
+        merged.setTaskId(update.getTaskId() != null ? update.getTaskId() : base.getTaskId());
+        merged.setSessionId(update.getSessionId() != null ? update.getSessionId() : base.getSessionId());
+        merged.setStatus(update.getStatus() != null ? update.getStatus() : base.getStatus());
+        merged.setArtifacts(artifacts);
+        merged.setMetadata(metadata);
+        return merged;
     }
 
     public Iterable<AgentResult> stream(Map<String, Object> inputs) {
@@ -145,6 +207,7 @@ public class A2AClient implements AutoCloseable {
     }
 
     public CompletionStage<AgentResult> cancelTask(String taskId, String tenant) {
+        requirePermitted(A2AOutboundPolicy.OPERATION_CANCEL);
         CancelTaskRequest request = new CancelTaskRequest(taskId);
         if (tenant != null) {
             request.setTenant(tenant);
@@ -311,7 +374,7 @@ public class A2AClient implements AutoCloseable {
     private static final class DefaultClientFactory implements A2AClientFactory {
         @Override
         public A2AClientTransport create(ClientConfig config, Object card) {
-            throw new UnsupportedOperationException("A2A Java SDK client factory is not configured");
+            return new JsonRpcA2aClientFactory().create(config, card);
         }
     }
 }

@@ -62,7 +62,7 @@ class A2AClientTest {
     }
 
     @Test
-    void invokeReturnsFirstEventOnlyAndClosesStreamWithConversationId() {
+    void invokeMergesEveryEventOfTheStreamAndClosesIt() {
         RecordingTransport transport = new RecordingTransport(List.of(
                 response("task-1", "remote-1", "first"),
                 response("task-2", "remote-2", "second")));
@@ -72,16 +72,18 @@ class A2AClientTest {
                 .toCompletableFuture()
                 .join();
 
-        assertThat(result.getTaskId()).isEqualTo("task-1");
+        // As in Python: the event names the task, and the artifacts of every event are kept.
+        assertThat(result.getTaskId()).isEqualTo("task-2");
         assertThat(result.getSessionId()).isEqualTo("local-session");
-        assertThat(result.getArtifacts().get(0).getParts().get(0).getText()).isEqualTo("first");
+        assertThat(result.getArtifacts()).extracting(artifact -> artifact.getParts().get(0).getText())
+                .containsExactly("first", "second");
         assertThat(transport.lastRequest.getMessage().getContextId()).isEqualTo("local-session");
         assertThat(transport.lastStream.closed).isTrue();
-        assertThat(transport.lastStream.nextCount).isEqualTo(1);
+        assertThat(transport.lastStream.nextCount).isEqualTo(2);
     }
 
     @Test
-    void invokeWithPollingEnabledStillReturnsFirstEventOnly() {
+    void invokeWithPollingEnabledMergesTheStatusUpdateAndTheFinalResult() {
         RecordingTransport transport = new RecordingTransport(List.of(
                 statusUpdateResponse("sdk-task-3", "sdk-context-3", A2aTaskState.TASK_STATE_WORKING),
                 response("sdk-task-3", "sdk-context-3", "final result")));
@@ -94,10 +96,12 @@ class A2AClientTest {
         assertThat(client.isPolling()).isTrue();
         assertThat(result.getTaskId()).isEqualTo("sdk-task-3");
         assertThat(result.getSessionId()).isEqualTo("conv-invoke-2");
-        assertThat(result.getStatus()).isEqualTo(TaskStatus.WORKING);
-        assertThat(result.getArtifacts()).isEmpty();
+        // The final event carries its own status, which replaces the working status read before it.
+        assertThat(result.getStatus()).isEqualTo(TaskStatus.COMPLETED);
+        assertThat(result.getArtifacts()).extracting(artifact -> artifact.getParts().get(0).getText())
+                .containsExactly("final result");
         assertThat(transport.lastStream.closed).isTrue();
-        assertThat(transport.lastStream.nextCount).isEqualTo(1);
+        assertThat(transport.lastStream.nextCount).isEqualTo(2);
     }
 
     @Test

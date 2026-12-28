@@ -86,7 +86,7 @@ class RunnerA2AInteropMissingTest {
                 .toCompletableFuture()
                 .join());
 
-        assertInvokeSubmitted(invokeResult, "conv-1");
+        assertInvokeCompleted(invokeResult, serverId, "hello a2a", "conv-1");
 
         Iterator<Object> iterator = Runner.runAgentStreaming(
                         remoteAgentId,
@@ -113,7 +113,7 @@ class RunnerA2AInteropMissingTest {
                 .toCompletableFuture()
                 .join());
 
-        assertInvokeSubmitted(invokeResult, "conv-3");
+        assertInvokeCompleted(invokeResult, serverId, "hello third-party", "conv-3");
 
         Iterator<Object> iterator = Runner.runAgentStreaming(
                         remoteAgentId,
@@ -240,11 +240,14 @@ class RunnerA2AInteropMissingTest {
         return result;
     }
 
-    private static void assertInvokeSubmitted(Map<String, Object> result, String sessionId) {
-        assertThat(result).containsEntry("status", "submitted").containsEntry("sessionId", sessionId);
-        assertThat(result.get("task_id")).isInstanceOf(String.class);
-        assertThat((String) result.get("task_id")).isNotBlank().isNotEqualTo(sessionId);
-        assertThat((List<?>) result.getOrDefault("artifacts", List.of())).isEmpty();
+    private static void assertInvokeCompleted(Map<String, Object> result, String serverId, String query,
+                                              String sessionId) {
+        ResultSnapshot snapshot = ResultSnapshot.from(result);
+        assertThat(snapshot.status()).isEqualTo(TaskStatus.COMPLETED);
+        assertThat(snapshot.taskId()).isNotBlank().isNotEqualTo(sessionId);
+        assertThat(snapshot.sessionId()).isEqualTo(sessionId);
+        assertThat(snapshot.artifactTexts())
+                .anySatisfy(text -> assertThat(text).contains(serverId).contains(query));
     }
 
     private static void assertStreamResult(List<?> chunks, String serverId, String query, String sessionId) {
