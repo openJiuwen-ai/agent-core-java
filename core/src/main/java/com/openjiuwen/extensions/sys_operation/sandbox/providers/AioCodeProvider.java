@@ -114,6 +114,10 @@ public class AioCodeProvider extends BaseCodeProvider {
         }, IO_EXECUTOR);
     }
 
+    /**
+     * Blank code and unsupported languages produce one error chunk per subscription
+     * without starting a sandbox command.
+     */
     @Override
     public Flow.Publisher<ExecuteCodeStreamResult> executeCodeStream(
             String code,
@@ -122,26 +126,14 @@ public class AioCodeProvider extends BaseCodeProvider {
             Map<String, String> environment,
             String cwd,
             Map<String, Object> options) {
+        if (code == null || code.isBlank()) {
+            return validationError("code can not be empty");
+        }
+        if (!"python".equals(language) && !"javascript".equals(language)) {
+            return validationError(language + " is not supported");
+        }
         SubmissionPublisher<ExecuteCodeStreamResult> publisher = new SubmissionPublisher<>();
         Thread streamThread = OpenJiuwenExecutors.newThread(() -> {
-            if (code == null || code.isBlank()) {
-                publisher.submit(AioProviderSupport.buildCodeErrorResult(
-                        "execute_code_stream",
-                        "code can not be empty",
-                        ExecuteCodeStreamResult.class,
-                        ExecuteCodeChunkData.builder().chunkIndex(0).exitCode(-1).build()));
-                publisher.close();
-                return;
-            }
-            if (!"python".equals(language) && !"javascript".equals(language)) {
-                publisher.submit(AioProviderSupport.buildCodeErrorResult(
-                        "execute_code_stream",
-                        language + " is not supported",
-                        ExecuteCodeStreamResult.class,
-                        ExecuteCodeChunkData.builder().chunkIndex(0).exitCode(-1).build()));
-                publisher.close();
-                return;
-            }
             boolean forceFile = options != null && Boolean.TRUE.equals(options.get("force_file"));
             String command = buildCodeCommand(code, language, forceFile);
             if (command == null) {
@@ -219,6 +211,19 @@ public class AioCodeProvider extends BaseCodeProvider {
         }, "aio-code-provider-stream", true);
         streamThread.start();
         return publisher;
+    }
+
+    private static Flow.Publisher<ExecuteCodeStreamResult> validationError(String message) {
+        return subscriber -> {
+            try (SubmissionPublisher<ExecuteCodeStreamResult> publisher = new SubmissionPublisher<>()) {
+                publisher.subscribe(subscriber);
+                publisher.submit(AioProviderSupport.buildCodeErrorResult(
+                        "execute_code_stream",
+                        message,
+                        ExecuteCodeStreamResult.class,
+                        ExecuteCodeChunkData.builder().chunkIndex(0).exitCode(-1).build()));
+            }
+        };
     }
 
     static String buildCodeCommand(String code, String language, boolean forceFile) {
