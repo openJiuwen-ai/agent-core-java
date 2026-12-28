@@ -486,7 +486,7 @@ public final class SysOperationToolAdapter {
         String mode = stringInput(inputs, "mode");
         StringBuilder text = new StringBuilder();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        boolean binary = false;
+        boolean isBinary = false;
         int code = StatusCode.SUCCESS.getCode();
         String message = StatusCode.SUCCESS.getErrmsg();
         for (Object chunk : chunks) {
@@ -509,7 +509,7 @@ public final class SysOperationToolAdapter {
             }
             Object content = data.getChunkContent();
             if (content instanceof byte[] chunkBytes) {
-                binary = true;
+                isBinary = true;
                 bytes.writeBytes(chunkBytes);
             } else if (content != null) {
                 text.append(content);
@@ -521,7 +521,7 @@ public final class SysOperationToolAdapter {
         result.setData(ReadFileData.builder()
                 .path(path)
                 .mode(mode)
-                .content(binary ? bytes.toByteArray() : text.toString())
+                .content(isBinary ? bytes.toByteArray() : text.toString())
                 .build());
         return result;
     }
