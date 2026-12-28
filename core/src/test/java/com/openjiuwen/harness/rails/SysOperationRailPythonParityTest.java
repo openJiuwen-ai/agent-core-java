@@ -78,6 +78,62 @@ class SysOperationRailPythonParityTest {
         });
     }
 
+    @Test
+    void sysOperationRailIsolatesToolInstancesOfAgentsSharingCardId() {
+        Runner.start().toCompletableFuture().join();
+        String cardId = "test_sys_operation_rail_shared_card";
+        SysOperationCard card = new SysOperationCard(cardId, OperationMode.LOCAL, new LocalWorkConfig());
+        Runner.resourceMgr().addSysOperation(card);
+        SysOperation sysOperation = Runner.resourceMgr().getSysOperation(card.getId());
+        SysOperationRail firstRail = new SysOperationRail();
+        SysOperationRail secondRail = new SysOperationRail();
+        firstRail.setSysOperation(sysOperation);
+        secondRail.setSysOperation(sysOperation);
+        DeepAgent first = configuredAgent("harness-deep-agent", true);
+        DeepAgent second = configuredAgent("harness-deep-agent", true);
+
+        try {
+            firstRail.init(first);
+            secondRail.init(second);
+            Set<String> firstIds = toolIds(firstRail);
+            Set<String> secondIds = toolIds(secondRail);
+            assertThat(firstIds).isNotEmpty().doesNotContainAnyElementsOf(secondIds);
+            for (String id : secondIds) {
+                assertThat(Runner.resourceMgr().getTool(id)).as("second agent tool %s", id).isNotNull();
+            }
+
+            firstRail.uninit(first);
+
+            for (String id : secondIds) {
+                assertThat(Runner.resourceMgr().getTool(id)).as("surviving tool %s", id).isNotNull();
+            }
+            for (String id : firstIds) {
+                assertThat(Runner.resourceMgr().getTool(id)).as("removed tool %s", id).isNull();
+            }
+        } finally {
+            firstRail.uninit(first);
+            secondRail.uninit(second);
+            Runner.resourceMgr().removeSysOperation(cardId);
+            Runner.stop().toCompletableFuture().join();
+        }
+    }
+
+    private DeepAgent configuredAgent(String cardId, boolean enableReadImageMultimodal) {
+        DeepAgent agent = new DeepAgent(new AgentCard(cardId, cardId, "test agent"));
+        DeepAgentConfig config = new DeepAgentConfig();
+        config.setLanguage("en");
+        config.setWorkspace(workspace.toString());
+        config.setEnableReadImageMultimodal(enableReadImageMultimodal);
+        agent.configure(config);
+        return agent;
+    }
+
+    private static Set<String> toolIds(SysOperationRail rail) {
+        return rail.getTools().stream()
+                .map(tool -> tool.getCard().getId())
+                .collect(Collectors.toSet());
+    }
+
     private void withRail(String cardId, SysOperationRail rail, boolean enableReadImageMultimodal, RailAssertion assertion) {
         Runner.start().toCompletableFuture().join();
         SysOperationCard card = new SysOperationCard(cardId, OperationMode.LOCAL, new LocalWorkConfig());

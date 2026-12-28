@@ -85,29 +85,33 @@ public class SysOperationRail extends DeepAgentRail {
 
         String workspaceRoot = resolveWorkspaceRoot(agent);
         boolean readImageMultimodal = resolveReadImageMultimodal(agent);
-        String agentId = agent != null && agent.deepConfig() != null && agent.deepConfig().getSkillSandbox() != null
-                ? UUID.randomUUID().toString() : resolveAgentId(agent);
+        // Core's resource manager is process-global and several DeepAgents of the same card (for example
+        // concurrent AgentServer turns or cron runs) may be alive at once. Give every rail init its own tool
+        // ids so one agent's init/uninit never rebinds or removes another agent's tool instances.
+        String agentId = resolveAgentId(agent);
+        String toolIdScope = (agentId == null || agentId.isBlank() ? "" : agentId + "-")
+                + UUID.randomUUID().toString().replace("-", "");
         java.util.function.Supplier<SysOperation> sandboxTarget = sandboxTarget(agent);
         addTool(new FilesystemTools.ReadFileTool(workspaceRoot, readImageMultimodal, sandboxTarget),
-                "read_file", "ReadFileTool", agentId);
+                "read_file", "ReadFileTool", toolIdScope);
         if (!readOnly) {
             addTool(new FilesystemTools.WriteFileTool(workspaceRoot, sandboxTarget),
-                    "write_file", "WriteFileTool", agentId);
+                    "write_file", "WriteFileTool", toolIdScope);
             addTool(new FilesystemTools.EditFileTool(workspaceRoot, sandboxTarget),
-                    "edit_file", "EditFileTool", agentId);
+                    "edit_file", "EditFileTool", toolIdScope);
         }
-        addTool(new FilesystemTools.GlobTool(workspaceRoot, sandboxTarget), "glob", "GlobTool", agentId);
+        addTool(new FilesystemTools.GlobTool(workspaceRoot, sandboxTarget), "glob", "GlobTool", toolIdScope);
         addTool(new FilesystemTools.ListDirTool(workspaceRoot, sandboxTarget),
-                "list_files", "ListDirTool", agentId);
-        addTool(new FilesystemTools.GrepTool(workspaceRoot, sandboxTarget), "grep", "GrepTool", agentId);
+                "list_files", "ListDirTool", toolIdScope);
+        addTool(new FilesystemTools.GrepTool(workspaceRoot, sandboxTarget), "grep", "GrepTool", toolIdScope);
         SysOperation operation = typedSysOperation();
-        addTool(new BashTool(operation, PermissionMode.AUTO, sandboxTarget), "bash", "BashTool", agentId);
+        addTool(new BashTool(operation, PermissionMode.AUTO, sandboxTarget), "bash", "BashTool", toolIdScope);
         if (isWindows()) {
-            addTool(new PowerShellTool(operation, sandboxTarget), "powershell", "PowerShellTool", agentId);
+            addTool(new PowerShellTool(operation, sandboxTarget), "powershell", "PowerShellTool", toolIdScope);
         }
         if (withCodeTool && !readOnly) {
             addTool(new CodeTool(operation == null ? null : operationBackedCodeExecutor(operation)),
-                    "code", "CodeTool", agentId);
+                    "code", "CodeTool", toolIdScope);
         }
 
         // Tool ids are agent-scoped, so remove stale registrations before adding current instances.
