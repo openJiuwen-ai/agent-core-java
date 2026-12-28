@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -220,7 +221,9 @@ class InMemoryCheckpointerTest {
         AtomicLong now = new AtomicLong(1_000_000L);
         InMemoryCheckpointer checkpointer = new InMemoryCheckpointer(60_000L, 0, now::get);
 
-        checkpointer.preAgentExecute(TestSession.agent("session-1", "agent-1", new AgentStateCollection()), null);
+        TestSession session1 = TestSession.agent("session-1", "agent-1", new AgentStateCollection());
+        checkpointer.preAgentExecute(session1, null);
+        checkpointer.postAgentExecute(session1);
         assertTrue(checkpointer.sessionExists("session-1"));
 
         now.set(1_000_000L + 60_001L);
@@ -237,7 +240,9 @@ class InMemoryCheckpointerTest {
         InMemoryCheckpointer checkpointer = new InMemoryCheckpointer(0, 2, now::get);
 
         for (String sessionId : List.of("session-1", "session-2")) {
-            checkpointer.preAgentExecute(TestSession.agent(sessionId, sessionId, new AgentStateCollection()), null);
+            TestSession session = TestSession.agent(sessionId, sessionId, new AgentStateCollection());
+            checkpointer.preAgentExecute(session, null);
+            checkpointer.postAgentExecute(session);
         }
         now.set(1_000_000L + 1L);
         checkpointer.preAgentExecute(TestSession.agent("session-3", "agent-3", new AgentStateCollection()), null);
@@ -246,6 +251,37 @@ class InMemoryCheckpointerTest {
         assertFalse(checkpointer.sessionExists("session-1"));
         assertTrue(checkpointer.sessionExists("session-2"));
         assertTrue(checkpointer.sessionExists("session-3"));
+    }
+
+    @Test
+    void inFlightSessionIsNotEvictedByCapacityPolicy() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        InMemoryCheckpointer checkpointer = new InMemoryCheckpointer(0, 2, now::get);
+
+        TestSession inFlight = TestSession.agent("session-inflight", "agent-1", new AgentStateCollection());
+        checkpointer.preAgentExecute(inFlight, null);
+        for (String sessionId : List.of("session-2", "session-3")) {
+            TestSession session = TestSession.agent(sessionId, sessionId, new AgentStateCollection());
+            checkpointer.preAgentExecute(session, null);
+            checkpointer.postAgentExecute(session);
+            now.incrementAndGet();
+        }
+        checkpointer.cleanUpRegistry();
+
+        assertTrue(checkpointer.sessionExists("session-inflight"));
+        assertDoesNotThrow(() -> checkpointer.postAgentExecute(inFlight));
+        assertTrue(checkpointer.sessionExists("session-inflight"));
+    }
+
+    @Test
+    void postAgentExecuteRecreatesMissingStoreInsteadOfThrowing() {
+        InMemoryCheckpointer checkpointer = new InMemoryCheckpointer();
+        TestSession session = TestSession.agent("session-missing", "agent-1", new AgentStateCollection());
+        checkpointer.preAgentExecute(session, null);
+        checkpointer.release("session-missing");
+
+        assertDoesNotThrow(() -> checkpointer.postAgentExecute(session));
+        assertTrue(checkpointer.sessionExists("session-missing"));
     }
 
     @Test

@@ -29,6 +29,9 @@ import com.openjiuwen.core.session.state.AgentStateCollection;
 import com.openjiuwen.core.session.state.SessionStateAccess;
 import com.openjiuwen.core.session.state.WorkflowCommitState;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -59,6 +62,7 @@ import java.util.function.LongSupplier;
  * {@code openjiuwen/core/session/checkpointer/inmemory.py}.</p>
  */
 public class InMemoryCheckpointer extends Checkpointer {
+    private static final Logger LOGGER = LoggerFactory.getLogger(InMemoryCheckpointer.class);
 
     /** Default TTL in milliseconds: 7 days, aligned with the Redis checkpointer default. */
     static final long DEFAULT_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000;
@@ -71,6 +75,7 @@ public class InMemoryCheckpointer extends Checkpointer {
     private final Map<String, WorkflowStorage> workflowStores = new ConcurrentHashMap<>();
     private final Store graphStore = new InMemoryStore();
     private final Map<String, Set<String>> sessionToWorkflowIds = new ConcurrentHashMap<>();
+    private final Map<String, Integer> inFlightSessions = new ConcurrentHashMap<>();
 
     private final long ttlMillis;
     private final int maxSessions;
@@ -137,42 +142,50 @@ public class InMemoryCheckpointer extends Checkpointer {
         if (inputs != null && session.state() != null) {
             session.state().update(mapOf(Constant.INTERACTIVE_INPUT, new ArrayList<>(List.of(inputs))));
         }
+        // 装配成功后钉住：执行期间不得被 TTL / 容量策略回收
+        pinSession(sessionId);
     }
 
     @Override
     public void interruptAgentExecute(BaseSession session) {
-        AgentStorage agentStorage = agentStores.get(tenantAwareSessionId(session.sessionId()));
-        if (agentStorage == null) {
-            throw ErrorHelper.buildError(
-                    StatusCode.CHECKPOINTER_INTERRUPT_AGENT_ERROR,
-                    "session_id",
-                    session.sessionId(),
-                    "agent",
-                    agentId(session),
-                    "reason",
-                    "agent store not found"
-            );
+        String tid = tenantAwareSessionId(session.sessionId());
+        try {
+            AgentStorage agentStorage = agentStores.get(tid);
+            if (agentStorage == null) {
+                throw ErrorHelper.buildError(
+                        StatusCode.CHECKPOINTER_INTERRUPT_AGENT_ERROR,
+                        "session_id",
+                        session.sessionId(),
+                        "agent",
+                        agentId(session),
+                        "reason",
+                        "agent store not found"
+                );
+            }
+            touchSession(tid);
+            agentStorage.save(session);
+        } finally {
+            unpinSession(tid);
         }
-        touchSession(tenantAwareSessionId(session.sessionId()));
-        agentStorage.save(session);
     }
 
     @Override
     public void postAgentExecute(BaseSession session) {
-        AgentStorage agentStorage = agentStores.get(tenantAwareSessionId(session.sessionId()));
-        if (agentStorage == null) {
-            throw ErrorHelper.buildError(
-                    StatusCode.CHECKPOINTER_POST_AGENT_EXECUTION_ERROR,
-                    "session_id",
-                    session.sessionId(),
-                    "agent",
-                    agentId(session),
-                    "reason",
-                    "agent store not found"
-            );
+        String tid = tenantAwareSessionId(session.sessionId());
+        try {
+            AgentStorage agentStorage = agentStores.get(tid);
+            if (agentStorage == null) {
+                // 收尾时存储缺失（显式释放或策略淘汰）：重建空存储保存——宁可丢历史 checkpoint，
+                // 也不让执行线程抛未捕获异常
+                LOGGER.warn("checkpointer agent store missing at post execute, recreating: sessionId={}",
+                        session.sessionId());
+                agentStorage = agentStores.computeIfAbsent(tid, ignored -> new AgentStorage());
+            }
+            touchSession(tid);
+            agentStorage.save(session);
+        } finally {
+            unpinSession(tid);
         }
-        touchSession(tenantAwareSessionId(session.sessionId()));
-        agentStorage.save(session);
     }
 
     @Override
@@ -401,6 +414,7 @@ public class InMemoryCheckpointer extends Checkpointer {
             return;
         }
         unregisterSession(tid);
+        inFlightSessions.remove(tid);
 
         Set<String> workflowIds = sessionToWorkflowIds.get(tid);
         if (workflowIds != null) {
@@ -484,6 +498,19 @@ public class InMemoryCheckpointer extends Checkpointer {
         sessionRegistry.put(tid, Boolean.TRUE);
     }
 
+    // 在途会话引用计数：pre 到 post/interrupt 之间不得被 TTL / 容量策略回收
+    private void pinSession(String tid) {
+        inFlightSessions.merge(tid, 1, Integer::sum);
+    }
+
+    private void unpinSession(String tid) {
+        inFlightSessions.computeIfPresent(tid, (key, count) -> count <= 1 ? null : count - 1);
+    }
+
+    private boolean isSessionInFlight(String tid) {
+        return inFlightSessions.containsKey(tid);
+    }
+
     /**
      * Run pending cache maintenance immediately. Tests call it to make eviction deterministic.
      */
@@ -506,6 +533,12 @@ public class InMemoryCheckpointer extends Checkpointer {
      * @param tid tenant-aware session id
      */
     private void evictSession(String tid) {
+        if (isSessionInFlight(tid)) {
+            // 在途会话保留存储；收尾时 post / interrupt 会重新登记进注册表
+            LOGGER.warn("checkpointer eviction skipped for in-flight session: sessionId={}", tid);
+            return;
+        }
+        LOGGER.debug("checkpointer session evicted: sessionId={}", tid);
         sessionToWorkflowIds.remove(tid);
         graphStore.delete(tid, null).toCompletableFuture().join();
         String rawSessionId = stripTenantPrefix(tid);
@@ -513,7 +546,7 @@ public class InMemoryCheckpointer extends Checkpointer {
             graphStore.delete(rawSessionId, null).toCompletableFuture().join();
         }
         for (String storedSessionId : new ArrayList<>(agentStores.keySet())) {
-            if (matchesSessionOrColonChild(storedSessionId, tid)) {
+            if (matchesSessionOrColonChild(storedSessionId, tid) && !isSessionInFlight(storedSessionId)) {
                 agentStores.remove(storedSessionId);
             }
         }
