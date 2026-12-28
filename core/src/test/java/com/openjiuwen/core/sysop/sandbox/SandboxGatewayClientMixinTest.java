@@ -1,10 +1,13 @@
 package com.openjiuwen.core.sysop.sandbox;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.openjiuwen.core.common.logging.LoggingUtils;
+import com.openjiuwen.core.session.AgentSession;
+import com.openjiuwen.core.session.SessionContextHolder;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxGatewayClient;
 import com.openjiuwen.extensions.tracerotel.SemConv;
@@ -16,8 +19,12 @@ import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -26,6 +33,18 @@ import java.util.concurrent.Flow;
 class SandboxGatewayClientMixinTest {
     private static final AttributeKey<String> SANDBOX_ERROR_MESSAGE =
             AttributeKey.stringKey(SemConv.OJ_SANDBOX_ERROR_MESSAGE);
+
+    @BeforeEach
+    void bindCleanSessionContext() {
+        SessionContextHolder.clearCurrentSession();
+        LoggingUtils.setSessionId();
+    }
+
+    @AfterEach
+    void clearSessionContext() {
+        SessionContextHolder.clearCurrentSession();
+        LoggingUtils.setSessionId();
+    }
 
     @Test
     void resolveIsolationKeyTemplateUsesCurrentSessionId() {
@@ -36,6 +55,47 @@ class SandboxGatewayClientMixinTest {
             SandboxGatewayClientMixin.resolveIsolationKeyTemplate("tenant-{session_id}")
         );
         assertEquals("fixed-key", SandboxGatewayClientMixin.resolveIsolationKeyTemplate("fixed-key"));
+    }
+
+    @Test
+    void resolveIsolationKeyTemplatePrefersBoundSessionOverLoggingContext() {
+        LoggingUtils.setSessionId("stale-logging-session");
+        SessionContextHolder.setCurrentSession(AgentSession.createAgentSession("session-from-holder", null, null));
+
+        assertEquals(
+            "tenant-session-from-holder",
+            SandboxGatewayClientMixin.resolveIsolationKeyTemplate("tenant-{session_id}")
+        );
+    }
+
+    @Test
+    void invokeUsesDistinctClientsForDifferentSessions() {
+        TestMixin mixin = sessionScopedMixin();
+
+        LoggingUtils.setSessionId("session-a");
+        mixin.invoke("ping", Map.of()).join();
+        SandboxGatewayClient clientA = mixin.lastClient;
+
+        LoggingUtils.setSessionId("session-b");
+        mixin.invoke("ping", Map.of()).join();
+        SandboxGatewayClient clientB = mixin.lastClient;
+
+        assertEquals(List.of("tenant-session-a", "tenant-session-b"), mixin.createdIsolationKeys);
+        assertNotSame(clientA, clientB);
+        assertEquals("tenant-session-b", mixin.lastIsolationKey);
+    }
+
+    @Test
+    void invokeReusesClientForSameSession() {
+        TestMixin mixin = sessionScopedMixin();
+        LoggingUtils.setSessionId("session-a");
+
+        mixin.invoke("ping", Map.of()).join();
+        SandboxGatewayClient first = mixin.lastClient;
+        mixin.invoke("ping", Map.of()).join();
+
+        assertEquals(List.of("tenant-session-a"), mixin.createdIsolationKeys);
+        assertSame(first, mixin.lastClient);
     }
 
     @Test
@@ -158,14 +218,36 @@ class SandboxGatewayClientMixinTest {
         return mixin;
     }
 
+    private static TestMixin sessionScopedMixin() {
+        TestMixin mixin = new TestMixin();
+        mixin.distinctClients = true;
+        mixin.initSandboxContext(
+            SandboxRunConfig.builder()
+                .config(new SandboxGatewayConfig())
+                .isolationKeyTemplate("tenant-{session_id}")
+                .build(),
+            "shell"
+        );
+        return mixin;
+    }
+
     private static final class TestMixin extends BaseSandboxMixin {
-        private final FakeSandboxGatewayClient fakeClient = new FakeSandboxGatewayClient();
+        private final List<String> createdIsolationKeys = new ArrayList<>();
+        private FakeSandboxGatewayClient fakeClient = new FakeSandboxGatewayClient("unused");
         private String lastIsolationKey;
+        private FakeSandboxGatewayClient lastClient;
+        private boolean distinctClients;
 
         @Override
         protected SandboxGatewayClient createGatewayClient(String isolationKey) {
             this.lastIsolationKey = isolationKey;
-            return fakeClient;
+            this.createdIsolationKeys.add(isolationKey);
+            FakeSandboxGatewayClient client = distinctClients
+                    ? new FakeSandboxGatewayClient(isolationKey)
+                    : fakeClient;
+            this.fakeClient = client;
+            this.lastClient = client;
+            return client;
         }
     }
 
@@ -178,8 +260,8 @@ class SandboxGatewayClientMixinTest {
         private CompletableFuture<Object> invokeFuture;
         private CompletableFuture<Flow.Publisher<?>> invokeStreamFuture;
 
-        private FakeSandboxGatewayClient() {
-            super(new SandboxGatewayConfig(), "unused");
+        private FakeSandboxGatewayClient(String isolationKey) {
+            super(new SandboxGatewayConfig(), isolationKey);
         }
 
         @Override

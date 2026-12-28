@@ -5,6 +5,7 @@
 package com.openjiuwen.core.sysop.sandbox;
 
 import com.openjiuwen.core.common.logging.LoggingUtils;
+import com.openjiuwen.core.session.SessionContextHolder;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxGatewayClient;
 import com.openjiuwen.extensions.tracerotel.SemConv;
@@ -20,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 
 /**
@@ -27,28 +29,35 @@ import java.util.concurrent.Flow;
  *
  * <p>Mirrors Python's {@code SandboxGatewayClientMixin} in
  * {@code openjiuwen/core/sys_operation/sandbox/sandbox_mixin.py}.</p>
+ *
+ * <p>Each resolved isolation key owns a gateway client. Session-scoped templates are resolved
+ * on every invoke so different conversations that share one {@code SysOperation} reach distinct
+ * sandboxes.</p>
  */
 public class SandboxGatewayClientMixin {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(SandboxGatewayClientMixin.class);
     private static final String TEMPLATE_SESSION_PLACEHOLDER = "{session_id}";
+    private static final String DEFAULT_SESSION_ID = "default_session";
+    private static final String NULL_ISOLATION_CACHE_KEY = "\0null-isolation-key";
 
     protected SandboxGatewayConfig config;
     protected String isolationKeyTemplate;
     protected String opType;
-    private SandboxGatewayClient gatewayClient;
+    private final ConcurrentHashMap<String, SandboxGatewayClient> gatewayClients = new ConcurrentHashMap<>();
 
     /**
-     * Resolve the isolation key template by replacing {@code {session_id}} with the current logging session id.
+     * Resolve the isolation key template by replacing {@code {session_id}} with the current session id.
+     *
+     * <p>The current {@link SessionContextHolder} session is preferred so tool-call worker threads
+     * keep the request session. Logging context is used only when no session is bound.</p>
      */
     public static String resolveIsolationKeyTemplate(String template) {
         if (template == null) {
             return null;
         }
         if (template.contains(TEMPLATE_SESSION_PLACEHOLDER)) {
-            String sessionId = LoggingUtils.getSessionId();
-            String resolvedSessionId = (sessionId == null || sessionId.isBlank()) ? "default_session" : sessionId;
-            return template.replace(TEMPLATE_SESSION_PLACEHOLDER, resolvedSessionId);
+            return template.replace(TEMPLATE_SESSION_PLACEHOLDER, resolveCurrentSessionId());
         }
         return template;
     }
@@ -63,7 +72,7 @@ public class SandboxGatewayClientMixin {
     }
 
     /**
-     * Resolve the isolation key template with the current session id from logging context.
+     * Resolve the isolation key template with the current session id.
      */
     protected String getResolvedIsolationKey() {
         return resolveIsolationKeyTemplate(isolationKeyTemplate);
@@ -157,10 +166,24 @@ public class SandboxGatewayClientMixin {
         return new SandboxGatewayClient(config, isolationKey);
     }
 
-    protected synchronized SandboxGatewayClient getGatewayClient() {
-        if (gatewayClient == null) {
-            gatewayClient = createGatewayClient(getResolvedIsolationKey());
+    /**
+     * Return the gateway client for the isolation key resolved from the current session.
+     */
+    protected SandboxGatewayClient getGatewayClient() {
+        String isolationKey = getResolvedIsolationKey();
+        String cacheKey = isolationKey == null ? NULL_ISOLATION_CACHE_KEY : isolationKey;
+        return gatewayClients.computeIfAbsent(cacheKey, ignored -> createGatewayClient(isolationKey));
+    }
+
+    private static String resolveCurrentSessionId() {
+        String sessionId = SessionContextHolder.resolveSessionId(SessionContextHolder.getCurrentSession());
+        if (sessionId != null && !sessionId.isBlank()) {
+            return sessionId;
         }
-        return gatewayClient;
+        String loggingSessionId = LoggingUtils.getSessionId();
+        if (loggingSessionId == null || loggingSessionId.isBlank()) {
+            return DEFAULT_SESSION_ID;
+        }
+        return loggingSessionId;
     }
 }

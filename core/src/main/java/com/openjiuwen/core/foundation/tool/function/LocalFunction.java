@@ -84,13 +84,27 @@ public class LocalFunction extends Tool {
     @Override
     protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws Exception {
         Map<String, Object> formattedInputs = formatInputs(inputs, kwargs);
-        Object result = invokeFunction(formattedInputs, kwargs);
+        Object result = adaptInvokeResult(invokeFunction(formattedInputs, kwargs), formattedInputs);
         if (result instanceof Iterator<?>) {
             throw ErrorHelper.buildError(StatusCode.TOOL_LOCAL_FUNCTION_EXECUTION_ERROR,
                     "method", "invoke",
                     "reason", "func can not be generator",
                     "card", String.valueOf(getCard()));
         }
+        return result;
+    }
+
+    /**
+     * Adapts a raw function result before {@code invoke} applies the generator check.
+     *
+     * <p>The default implementation returns {@code result} unchanged. Sys-operation stream
+     * tools override this to collect chunks into one complete result.</p>
+     *
+     * @param result raw function result
+     * @param inputs formatted tool inputs
+     * @return result consumed by {@code invoke}
+     */
+    protected Object adaptInvokeResult(Object result, Map<String, Object> inputs) {
         return result;
     }
 

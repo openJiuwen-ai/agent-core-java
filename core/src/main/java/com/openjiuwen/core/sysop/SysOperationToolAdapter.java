@@ -4,9 +4,31 @@
 
 package com.openjiuwen.core.sysop;
 
+import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.foundation.tool.ToolCard;
 import com.openjiuwen.core.foundation.tool.function.LocalFunction;
+import com.openjiuwen.core.sysop.result.DownloadFileChunkData;
+import com.openjiuwen.core.sysop.result.DownloadFileData;
+import com.openjiuwen.core.sysop.result.DownloadFileResult;
+import com.openjiuwen.core.sysop.result.DownloadFileStreamResult;
+import com.openjiuwen.core.sysop.result.ExecuteCmdChunkData;
+import com.openjiuwen.core.sysop.result.ExecuteCmdData;
+import com.openjiuwen.core.sysop.result.ExecuteCmdResult;
+import com.openjiuwen.core.sysop.result.ExecuteCmdStreamResult;
+import com.openjiuwen.core.sysop.result.ExecuteCodeChunkData;
+import com.openjiuwen.core.sysop.result.ExecuteCodeData;
+import com.openjiuwen.core.sysop.result.ExecuteCodeResult;
+import com.openjiuwen.core.sysop.result.ExecuteCodeStreamResult;
+import com.openjiuwen.core.sysop.result.ReadFileChunkData;
+import com.openjiuwen.core.sysop.result.ReadFileData;
+import com.openjiuwen.core.sysop.result.ReadFileResult;
+import com.openjiuwen.core.sysop.result.ReadFileStreamResult;
+import com.openjiuwen.core.sysop.result.UploadFileChunkData;
+import com.openjiuwen.core.sysop.result.UploadFileData;
+import com.openjiuwen.core.sysop.result.UploadFileResult;
+import com.openjiuwen.core.sysop.result.UploadFileStreamResult;
 
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
@@ -96,7 +118,12 @@ public final class SysOperationToolAdapter {
                 throw new IllegalStateException("Sandbox operation unavailable: " + operationType);
             }
             var methods = resolveMethods(operation, getCard().getName());
-            return new LocalFunction(getCard(), inputs -> invokeMethod(operation, methods, inputs));
+            return new OperationTool(getCard(), operation, methods, operationType);
+        }
+
+        @Override
+        protected Object adaptInvokeResult(Object result, Map<String, Object> inputs) {
+            return collectStreamResult(result, getCard().getName(), inputs);
         }
     }
 
@@ -337,6 +364,278 @@ public final class SysOperationToolAdapter {
                 }
             }
         };
+    }
+
+    private static Object collectStreamResult(Object result, String toolName, Map<String, Object> inputs) {
+        Iterator<?> iterator = streamIterator(result);
+        if (iterator == null) {
+            return result;
+        }
+        List<Object> chunks = new ArrayList<>();
+        while (iterator.hasNext()) {
+            chunks.add(iterator.next());
+        }
+        return aggregateStreamChunks(chunks, toolName, inputs);
+    }
+
+    private static Iterator<?> streamIterator(Object result) {
+        if (result instanceof Iterator<?> iterator) {
+            return iterator;
+        }
+        if (result instanceof Flow.Publisher<?> publisher) {
+            return publisherIterator(publisher);
+        }
+        return null;
+    }
+
+    private static Object aggregateStreamChunks(List<Object> chunks, String toolName, Map<String, Object> inputs) {
+        Object first = firstNonNull(chunks);
+        if (first instanceof ExecuteCmdStreamResult || "execute_cmd_stream".equals(toolName)) {
+            return aggregateExecuteCmd(chunks, inputs);
+        }
+        if (first instanceof ExecuteCodeStreamResult || "execute_code_stream".equals(toolName)) {
+            return aggregateExecuteCode(chunks, inputs);
+        }
+        if (first instanceof ReadFileStreamResult || "read_file_stream".equals(toolName)) {
+            return aggregateReadFile(chunks, inputs);
+        }
+        if (first instanceof UploadFileStreamResult || "upload_file_stream".equals(toolName)) {
+            return aggregateUploadFile(chunks, inputs);
+        }
+        if (first instanceof DownloadFileStreamResult || "download_file_stream".equals(toolName)) {
+            return aggregateDownloadFile(chunks, inputs);
+        }
+        return chunks;
+    }
+
+    private static ExecuteCmdResult aggregateExecuteCmd(List<Object> chunks, Map<String, Object> inputs) {
+        StringBuilder stdout = new StringBuilder();
+        StringBuilder stderr = new StringBuilder();
+        Integer exitCode = null;
+        int code = StatusCode.SUCCESS.getCode();
+        String message = "Command executed successfully";
+        for (Object chunk : chunks) {
+            if (!(chunk instanceof ExecuteCmdStreamResult streamResult)) {
+                continue;
+            }
+            if (streamResult.getCode() != StatusCode.SUCCESS.getCode()) {
+                code = streamResult.getCode();
+                message = streamResult.getMessage();
+            }
+            ExecuteCmdChunkData data = streamResult.getData();
+            if (data == null) {
+                continue;
+            }
+            if (data.getExitCode() != null) {
+                exitCode = data.getExitCode();
+            }
+            appendChunkText(stdout, stderr, data.getType(), data.getText());
+        }
+        ExecuteCmdResult result = new ExecuteCmdResult();
+        result.setCode(code);
+        result.setMessage(message);
+        result.setData(ExecuteCmdData.builder()
+                .command(stringInput(inputs, "command"))
+                .cwd(cwdInput(inputs))
+                .exitCode(exitCode)
+                .stdout(stdout.toString())
+                .stderr(stderr.toString())
+                .shellType(stringInput(inputs, "shellType", "shell_type"))
+                .build());
+        return result;
+    }
+
+    private static ExecuteCodeResult aggregateExecuteCode(List<Object> chunks, Map<String, Object> inputs) {
+        StringBuilder stdout = new StringBuilder();
+        StringBuilder stderr = new StringBuilder();
+        Integer exitCode = null;
+        int code = StatusCode.SUCCESS.getCode();
+        String message = StatusCode.SUCCESS.getErrmsg();
+        for (Object chunk : chunks) {
+            if (!(chunk instanceof ExecuteCodeStreamResult streamResult)) {
+                continue;
+            }
+            if (streamResult.getCode() != StatusCode.SUCCESS.getCode()) {
+                code = streamResult.getCode();
+                message = streamResult.getMessage();
+            }
+            ExecuteCodeChunkData data = streamResult.getData();
+            if (data == null) {
+                continue;
+            }
+            if (data.getExitCode() != null) {
+                exitCode = data.getExitCode();
+            }
+            appendChunkText(stdout, stderr, data.getType(), data.getText());
+        }
+        ExecuteCodeResult result = new ExecuteCodeResult();
+        result.setCode(code);
+        result.setMessage(message);
+        result.setData(ExecuteCodeData.builder()
+                .codeContent(stringInput(inputs, "code"))
+                .language(stringInput(inputs, "language"))
+                .exitCode(exitCode)
+                .stdout(stdout.toString())
+                .stderr(stderr.toString())
+                .build());
+        return result;
+    }
+
+    private static ReadFileResult aggregateReadFile(List<Object> chunks, Map<String, Object> inputs) {
+        String path = stringInput(inputs, "path");
+        String mode = stringInput(inputs, "mode");
+        StringBuilder text = new StringBuilder();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        boolean binary = false;
+        int code = StatusCode.SUCCESS.getCode();
+        String message = StatusCode.SUCCESS.getErrmsg();
+        for (Object chunk : chunks) {
+            if (!(chunk instanceof ReadFileStreamResult streamResult)) {
+                continue;
+            }
+            if (streamResult.getCode() != StatusCode.SUCCESS.getCode()) {
+                code = streamResult.getCode();
+                message = streamResult.getMessage();
+            }
+            ReadFileChunkData data = streamResult.getData();
+            if (data == null) {
+                continue;
+            }
+            if (data.getPath() != null && !data.getPath().isBlank()) {
+                path = data.getPath();
+            }
+            if (data.getMode() != null && !data.getMode().isBlank()) {
+                mode = data.getMode();
+            }
+            Object content = data.getChunkContent();
+            if (content instanceof byte[] chunkBytes) {
+                binary = true;
+                bytes.writeBytes(chunkBytes);
+            } else if (content != null) {
+                text.append(content);
+            }
+        }
+        ReadFileResult result = new ReadFileResult();
+        result.setCode(code);
+        result.setMessage(message);
+        result.setData(ReadFileData.builder()
+                .path(path)
+                .mode(mode)
+                .content(binary ? bytes.toByteArray() : text.toString())
+                .build());
+        return result;
+    }
+
+    private static UploadFileResult aggregateUploadFile(List<Object> chunks, Map<String, Object> inputs) {
+        String localPath = stringInput(inputs, "localPath", "local_path");
+        String targetPath = stringInput(inputs, "targetPath", "target_path");
+        int size = 0;
+        int code = StatusCode.SUCCESS.getCode();
+        String message = StatusCode.SUCCESS.getErrmsg();
+        for (Object chunk : chunks) {
+            if (!(chunk instanceof UploadFileStreamResult streamResult)) {
+                continue;
+            }
+            if (streamResult.getCode() != StatusCode.SUCCESS.getCode()) {
+                code = streamResult.getCode();
+                message = streamResult.getMessage();
+            }
+            UploadFileChunkData data = streamResult.getData();
+            if (data == null) {
+                continue;
+            }
+            if (data.getLocalPath() != null) {
+                localPath = data.getLocalPath();
+            }
+            if (data.getTargetPath() != null) {
+                targetPath = data.getTargetPath();
+            }
+            size += Math.max(data.getChunkSize(), 0);
+        }
+        UploadFileResult result = new UploadFileResult();
+        result.setCode(code);
+        result.setMessage(message);
+        result.setData(UploadFileData.builder()
+                .localPath(localPath)
+                .targetPath(targetPath)
+                .size(size)
+                .build());
+        return result;
+    }
+
+    private static DownloadFileResult aggregateDownloadFile(List<Object> chunks, Map<String, Object> inputs) {
+        String sourcePath = stringInput(inputs, "sourcePath", "source_path");
+        String localPath = stringInput(inputs, "localPath", "local_path");
+        int size = 0;
+        int code = StatusCode.SUCCESS.getCode();
+        String message = StatusCode.SUCCESS.getErrmsg();
+        for (Object chunk : chunks) {
+            if (!(chunk instanceof DownloadFileStreamResult streamResult)) {
+                continue;
+            }
+            if (streamResult.getCode() != StatusCode.SUCCESS.getCode()) {
+                code = streamResult.getCode();
+                message = streamResult.getMessage();
+            }
+            DownloadFileChunkData data = streamResult.getData();
+            if (data == null) {
+                continue;
+            }
+            if (data.getSourcePath() != null) {
+                sourcePath = data.getSourcePath();
+            }
+            if (data.getLocalPath() != null) {
+                localPath = data.getLocalPath();
+            }
+            size += Math.max(data.getChunkSize(), 0);
+        }
+        DownloadFileResult result = new DownloadFileResult();
+        result.setCode(code);
+        result.setMessage(message);
+        result.setData(DownloadFileData.builder()
+                .sourcePath(sourcePath)
+                .localPath(localPath)
+                .size(size)
+                .build());
+        return result;
+    }
+
+    private static void appendChunkText(StringBuilder stdout, StringBuilder stderr, String type, String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        if ("stderr".equals(type)) {
+            stderr.append(text);
+            return;
+        }
+        stdout.append(text);
+    }
+
+    private static Object firstNonNull(List<Object> chunks) {
+        for (Object chunk : chunks) {
+            if (chunk != null) {
+                return chunk;
+            }
+        }
+        return null;
+    }
+
+    private static String cwdInput(Map<String, Object> inputs) {
+        String cwd = stringInput(inputs, "cwd");
+        return cwd == null || cwd.isBlank() ? "." : cwd;
+    }
+
+    private static String stringInput(Map<String, Object> inputs, String... keys) {
+        if (inputs == null) {
+            return null;
+        }
+        for (String key : keys) {
+            Object value = inputs.get(key);
+            if (value != null) {
+                return String.valueOf(value);
+            }
+        }
+        return null;
     }
 
     private static Object defaultValue(Class<?> type) {
