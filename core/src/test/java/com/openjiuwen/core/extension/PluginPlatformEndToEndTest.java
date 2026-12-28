@@ -65,7 +65,7 @@ class PluginPlatformEndToEndTest {
             // ---- hot update
             Path v2 = new TestPluginBuilder("com.example.lifecycle", "2.0.0").build(home);
             UnloadResult updated = manager.hotUpdate("com.example.lifecycle", v2);
-            assertThat(updated.drained()).isTrue();
+            assertThat(updated.isDrained()).isTrue();
             assertThat(manager.getState("com.example.lifecycle")).isEqualTo(PluginState.ENABLED);
             assertThat(manager.getDescriptor("com.example.lifecycle"))
                     .hasValueSatisfying(found -> assertThat(found.version()).isEqualTo("2.0.0"));
@@ -74,7 +74,7 @@ class PluginPlatformEndToEndTest {
 
             // ---- restart
             UnloadResult restarted = manager.restart("com.example.lifecycle", RestartReason.CONFIG_CHANGED);
-            assertThat(restarted.drained()).isTrue();
+            assertThat(restarted.isDrained()).isTrue();
             assertThat(manager.getState("com.example.lifecycle")).isEqualTo(PluginState.ENABLED);
             assertThat(dispatchToolCall(bus, "echo")).isNotNull();
 
@@ -85,7 +85,7 @@ class PluginPlatformEndToEndTest {
 
             // ---- uninstall
             UnloadResult removed = manager.uninstall("com.example.lifecycle");
-            assertThat(removed.drained()).isTrue();
+            assertThat(removed.isDrained()).isTrue();
             assertThat(manager.getState("com.example.lifecycle")).isEqualTo(PluginState.UNINSTALLED);
             assertThat(bus.getHandlers("*")).isEmpty();
             assertThat(manager.listInstalled()).isEmpty();

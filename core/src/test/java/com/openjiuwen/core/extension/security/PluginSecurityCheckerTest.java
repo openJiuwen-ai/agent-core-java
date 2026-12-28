@@ -34,7 +34,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = checker.inspect(jar);
 
-        assertThat(verdict.safe()).isTrue();
+        assertThat(verdict.isSafe()).isTrue();
         assertThat(verdict.findings()).isEmpty();
     }
 
@@ -43,7 +43,7 @@ class PluginSecurityCheckerTest {
     void rejectsMissingArtifact(@TempDir Path dir) {
         SecurityVerdict verdict = checker.inspect(dir.resolve("nope.jar"));
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("does not exist");
     }
 
@@ -55,7 +55,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = checker.inspect(text);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("not a readable zip");
     }
 
@@ -67,7 +67,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = checker.inspect(jar);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("escapes the plugin directory");
     }
 
@@ -79,7 +79,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = checker.inspect(jar);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("escapes the plugin directory");
     }
 
@@ -91,7 +91,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = checker.inspect(jar);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
     }
 
     @Test
@@ -112,7 +112,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = strictChecker.inspect(jar);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("more than 3 entries");
     }
 
@@ -127,7 +127,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = strictChecker.inspect(jar);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("exceeds 64 bytes");
     }
 
@@ -149,7 +149,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = strictChecker.inspect(jar);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("expands beyond");
     }
 
@@ -171,7 +171,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = checker.inspect(jar);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("duplicate entry target");
     }
 
@@ -186,7 +186,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = checker.inspect(jar);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("no entries");
     }
 
@@ -205,7 +205,7 @@ class PluginSecurityCheckerTest {
 
         SecurityVerdict verdict = checker.inspect(link);
 
-        assertThat(verdict.safe()).isFalse();
+        assertThat(verdict.isSafe()).isFalse();
         assertThat(verdict.summary()).contains("symbolic link");
     }
 
@@ -214,17 +214,17 @@ class PluginSecurityCheckerTest {
     @Test
     @DisplayName("normalises harmless redundant segments")
     void normalisesRedundantSegments() {
-        assertThat(PluginSecurityChecker.normalizeEntryName("./a/./b.txt")).isEqualTo("a/b.txt");
-        assertThat(PluginSecurityChecker.normalizeEntryName("a//b.txt")).isEqualTo("a/b.txt");
-        assertThat(PluginSecurityChecker.normalizeEntryName("a/b/../c.txt")).isEqualTo("a/c.txt");
+        assertThat(PluginSecurityChecker.normalizeEntryName("./a/./b.txt")).contains("a/b.txt");
+        assertThat(PluginSecurityChecker.normalizeEntryName("a//b.txt")).contains("a/b.txt");
+        assertThat(PluginSecurityChecker.normalizeEntryName("a/b/../c.txt")).contains("a/c.txt");
     }
 
     @Test
     @DisplayName("rejects traversal that climbs above the root")
     void rejectsClimbingTraversal() {
-        assertThat(PluginSecurityChecker.normalizeEntryName("../a.txt")).isNull();
-        assertThat(PluginSecurityChecker.normalizeEntryName("a/../../b.txt")).isNull();
-        assertThat(PluginSecurityChecker.normalizeEntryName("a\\..\\..\\b.txt")).isNull();
+        assertThat(PluginSecurityChecker.normalizeEntryName("../a.txt")).isEmpty();
+        assertThat(PluginSecurityChecker.normalizeEntryName("a/../../b.txt")).isEmpty();
+        assertThat(PluginSecurityChecker.normalizeEntryName("a\\..\\..\\b.txt")).isEmpty();
     }
 
     // ---------------------------------------------------------------- extractor

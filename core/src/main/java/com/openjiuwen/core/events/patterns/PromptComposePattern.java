@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events.patterns;
 
 import com.openjiuwen.core.events.Event;
@@ -20,8 +24,8 @@ public record PromptComposePattern(String model, String trait) implements MatchP
         if (!(event.input() instanceof PromptComposeInput input)) {
             return false;
         }
-        boolean modelOk = model == null || model.equals(input.model());
-        boolean traitOk = trait == null || trait.equals(input.trait());
-        return modelOk && traitOk;
+        boolean isModelOk = model == null || model.equals(input.model());
+        boolean isTraitOk = trait == null || trait.equals(input.trait());
+        return isModelOk && isTraitOk;
     }
 }

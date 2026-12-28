@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.api;
 
 import com.openjiuwen.core.events.EventHandler;
@@ -39,9 +43,10 @@ import java.util.Objects;
  *     }
  * }
  * </pre>
+ *
+ * @since 2026-12-17
  */
 public abstract class Plugin implements ExtensionFactory {
-
     private PluginContext context;
     private ExtensionRegistrar registrar;
 
@@ -94,7 +99,7 @@ public abstract class Plugin implements ExtensionFactory {
             (ToolCallInput input, ToolCallOutput prev) -> {
                 if (toolName.equals(input.toolName())) {
                     ToolResult result = handler.handle(toolName, input.arguments());
-                    return new ToolCallOutput(result.data(), result.error());
+                    return new ToolCallOutput(result.data(), result.isError());
                 }
                 return prev;
             },

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.api;
 
 import java.util.Map;
@@ -10,9 +14,9 @@ import java.util.Objects;
  * {@link Plugin#registerTool} translates these into the underlying {@code ToolCallOutput}.
  *
  * @param data  result data; business data on success, error detail on failure
- * @param error whether this represents a failure rather than a result
+ * @param isError whether this represents a failure rather than a result
  */
-public record ToolResult(Map<String, Object> data, boolean error) {
+public record ToolResult(Map<String, Object> data, boolean isError) {
 
     public ToolResult {
         data = data == null ? Map.of() : Map.copyOf(data);

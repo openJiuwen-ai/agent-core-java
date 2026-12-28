@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 import java.util.Objects;
@@ -8,9 +12,10 @@ import java.util.Objects;
  * <p>The bus calls {@link #enter(String)} before invoking a handler owned by a plugin and
  * {@link #exit(String)} after it returns. A coordinator uses this to track in-flight calls so a
  * plugin can be drained before its class loader is closed.</p>
+ *
+ * @since 2026-12-18
  */
 public interface InvocationGate {
-
     /** Gate that performs no accounting. */
     InvocationGate NOOP = new InvocationGate() {
         @Override

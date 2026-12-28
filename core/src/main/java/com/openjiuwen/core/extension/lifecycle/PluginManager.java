@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.lifecycle;
 
 import com.openjiuwen.core.extension.descriptor.PluginDescriptor;
@@ -34,11 +38,12 @@ import java.util.Optional;
  *
  * <p>Implementations must be thread safe. Lifecycle operations on the same plugin serialise; distinct
  * plugins may proceed concurrently.</p>
+ *
+ * @since 2026-12-17
  */
 public interface PluginManager {
 
     // ---------------------------------------------------------------- install / uninstall
-
     /**
      * Installs a plugin artifact without running any of its code.
      *

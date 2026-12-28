@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 import com.openjiuwen.core.events.EventHandler;
@@ -24,7 +28,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * registrations indistinguishable and produce nondeterministic dispatch order.</p>
  */
 final class Registration {
-
     private final String handlerId;
     private final String pluginId;
     private final String eventType;
@@ -33,7 +36,7 @@ final class Registration {
     private final HandlerLevel level;
     private final long generation;
     private final long sequence;
-    private final boolean shortCircuit;
+    private final boolean isShortCircuit;
     private final Instant registeredAt;
     private final AtomicBoolean active = new AtomicBoolean(true);
 
@@ -47,7 +50,7 @@ final class Registration {
             HandlerLevel level,
             long generation,
             long sequence,
-            boolean shortCircuit) {
+            boolean isShortCircuit) {
         this.handlerId = Objects.requireNonNull(handlerId, "handlerId");
         this.pluginId = Objects.requireNonNull(pluginId, "pluginId");
         this.eventType = Objects.requireNonNull(eventType, "eventType");
@@ -56,7 +59,7 @@ final class Registration {
         this.level = Objects.requireNonNull(level, "level");
         this.generation = generation;
         this.sequence = sequence;
-        this.shortCircuit = shortCircuit;
+        this.isShortCircuit = isShortCircuit;
         this.registeredAt = Instant.now();
     }
 
@@ -77,8 +80,8 @@ final class Registration {
      *
      * @return {@code true} when the registration allows short-circuiting
      */
-    boolean shortCircuit() {
-        return shortCircuit;
+    boolean isShortCircuit() {
+        return isShortCircuit;
     }
 
     String handlerId() {

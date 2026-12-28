@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 import com.openjiuwen.core.events.Event;
@@ -8,6 +12,7 @@ import com.openjiuwen.core.events.HandlerDeclaration;
 import com.openjiuwen.core.events.HandlerLevel;
 import com.openjiuwen.core.events.HandlerRegistration;
 import com.openjiuwen.core.events.MatchPattern;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,13 +50,14 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>If a handler throws, the exception is logged and the chain continues with the previous output. A
  * single misbehaving plugin therefore cannot break dispatch for everyone else.</p>
+ *
+ * @since 2026-12-17
  */
 public final class EventBusImpl implements ExtensionEventBus {
-
-    private static final Logger LOG = LoggerFactory.getLogger(EventBusImpl.class);
-
     /** Identifier reported for handlers registered by the platform rather than a plugin. */
     public static final String PLATFORM_OWNER = "platform";
+
+    private static final Logger LOG = LoggerFactory.getLogger(EventBusImpl.class);
 
     /** Wildcard accepted by {@link #getHandlers(String)}. */
     private static final String ALL_TYPES = "*";
@@ -250,7 +256,9 @@ public final class EventBusImpl implements ExtensionEventBus {
      * <p>The chain starts from the output already attached to the event, so a caller seeding a value
      * through {@link Event#withOutput} is honoured rather than silently overwritten with null.</p>
      *
+     * @param event    the event to dispatch
      * @param deadline absolute {@link System#nanoTime()} deadline, or {@link Long#MAX_VALUE}
+     * @return the output produced by the chain, or the event output when nothing replaced it
      */
     @SuppressWarnings("unchecked")
     private <I, O> O dispatchInternal(Event<I, O> event, long deadline) {
@@ -265,7 +273,7 @@ public final class EventBusImpl implements ExtensionEventBus {
                 return output;
             }
             output = invoke(registration, event, output);
-            if (output != null && registration.shortCircuit()
+            if (output != null && registration.isShortCircuit()
                     && registration.level().canShortCircuit()) {
                 return output;
             }
@@ -283,6 +291,9 @@ public final class EventBusImpl implements ExtensionEventBus {
      * <p>{@link Error}s are deliberately not caught: a fatal JVM condition must not be swallowed as if
      * the handler had simply returned nothing.</p>
      *
+     * @param registration the registration being dispatched
+     * @param event        the event being dispatched
+     * @param current      the output accumulated by earlier handlers
      * @return the handler output when it produced one, otherwise {@code current}
      */
     @SuppressWarnings("unchecked")
@@ -293,8 +304,8 @@ public final class EventBusImpl implements ExtensionEventBus {
         }
         InvocationGate gate = invocationGate;
         String ownerId = registration.pluginId();
-        boolean tracked = !PLATFORM_OWNER.equals(ownerId);
-        if (tracked && !gate.enter(ownerId)) {
+        boolean isTracked = !PLATFORM_OWNER.equals(ownerId);
+        if (isTracked && !gate.enter(ownerId)) {
             LOG.debug("handler {} skipped: plugin {} is being withdrawn",
                     registration.handlerId(), ownerId);
             return current;
@@ -303,13 +314,14 @@ public final class EventBusImpl implements ExtensionEventBus {
             EventHandler<Object, Object> handler = registration.handler();
             Object result = handler.handle(event.input(), current);
             return result == null ? current : (O) result;
+            // code-gate-ignore: G.ERR.02 — handler isolation contract: plugin handlers may throw any runtime exception and must not break the dispatch chain
         } catch (RuntimeException failure) {
             // Isolation: one broken handler must not take down the dispatch chain.
             LOG.error("handler {} failed for event {}; continuing with previous output",
                     registration.handlerId(), event.eventType(), failure);
             return current;
         } finally {
-            if (tracked) {
+            if (isTracked) {
                 gate.exit(ownerId);
             }
         }
@@ -389,7 +401,7 @@ public final class EventBusImpl implements ExtensionEventBus {
                     declaration.effectiveLevel(),
                     currentGeneration,
                     sequence.getAndIncrement(),
-                    declaration.shortCircuit());
+                    declaration.isShortCircuit());
             created.add(registration);
             ids.add(handlerId);
         }
@@ -443,6 +455,8 @@ public final class EventBusImpl implements ExtensionEventBus {
      * <p>Called on every mutation. Copy-on-write keeps readers lock free while keeping the write path
      * proportional to the number of handlers on that one type rather than the whole bus, thanks to the
      * per-type index maintained on registration and removal.</p>
+     *
+     * @param eventType the event type whose snapshot to rebuild
      */
     private void rebuildSnapshot(String eventType) {
         Set<String> indexed = byTypeIndex.get(eventType);

@@ -123,8 +123,8 @@ class DefaultExtensionRegistrarTest {
             }
 
             @Override
-            public HandlerLevel overrideLevel() {
-                return HandlerLevel.BUILTIN;
+            public java.util.Optional<HandlerLevel> overrideLevel() {
+                return java.util.Optional.of(HandlerLevel.BUILTIN);
             }
         };
         registrar.register(EventTypes.TOOL_CALL, selfDowngrading, null, HandlerLevel.USER);

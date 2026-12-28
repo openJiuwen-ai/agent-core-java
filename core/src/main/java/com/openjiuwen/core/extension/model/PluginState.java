@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.model;
 
 /**
@@ -6,9 +10,10 @@ package com.openjiuwen.core.extension.model;
  * <p>The normal path is {@code INSTALLED → LOADING → ENABLED → DISABLING → DISABLED → UNINSTALLED}.
  * {@link #STALE} is the terminal verdict for a plugin that could not be drained before its deadline:
  * its handlers are gone but resources may linger, which the retention detector will surface.</p>
+ *
+ * @since 2026-12-17
  */
 public enum PluginState {
-
     /** Artifact extracted and descriptor parsed, no code loaded yet. */
     INSTALLED,
 

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.context;
 
 import com.openjiuwen.core.extension.context.PlatformServices;
@@ -10,9 +14,10 @@ import java.util.Objects;
  *
  * <p>Services are captured at construction, so a plugin sees a stable view for its whole lifetime and
  * cannot observe platform internals being swapped underneath it.</p>
+ *
+ * @since 2026-12-17
  */
 public final class DefaultPlatformServices implements PlatformServices {
-
     private final Map<Class<?>, Object> services;
     private final String platformVersion;
 

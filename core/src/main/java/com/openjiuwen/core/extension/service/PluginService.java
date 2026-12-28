@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.service;
 
 import com.openjiuwen.core.events.EventBusImpl;
@@ -37,9 +41,10 @@ import java.util.Objects;
  *
  * <p>The service is {@link AutoCloseable} so a host can shut every plugin down deterministically at
  * process exit instead of relying on JVM teardown.</p>
+ *
+ * @since 2026-12-17
  */
 public final class PluginService implements AutoCloseable {
-
     private final PluginStorageLayout layout;
     private final ExtensionEventBus eventBus;
     private final DrainCoordinator drainCoordinator;
@@ -114,6 +119,10 @@ public final class PluginService implements AutoCloseable {
 
     /**
      * Shared initialisation for both {@code create} variants: layout, bus, drain, invocation gate.
+     *
+     * @param pluginHome      directory for installed plugins and plugin data
+     * @param platformVersion version string reported to plugins
+     * @return the wired bootstrap components
      */
     private static Bootstrap bootstrap(Path pluginHome, String platformVersion) {
         Objects.requireNonNull(pluginHome, "pluginHome");
@@ -255,7 +264,7 @@ public final class PluginService implements AutoCloseable {
         for (var descriptor : manager.listEnabled()) {
             try {
                 manager.disable(descriptor.id());
-            } catch (Exception failure) {
+            } catch (PluginException failure) {
                 org.slf4j.LoggerFactory.getLogger(PluginService.class)
                         .warn("could not disable plugin {} during shutdown", descriptor.id(), failure);
             }

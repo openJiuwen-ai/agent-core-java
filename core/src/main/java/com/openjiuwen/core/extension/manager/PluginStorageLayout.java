@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.manager;
 
 import java.io.IOException;
@@ -19,9 +23,10 @@ import java.util.Objects;
  * extracted beside the old one, then the old directory is deleted only after its generation has been
  * drained. Without that, extraction would have to overwrite files still mapped by a live class
  * loader.</p>
+ *
+ * @since 2026-12-17
  */
 public final class PluginStorageLayout {
-
     private final Path root;
 
     /**
@@ -140,6 +145,9 @@ public final class PluginStorageLayout {
      *
      * <p>The manifest parser already constrains plugin ids to a safe character set. This second check
      * exists because the layout is also reachable from code paths that never parsed a manifest.</p>
+     *
+     * @param component the id or version component to validate
+     * @return the validated component
      */
     private static String sanitize(String component) {
         Objects.requireNonNull(component, "component");

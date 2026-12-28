@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.security;
 
 import java.util.List;
@@ -8,9 +12,10 @@ import java.util.List;
  * <p>The tier decides two things: which class loader policy applies, and what the plugin is allowed to
  * do at runtime. Tiers are declared in the descriptor, but the platform may downgrade — never upgrade —
  * a declared tier based on signature verification.</p>
+ *
+ * @since 2026-12-17
  */
 public enum TrustLevel {
-
     /**
      * Platform code, shipped with the host.
      *
@@ -36,11 +41,11 @@ public enum TrustLevel {
     UNTRUSTED("UNTRUSTED", false);
 
     private final String label;
-    private final boolean signatureRequired;
+    private final boolean isSignatureRequired;
 
-    TrustLevel(String label, boolean signatureRequired) {
+    TrustLevel(String label, boolean isSignatureRequired) {
         this.label = label;
-        this.signatureRequired = signatureRequired;
+        this.isSignatureRequired = isSignatureRequired;
     }
 
     /**
@@ -58,7 +63,7 @@ public enum TrustLevel {
      * @return {@code true} for the vetted tiers
      */
     public boolean requiresSignature() {
-        return signatureRequired;
+        return isSignatureRequired;
     }
 
     /**

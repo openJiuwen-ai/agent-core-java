@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.security;
 
 import java.util.List;
@@ -9,10 +13,10 @@ import java.util.Objects;
  * <p>Findings are collected rather than thrown one at a time so a plugin author sees every problem
  * with the artifact in a single pass instead of fixing them one rejection at a time.</p>
  *
- * @param safe     whether the artifact may be extracted
- * @param findings human readable reasons, empty when {@code safe} is {@code true}
+ * @param isSafe   whether the artifact may be extracted
+ * @param findings human readable reasons, empty when {@code isSafe} is {@code true}
  */
-public record SecurityVerdict(boolean safe, List<String> findings) {
+public record SecurityVerdict(boolean isSafe, List<String> findings) {
 
     public SecurityVerdict {
         findings = findings == null ? List.of() : List.copyOf(findings);

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events.service;
 
 import com.openjiuwen.core.events.Event;
@@ -18,9 +22,10 @@ import java.util.Objects;
  *
  * <p>Plugin code does not use this type at all: plugins receive an
  * {@code ExtensionRegistrar} during the prepare phase and never publish to the bus themselves.</p>
+ *
+ * @since 2026-12-17
  */
 public final class EventService {
-
     private final EventBusImpl eventBus;
 
     /**

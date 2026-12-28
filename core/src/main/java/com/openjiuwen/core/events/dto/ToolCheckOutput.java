@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events.dto;
 
 /**
@@ -10,7 +14,6 @@ public record ToolCheckOutput(Decision decision, String reason) {
 
     /** Permission verdict for a tool invocation. */
     public enum Decision {
-
         /** The invocation proceeds without prompting. */
         ALLOW,
 

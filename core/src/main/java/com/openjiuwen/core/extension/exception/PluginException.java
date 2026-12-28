@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.exception;
 
 /**
@@ -5,9 +9,10 @@ package com.openjiuwen.core.extension.exception;
  *
  * <p>Checked so that callers of lifecycle operations are forced to consider failure. Runtime errors
  * inside handler dispatch are wrapped into {@link HandlerExecutionException} instead.</p>
+ *
+ * @since 2026-12-17
  */
 public class PluginException extends Exception {
-
     private static final long serialVersionUID = 1L;
 
     /** Plugin the failure relates to, when known. */

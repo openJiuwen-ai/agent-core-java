@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.abi;
 
 import com.openjiuwen.core.extension.context.PluginContext;
@@ -21,9 +25,10 @@ import java.util.Objects;
  *
  * <p>Checking is deliberately asymmetric. A missing abstract contract method is breaking. A default
  * method needs no override, and adding one never invalidates an existing plugin.</p>
+ *
+ * @since 2026-12-17
  */
 public final class AbiGate {
-
     /**
      * Checks that an implementation class satisfies a platform contract.
      *

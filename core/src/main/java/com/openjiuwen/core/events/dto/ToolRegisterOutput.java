@@ -1,12 +1,16 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events.dto;
 
 /**
  * Output payload for {@code tool.register}.
  *
- * @param accepted whether the registration was accepted
+ * @param isAccepted whether the registration was accepted
  * @param toolName the name that was registered, {@code null} when rejected
  */
-public record ToolRegisterOutput(boolean accepted, String toolName) {
+public record ToolRegisterOutput(boolean isAccepted, String toolName) {
 
     /**
      * Convenience factory for an accepted registration.

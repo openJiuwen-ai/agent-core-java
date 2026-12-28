@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.descriptor;
 
 import java.util.List;
@@ -10,9 +14,9 @@ import java.util.List;
  * @param domain             functional domain the plugin belongs to
  * @param requiresPackages   other plugin ids that must be installed first
  * @param minJavaVersion     minimum JVM version the plugin supports
- * @param enabled            whether the plugin is enabled on install
- * @param bundle             whether this descriptor aggregates member plugins
- * @param members            member plugin ids when {@code bundle} is {@code true}
+ * @param isEnabled          whether the plugin is enabled on install
+ * @param isBundle           whether this descriptor aggregates member plugins
+ * @param members            member plugin ids when {@code isBundle} is {@code true}
  * @param extensions         extension entry points this plugin contributes
  * @param classloaderConfig  class loader isolation policy
  * @param securityConfig     trust level and granted permissions
@@ -23,8 +27,8 @@ public record PluginDescriptor(
         String domain,
         List<String> requiresPackages,
         String minJavaVersion,
-        boolean enabled,
-        boolean bundle,
+        boolean isEnabled,
+        boolean isBundle,
         List<String> members,
         List<ExtensionDescriptor> extensions,
         ClassLoaderConfig classloaderConfig,
@@ -65,6 +69,7 @@ public record PluginDescriptor(
 
         /** Default policy: everything except whitelisted prefixes loads child-first. */
         public static final String PARENT_FIRST_WHITELIST = "PARENT_FIRST_WHITELIST";
+
         /** Alternative policy: always delegate to the parent loader first. */
         public static final String CHILD_FIRST = "CHILD_FIRST";
 

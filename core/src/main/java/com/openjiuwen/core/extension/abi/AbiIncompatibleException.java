@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.abi;
 
 import com.openjiuwen.core.extension.exception.PluginException;
@@ -9,9 +13,10 @@ import java.util.List;
  *
  * <p>Surfacing this at install time converts a class of runtime {@code NoSuchMethodError} failures into
  * an actionable install error that names the exact member.</p>
+ *
+ * @since 2026-12-17
  */
 public class AbiIncompatibleException extends PluginException {
-
     private static final long serialVersionUID = 1L;
 
     private final transient List<AbiViolation> violations;

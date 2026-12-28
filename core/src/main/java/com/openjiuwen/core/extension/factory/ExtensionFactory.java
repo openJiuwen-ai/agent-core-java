@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.factory;
 
 import com.openjiuwen.core.events.ExtensionRegistrar;
@@ -12,9 +16,10 @@ import com.openjiuwen.core.extension.context.PluginContext;
  *
  * <p>This replaces the four-callback lifecycle of the previous design. Installation and uninstall are
  * owned by the platform rather than the plugin, so only creation and destruction remain.</p>
+ *
+ * @since 2026-12-17
  */
 public interface ExtensionFactory {
-
     /**
      * Creates the extension and declares its handlers.
      *

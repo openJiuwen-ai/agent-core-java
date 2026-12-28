@@ -57,8 +57,8 @@ class PluginManifestParserTest {
         assertThat(descriptor.domain()).isEqualTo("search");
         assertThat(descriptor.requiresPackages()).containsExactly("com.example.base");
         assertThat(descriptor.minJavaVersion()).isEqualTo("17");
-        assertThat(descriptor.enabled()).isTrue();
-        assertThat(descriptor.bundle()).isFalse();
+        assertThat(descriptor.isEnabled()).isTrue();
+        assertThat(descriptor.isBundle()).isFalse();
         assertThat(descriptor.extensions()).hasSize(1);
         assertThat(descriptor.extensions().get(0).module())
                 .isEqualTo("com.example.SearchExtensionFactory");

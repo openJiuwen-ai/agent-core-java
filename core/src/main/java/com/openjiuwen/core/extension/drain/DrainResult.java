@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.drain;
 
 import java.time.Duration;
@@ -6,11 +10,11 @@ import java.time.Duration;
  * Outcome of draining one plugin.
  *
  * @param pluginId      the drained plugin
- * @param drained       whether every in-flight call finished before the deadline
+ * @param isDrained     whether every in-flight call finished before the deadline
  * @param inflightCount calls still running when the wait ended
  * @param waited        wall-clock time spent waiting
  */
-public record DrainResult(String pluginId, boolean drained, int inflightCount, Duration waited) {
+public record DrainResult(String pluginId, boolean isDrained, int inflightCount, Duration waited) {
 
     public DrainResult {
         waited = waited == null ? Duration.ZERO : waited;

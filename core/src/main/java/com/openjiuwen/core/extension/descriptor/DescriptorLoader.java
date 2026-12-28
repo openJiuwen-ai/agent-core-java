@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.descriptor;
 
 import com.openjiuwen.core.extension.exception.PluginException;
@@ -12,9 +16,10 @@ import java.nio.file.Path;
  * <p>A thin seam over {@link PluginManifestParser} so the manager depends on "load a descriptor from
  * this path" rather than on the parser's shape. It also centralises the translation of a manifest
  * failure into the checked {@link PluginException} the manager's contract promises.</p>
+ *
+ * @since 2026-12-17
  */
 public final class DescriptorLoader {
-
     private DescriptorLoader() {
     }
 

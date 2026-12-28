@@ -88,7 +88,7 @@ public final class PluginDemoMain {
 
             // ---- 8. 卸载：等待在飞调用排空后销毁
             var removed = manager.uninstall(descriptor.id());
-            System.out.println("[demo] uninstalled: drained=" + removed.drained()
+            System.out.println("[demo] uninstalled: drained=" + removed.isDrained()
                     + " state=" + manager.getState(descriptor.id()));
             System.out.println("[demo] onDestroy 回调见上方 [SearchPlugin] onDestroy 日志"
                     + "（插件类由插件类加载器加载，与宿主隔离）");

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.manifest;
 
 import com.openjiuwen.core.extension.exception.PluginException;
@@ -8,9 +12,10 @@ import com.openjiuwen.core.extension.exception.PluginException;
  * <p>Separate from the generic {@link PluginException} so callers can distinguish "the artifact is
  * structurally wrong" from "installation policy rejected it". Both abort installation, but only the
  * former is a packaging bug on the plugin author's side.</p>
+ *
+ * @since 2026-12-17
  */
 public class PluginManifestException extends PluginException {
-
     private static final long serialVersionUID = 1L;
 
     /** Descriptor path inside the artifact. */

@@ -25,7 +25,7 @@ class DrainCoordinatorTest {
 
         DrainResult result = coordinator.drain("never-seen", Duration.ofSeconds(1));
 
-        assertThat(result.drained()).isTrue();
+        assertThat(result.isDrained()).isTrue();
         assertThat(result.inflightCount()).isZero();
     }
 
@@ -67,7 +67,7 @@ class DrainCoordinatorTest {
         DrainResult result = coordinator.drain("p1", Duration.ofSeconds(5));
 
         assertThat(finished.await(3, TimeUnit.SECONDS)).isTrue();
-        assertThat(result.drained()).isTrue();
+        assertThat(result.isDrained()).isTrue();
         assertThat(result.waited()).isGreaterThanOrEqualTo(Duration.ofMillis(50));
         pool.shutdownNow();
     }
@@ -80,7 +80,7 @@ class DrainCoordinatorTest {
 
         DrainResult result = coordinator.drain("p1", Duration.ofMillis(30));
 
-        assertThat(result.drained()).isFalse();
+        assertThat(result.isDrained()).isFalse();
         assertThat(result.inflightCount()).isEqualTo(1);
         coordinator.endCall("p1");
     }
@@ -108,7 +108,7 @@ class DrainCoordinatorTest {
 
         coordinator.beginCall("p1");
         coordinator.endCall("p1");
-        assertThat(coordinator.drain("p1", Duration.ofMillis(20)).drained()).isTrue();
+        assertThat(coordinator.drain("p1", Duration.ofMillis(20)).isDrained()).isTrue();
 
         // The gate stays closed after a clean drain so calls arriving during teardown are refused;
         // the caller releases it with forget() once teardown is complete.

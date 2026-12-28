@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.security;
 
 import org.slf4j.Logger;
@@ -16,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -42,9 +47,10 @@ import java.util.zip.ZipFile;
  *
  * <p>Signature verification is intentionally reported as a finding rather than enforced here: the
  * policy of which trust levels require a signature belongs to the caller, not to the inspector.</p>
+ *
+ * @since 2026-12-17
  */
 public final class PluginSecurityChecker {
-
     private static final Logger LOG = LoggerFactory.getLogger(PluginSecurityChecker.class);
 
     /** Prefixes that mark a symlink entry in a zip archive. */
@@ -53,7 +59,9 @@ public final class PluginSecurityChecker {
 
     private final SecurityLimits limits;
 
-    /** Creates a checker with the default limits. */
+    /**
+     * Creates a checker with the default limits.
+     */
     public PluginSecurityChecker() {
         this(SecurityLimits.DEFAULT);
     }
@@ -119,11 +127,12 @@ public final class PluginSecurityChecker {
             }
 
             String name = entry.getName();
-            String normalized = normalizeEntryName(name);
-            if (normalized == null) {
+            Optional<String> normalizedName = normalizeEntryName(name);
+            if (normalizedName.isEmpty()) {
                 findings.add("entry escapes the plugin directory: " + name);
                 continue;
             }
+            String normalized = normalizedName.get();
             if (!seenNames.add(normalized)) {
                 findings.add("duplicate entry target: " + normalized);
             }
@@ -166,22 +175,22 @@ public final class PluginSecurityChecker {
      * directory.
      *
      * @param rawName the name as declared in the archive
-     * @return the normalised relative path, or {@code null} when the name is unsafe
+     * @return the normalised relative path, or an empty {@code Optional} when the name is unsafe
      */
-    static String normalizeEntryName(String rawName) {
+    static Optional<String> normalizeEntryName(String rawName) {
         if (rawName == null || rawName.isEmpty()) {
-            return null;
+            return Optional.empty();
         }
         // Backslashes are not path separators in a zip, but some tools emit them; treat them as one so
         // a Windows-authored traversal cannot slip through.
         String name = rawName.replace('\\', '/');
 
         if (name.startsWith("/")) {
-            return null;
+            return Optional.empty();
         }
         if (name.length() >= 2 && name.charAt(1) == ':') {
             // Windows drive-qualified path.
-            return null;
+            return Optional.empty();
         }
 
         List<String> resolved = new ArrayList<>();
@@ -191,14 +200,14 @@ public final class PluginSecurityChecker {
             }
             if ("..".equals(segment)) {
                 if (resolved.isEmpty()) {
-                    return null;
+                    return Optional.empty();
                 }
                 resolved.remove(resolved.size() - 1);
                 continue;
             }
             resolved.add(segment);
         }
-        return resolved.isEmpty() ? null : String.join("/", resolved);
+        return resolved.isEmpty() ? Optional.empty() : Optional.of(String.join("/", resolved));
     }
 
     /**
@@ -231,7 +240,6 @@ public final class PluginSecurityChecker {
                 }
                 int nameLength = (header[28] & 0xFF) | ((header[29] & 0xFF) << 8);
                 int extraLength = (header[30] & 0xFF) | ((header[31] & 0xFF) << 8);
-                int commentLength = (header[32] & 0xFF) | ((header[33] & 0xFF) << 8);
                 int external = (header[38] & 0xFF) | ((header[39] & 0xFF) << 8)
                         | ((header[40] & 0xFF) << 16) | ((header[41] & 0xFF) << 24);
                 byte[] nameBytes = new byte[nameLength];
@@ -248,6 +256,7 @@ public final class PluginSecurityChecker {
                 if (mode != 0) {
                     modes.put(name, mode);
                 }
+                int commentLength = (header[32] & 0xFF) | ((header[33] & 0xFF) << 8);
                 position += 46L + nameLength + extraLength + commentLength;
             }
         } catch (IOException unreadable) {
@@ -295,12 +304,8 @@ public final class PluginSecurityChecker {
             if (extra == null || extra.length < 4) {
                 return false;
             }
-            try {
-                mode = readUnixMode(extra);
-            } catch (RuntimeException malformedExtra) {
-                // A malformed extra field is not itself proof of a symlink; the other checks still apply.
-                return false;
-            }
+            // Bounds-checked: a malformed extra field yields mode 0 and is not proof of a symlink.
+            mode = readUnixMode(extra);
         }
         return (mode & SYMLINK_UNIX_MODE_MASK) == SYMLINK_UNIX_MODE;
     }

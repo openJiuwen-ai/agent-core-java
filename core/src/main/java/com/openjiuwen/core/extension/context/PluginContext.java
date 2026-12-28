@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.context;
 
 import com.openjiuwen.core.extension.descriptor.PluginConfig;
@@ -11,9 +15,10 @@ import java.nio.file.Path;
  *
  * <p>Every accessor is safe to call for the whole lifetime of the plugin. The context does not expose
  * installation or uninstallation: those remain platform responsibilities.</p>
+ *
+ * @since 2026-12-17
  */
 public interface PluginContext {
-
     /**
      * The descriptor this plugin was installed from.
      *

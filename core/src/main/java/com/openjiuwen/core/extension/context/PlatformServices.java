@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.context;
 
 /**
@@ -6,9 +10,10 @@ package com.openjiuwen.core.extension.context;
  * <p>Plugins receive platform services rather than direct access to platform internals. Each accessor
  * returns {@code null} when the host has not installed that service, so plugin code must tolerate
  * absence instead of assuming a fully featured platform.</p>
+ *
+ * @since 2026-12-17
  */
 public interface PlatformServices {
-
     /**
      * Resolves a named service the platform chose to publish.
      *

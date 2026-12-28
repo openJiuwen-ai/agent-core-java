@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 import java.util.Objects;
@@ -14,7 +18,7 @@ import java.util.Objects;
  * @param output               accumulated output
  * @param inputType            input class token
  * @param outputType           output class token
- * @param supportsMatchPattern whether pattern filtering applies
+ * @param isPatternAware       whether pattern filtering applies
  * @param <I>                  input payload type
  * @param <O>                  output payload type
  */
@@ -24,13 +28,18 @@ public record SimpleEvent<I, O>(
         O output,
         Class<I> inputType,
         Class<O> outputType,
-        boolean supportsMatchPattern) implements Event<I, O> {
+        boolean isPatternAware) implements Event<I, O> {
 
     public SimpleEvent {
         Objects.requireNonNull(eventType, "eventType");
         Objects.requireNonNull(input, "input");
         Objects.requireNonNull(inputType, "inputType");
         Objects.requireNonNull(outputType, "outputType");
+    }
+
+    @Override
+    public boolean supportsMatchPattern() {
+        return isPatternAware;
     }
 
     /**
@@ -67,6 +76,6 @@ public record SimpleEvent<I, O>(
 
     @Override
     public Event<I, O> withOutput(O newOutput) {
-        return new SimpleEvent<>(eventType, input, newOutput, inputType, outputType, supportsMatchPattern);
+        return new SimpleEvent<>(eventType, input, newOutput, inputType, outputType, isPatternAware);
     }
 }

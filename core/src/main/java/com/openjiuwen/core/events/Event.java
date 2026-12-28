@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 /**
@@ -10,7 +14,7 @@ package com.openjiuwen.core.events;
  * @param <I> input payload type
  * @param <O> output payload type
  */
-public interface Event<I, O> {
+public interface Event<I extends Object, O extends Object> {
 
     /**
      * Logical event type, always one of the constants declared in {@link EventTypes}.

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 /**
@@ -7,10 +11,11 @@ package com.openjiuwen.core.events;
  * the system. Without filtering, a handler interested in one tool would be invoked for all of them.
  * The bus only consults a pattern when the event reports
  * {@link Event#supportsMatchPattern()} as {@code true}.</p>
+ *
+ * @since 2026-12-17
  */
 @FunctionalInterface
 public interface MatchPattern {
-
     /**
      * Tests whether the event should be routed to the handler owning this pattern.
      *

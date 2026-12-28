@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 import com.openjiuwen.core.events.EventHandler;
@@ -19,9 +23,10 @@ import java.util.Objects;
  *
  * <p>Instances are single-use and confined to the thread running prepare; they are not thread safe by
  * design, because a plugin's create routine is expected to be sequential.</p>
+ *
+ * @since 2026-12-17
  */
 public final class DefaultExtensionRegistrar implements ExtensionRegistrar {
-
     private final String pluginId;
     private final List<HandlerDeclaration> declarations = new ArrayList<>();
 
@@ -54,7 +59,7 @@ public final class DefaultExtensionRegistrar implements ExtensionRegistrar {
             EventHandler<?, ?> handler,
             MatchPattern pattern,
             HandlerLevel level,
-            boolean shortCircuit) {
+            boolean isShortCircuit) {
         Objects.requireNonNull(eventType, "eventType");
         Objects.requireNonNull(handler, "handler");
         Objects.requireNonNull(level, "level");
@@ -67,7 +72,7 @@ public final class DefaultExtensionRegistrar implements ExtensionRegistrar {
                             + "; only USER and BUILTIN are plugin-assignable");
         }
         HandlerDeclaration declaration = new HandlerDeclaration(
-                eventType, handler, pattern, level, shortCircuit);
+                eventType, handler, pattern, level, isShortCircuit);
         HandlerLevel effective = declaration.effectiveLevel();
         if (!effective.isPluginAssignable()) {
             throw new IllegalArgumentException(

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 import com.openjiuwen.core.events.HandlerDeclaration;
@@ -10,9 +14,10 @@ import java.util.List;
  * <p>The registrar is a staging buffer, not a live bus. Nothing a plugin registers here is visible to
  * dispatch until the platform publishes the accumulated declarations. That separation is what makes
  * plugin enablement atomic: a failed prepare simply discards the buffer.</p>
+ *
+ * @since 2026-12-17
  */
 public interface ExtensionRegistrar {
-
     /**
      * Registers a handler at {@link com.openjiuwen.core.events.HandlerLevel#USER} with no filter.
      *
@@ -44,14 +49,14 @@ public interface ExtensionRegistrar {
      * @param handler      the handler instance
      * @param pattern      optional filter, {@code null} to match every event of the type
      * @param level        priority tier; {@code CORE} is rejected for plugin code
-     * @param shortCircuit whether a non-null output may terminate the chain
+     * @param isShortCircuit whether a non-null output may terminate the chain
      */
     default void register(
             String eventType,
             com.openjiuwen.core.events.EventHandler<?, ?> handler,
             com.openjiuwen.core.events.MatchPattern pattern,
             com.openjiuwen.core.events.HandlerLevel level,
-            boolean shortCircuit) {
+            boolean isShortCircuit) {
         register(eventType, handler, pattern, level);
     }
 

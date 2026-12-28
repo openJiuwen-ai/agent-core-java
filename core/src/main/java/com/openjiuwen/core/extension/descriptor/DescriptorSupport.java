@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.descriptor;
 
 import com.openjiuwen.core.extension.descriptor.PluginConfig;
@@ -11,9 +15,10 @@ import java.util.Map;
  *
  * <p>Keeps the descriptor-to-runtime translation in one place so a hot update, a fresh enable and a
  * test all build the same context shape.</p>
+ *
+ * @since 2026-12-17
  */
 public final class DescriptorSupport {
-
     private DescriptorSupport() {
     }
 
@@ -32,8 +37,8 @@ public final class DescriptorSupport {
         values.put("plugin.id", descriptor.id());
         values.put("plugin.version", descriptor.version());
         values.put("plugin.domain", descriptor.domain());
-        values.put("plugin.enabled", descriptor.enabled());
-        values.put("plugin.bundle", descriptor.bundle());
+        values.put("plugin.enabled", descriptor.isEnabled());
+        values.put("plugin.bundle", descriptor.isBundle());
         values.put("security.trustLevel", descriptor.securityConfig().trustLevel());
         values.put("classloader.mode", descriptor.classloaderConfig().mode());
         return new PluginConfig(descriptor.id(), values);

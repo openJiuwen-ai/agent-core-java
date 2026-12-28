@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 import java.time.Duration;
@@ -8,9 +12,10 @@ import java.util.List;
  *
  * <p>Mutating operations are rejected, so code holding this handle can inspect live handlers without
  * bypassing the registrar's atomic publish path.</p>
+ *
+ * @since 2026-12-18
  */
 public final class ReadOnlyEventBus implements ExtensionEventBus {
-
     private final ExtensionEventBus delegate;
 
     /**

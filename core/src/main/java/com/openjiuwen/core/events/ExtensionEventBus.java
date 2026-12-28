@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 import java.time.Duration;
@@ -13,9 +17,10 @@ import java.util.List;
  * <p>Implementations must be safe for concurrent use. Registration and dispatch may race, and a
  * dispatch already in flight is expected to observe a consistent snapshot rather than a half-applied
  * batch.</p>
+ *
+ * @since 2026-12-17
  */
 public interface ExtensionEventBus {
-
     /**
      * Registers a single handler.
      *

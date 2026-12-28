@@ -290,10 +290,10 @@ class PluginTest {
         ToolResult ok = ToolResult.ok(mutable);
         mutable.put("k", "changed");
         assertThat(ok.data()).containsEntry("k", "v");
-        assertThat(ok.error()).isFalse();
+        assertThat(ok.isError()).isFalse();
 
         ToolResult err = ToolResult.error("nope");
-        assertThat(err.error()).isTrue();
+        assertThat(err.isError()).isTrue();
         assertThat(err.data()).containsEntry("error", "nope");
     }
 }

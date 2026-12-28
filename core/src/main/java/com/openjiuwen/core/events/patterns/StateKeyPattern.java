@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events.patterns;
 
 import com.openjiuwen.core.events.Event;
@@ -20,8 +24,8 @@ public record StateKeyPattern(String packageId, String key) implements MatchPatt
         if (!(event.input() instanceof StateAddress address)) {
             return false;
         }
-        boolean packageOk = packageId == null || packageId.equals(address.packageId());
-        boolean keyOk = key == null || key.equals(address.key());
-        return packageOk && keyOk;
+        boolean isPackageOk = packageId == null || packageId.equals(address.packageId());
+        boolean isKeyOk = key == null || key.equals(address.key());
+        return isPackageOk && isKeyOk;
     }
 }

@@ -148,7 +148,7 @@ class PluginLifecycleEndToEndTest {
 
         var drainResult = drain.drain(pluginId, java.time.Duration.ofSeconds(3));
         finisher.join(3000);
-        assertThat(drainResult.drained()).isTrue();
+        assertThat(drainResult.isDrained()).isTrue();
 
         // ---- unpublish and destroy ----
         assertThat(bus.unregisterEventHandlers(handlerIds)).isEqualTo(2);

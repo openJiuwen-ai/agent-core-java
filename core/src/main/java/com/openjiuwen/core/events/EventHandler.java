@@ -1,4 +1,10 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
+
+import java.util.Optional;
 
 /**
  * Processes one event during dispatch.
@@ -12,7 +18,7 @@ package com.openjiuwen.core.events;
  * @param <O> output payload type
  */
 @FunctionalInterface
-public interface EventHandler<I, O> {
+public interface EventHandler<I extends Object, O extends Object> {
 
     /**
      * Handles the event.
@@ -26,13 +32,13 @@ public interface EventHandler<I, O> {
     /**
      * Per-handler override of the registration tier.
      *
-     * <p>Returning {@code null} means "use the level supplied at registration time". A non-null value
-     * takes precedence, which lets a plugin ship one handler class and vary its tier per registration
-     * site.</p>
+     * <p>Returning an empty {@code Optional} means "use the level supplied at registration time". A
+     * present value takes precedence, which lets a plugin ship one handler class and vary its tier per
+     * registration site.</p>
      *
-     * @return the tier override, or {@code null} to defer to the registration level
+     * @return the tier override, empty to defer to the registration level
      */
-    default HandlerLevel overrideLevel() {
-        return null;
+    default Optional<HandlerLevel> overrideLevel() {
+        return Optional.empty();
     }
 }

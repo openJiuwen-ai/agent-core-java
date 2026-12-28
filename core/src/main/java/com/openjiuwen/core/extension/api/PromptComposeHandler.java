@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.api;
 
 import com.openjiuwen.core.events.dto.PromptComposeInput;
@@ -7,10 +11,11 @@ import com.openjiuwen.core.events.dto.PromptComposeInput;
  *
  * <p>Plugin developers implement this as a lambda and pass it to
  * {@link Plugin#registerPromptCompose}.
+ *
+ * @since 2026-12-17
  */
 @FunctionalInterface
 public interface PromptComposeHandler {
-
     /**
      * Composes a full prompt from rendered sections.
      *

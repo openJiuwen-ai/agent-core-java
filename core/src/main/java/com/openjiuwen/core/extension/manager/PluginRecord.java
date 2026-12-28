@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.manager;
 
 import com.openjiuwen.core.extension.descriptor.PluginDescriptor;
@@ -22,7 +26,6 @@ import java.util.Objects;
  * is not thread safe on its own and is never exposed outside the manager.</p>
  */
 final class PluginRecord {
-
     /** Installation facts; replaced wholesale by a hot update. */
     private PluginDescriptor descriptor;
 
@@ -151,7 +154,9 @@ final class PluginRecord {
         }
     }
 
-    /** Drops every handle to the loaded generation so a reload starts clean. */
+    /**
+     * Drops every handle to the loaded generation so a reload starts clean.
+     */
     void clearLoadedGeneration() {
         factories.clear();
         publishedHandlerIds.clear();

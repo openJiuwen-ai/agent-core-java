@@ -1,9 +1,15 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.manifest;
 
 import com.openjiuwen.core.extension.descriptor.PluginDescriptor;
+
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,9 +36,10 @@ import java.util.regex.Pattern;
  * <p>YAML is loaded through {@link SafeConstructor}, so an artifact cannot instantiate arbitrary
  * classes through tags. Nesting depth and document size are bounded by {@link LoaderOptions} to keep a
  * hostile descriptor from exhausting the stack or the heap.</p>
+ *
+ * @since 2026-12-17
  */
 public final class PluginManifestParser {
-
     /** Canonical descriptor path inside a plugin artifact. */
     public static final String MANIFEST_PATH = "META-INF/jiuwen-plugin.yaml";
 
@@ -87,7 +94,7 @@ public final class PluginManifestParser {
         Object document;
         try {
             document = newYaml().load(input);
-        } catch (RuntimeException parseFailure) {
+        } catch (YAMLException parseFailure) {
             throw new PluginManifestException(null, MANIFEST_PATH,
                     "not valid YAML: " + parseFailure.getMessage(), parseFailure);
         }
@@ -127,40 +134,31 @@ public final class PluginManifestParser {
             throw new PluginManifestException(id, "plugin.version",
                     "must look like a semantic version, got '" + version + "'");
         }
-        String domain = optionalString(plugin, "domain", "");
-        boolean enabled = optionalBoolean(plugin, "enable", true);
+
         boolean isBundle = optionalBoolean(plugin, "isBundle", false);
         List<String> members = optionalStringList(plugin, "members", "plugin.members");
-
-        Map<String, Object> requires = optionalMap(plugin, "requires");
-        List<String> requiresPackages = optionalStringList(requires, "packages", "plugin.requires.packages");
-        String minJava = optionalString(requires, "java", "17");
-
-        List<PluginDescriptor.ExtensionDescriptor> extensions =
-                parseExtensions(id, plugin.get("extensions"));
-
-        PluginDescriptor.ClassLoaderConfig classLoaderConfig =
-                parseClassLoader(id, optionalMap(root, "classloader"));
-        PluginDescriptor.SecurityConfig securityConfig =
-                parseSecurity(id, optionalMap(root, "security"));
-
         if (isBundle && members.isEmpty()) {
             throw new PluginManifestException(id, "plugin.members",
                     "a bundle plugin must list at least one member");
         }
 
+        Map<String, Object> requires = optionalMap(plugin, "requires");
+        List<String> requiresPackages = optionalStringList(requires, "packages", "plugin.requires.packages");
+        String minJava = optionalString(requires, "java", "17");
+        String domain = optionalString(plugin, "domain", "");
+        boolean isEnabled = optionalBoolean(plugin, "enable", true);
         return new PluginDescriptor(
                 id,
                 version,
                 domain,
                 requiresPackages,
                 minJava,
-                enabled,
+                isEnabled,
                 isBundle,
                 members,
-                extensions,
-                classLoaderConfig,
-                securityConfig);
+                parseExtensions(id, plugin.get("extensions")),
+                parseClassLoader(id, optionalMap(root, "classloader")),
+                parseSecurity(id, optionalMap(root, "security")));
     }
 
     private List<PluginDescriptor.ExtensionDescriptor> parseExtensions(String pluginId, Object raw)
@@ -297,14 +295,14 @@ public final class PluginManifestParser {
         return trimmed.isEmpty() ? fallback : trimmed;
     }
 
-    private static boolean optionalBoolean(Map<String, Object> parent, String key, boolean fallback)
+    private static boolean optionalBoolean(Map<String, Object> parent, String key, boolean isFallback)
             throws PluginManifestException {
         Object value = parent.get(key);
         if (value == null) {
-            return fallback;
+            return isFallback;
         }
-        if (value instanceof Boolean flag) {
-            return flag;
+        if (value instanceof Boolean isFlag) {
+            return isFlag;
         }
         if (value instanceof String text) {
             if ("true".equalsIgnoreCase(text)) {

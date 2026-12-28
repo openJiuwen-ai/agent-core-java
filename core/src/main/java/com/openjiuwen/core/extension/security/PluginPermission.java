@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.security;
 
 import java.util.Objects;
@@ -98,7 +102,6 @@ public record PluginPermission(PermissionType type, String argument) {
 
     /** Capability families a plugin may request. */
     public enum PermissionType {
-
         /** Read files beneath a directory. */
         FILE_READ,
 

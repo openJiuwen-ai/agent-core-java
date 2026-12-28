@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.exception;
 
 /**
@@ -6,9 +10,10 @@ package com.openjiuwen.core.extension.exception;
  * <p>The bus catches handler failures and continues the chain rather than failing the whole dispatch,
  * but it still needs a carrier type for the recorded failure and for callers that opt into fail-fast
  * behaviour.</p>
+ *
+ * @since 2026-12-17
  */
 public class HandlerExecutionException extends RuntimeException {
-
     private static final long serialVersionUID = 1L;
 
     /** Identifier of the handler that failed. */

@@ -246,7 +246,7 @@ class DefaultPluginManagerTest {
 
         UnloadResult result = manager.uninstall("com.example.gone");
 
-        assertThat(result.drained()).isTrue();
+        assertThat(result.isDrained()).isTrue();
         assertThat(manager.getState("com.example.gone")).isEqualTo(PluginState.UNINSTALLED);
         assertThat(runtime.eventBus().getHandlers("*")).isEmpty();
         assertThat(manager.listInstalled()).isEmpty();
@@ -386,7 +386,7 @@ class DefaultPluginManagerTest {
 
         UnloadResult result = manager.restart("com.example.restart", RestartReason.MANUAL);
 
-        assertThat(result.drained()).isTrue();
+        assertThat(result.isDrained()).isTrue();
         assertThat(manager.getState("com.example.restart")).isEqualTo(PluginState.ENABLED);
         assertThat(runtime.eventBus().getHandlers("*")).hasSize(1);
     }

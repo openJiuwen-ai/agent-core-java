@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.manager;
 
 import com.openjiuwen.core.extension.descriptor.PluginDescriptor;
@@ -33,6 +37,7 @@ import com.openjiuwen.core.extension.security.PluginGate;
 import com.openjiuwen.core.extension.security.PluginSecurityChecker;
 import com.openjiuwen.core.extension.security.SafeExtractor;
 import com.openjiuwen.core.extension.security.SecurityVerdict;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -86,9 +91,10 @@ import java.util.stream.Stream;
  * <p>All methods acquire the per-plugin lock through {@link #withLock} and never call another public
  * method of this class while holding it. Internal helpers assume the lock is already held, which keeps
  * reentrancy out of the design entirely.</p>
+ *
+ * @since 2026-12-17
  */
 public final class DefaultPluginManager implements PluginManager {
-
     private static final Logger LOG = LoggerFactory.getLogger(DefaultPluginManager.class);
 
     /** Default grace period for in-flight calls during withdrawal. */
@@ -168,7 +174,7 @@ public final class DefaultPluginManager implements PluginManager {
         ensureLayout();
 
         SecurityVerdict verdict = securityChecker.inspect(pluginFile);
-        if (!verdict.safe()) {
+        if (!verdict.isSafe()) {
             throw new PluginException(null, "plugin artifact rejected: " + verdict.summary());
         }
 
@@ -200,10 +206,10 @@ public final class DefaultPluginManager implements PluginManager {
                 }
 
                 PluginRecord record = new PluginRecord(descriptor, target);
+                records.put(descriptor.id(), record);
                 try {
-                    records.put(descriptor.id(), record);
                     transition(record, PluginState.INSTALLED, "artifact extracted to " + target);
-                } catch (RuntimeException failure) {
+                } catch (IllegalStateException failure) {
                     records.remove(descriptor.id());
                     deleteQuietly(target);
                     throw failure;
@@ -420,56 +426,7 @@ public final class DefaultPluginManager implements PluginManager {
         transition(record, PluginState.LOADING, "creating class loader and extensions");
 
         try {
-            PluginDescriptor descriptor = record.descriptor();
-            if (descriptor.extensions().isEmpty()) {
-                // A plugin with no entry points would enable yet contribute nothing, which is almost
-                // certainly a packaging mistake rather than an intentional empty plugin.
-                throw new PluginException(pluginId,
-                        "plugin declares no extensions; nothing would be published");
-            }
-
-            List<String> overlaps = splitPackageDetector.conflictingPackages(
-                    pluginId, DescriptorSupport.packagesOf(descriptor));
-
-            // Resolve grants before any plugin code runs: a plugin's very first action may be a
-            // capability-gated call, so the gate must already be primed.
-            pluginGate.register(descriptor);
-
-            PluginClassLoader loader = new PluginClassLoader(
-                    pluginId,
-                    toUrls(collectClasspath(record.artifactDir())),
-                    DefaultPluginManager.class.getClassLoader(),
-                    descriptor.classloaderConfig().whitelist(),
-                    descriptor.classloaderConfig().mode());
-            record.classLoader(loader);
-            retentionDetector.trackClassLoader(pluginId, loader);
-
-            splitPackageDetector.register(pluginId, DescriptorSupport.packagesOf(descriptor));
-            if (!overlaps.isEmpty()) {
-                LOG.warn("plugin {} shares packages with another plugin: {}", pluginId, overlaps);
-            }
-
-            DefaultExtensionRegistrar registrar = new DefaultExtensionRegistrar(pluginId);
-            DefaultPluginContext context = buildContext(descriptor, loader);
-
-            List<ExtensionFactory> factories = instantiateFactories(pluginId, descriptor, loader);
-            prepareAll(pluginId, factories, context, registrar);
-
-            // Publish only after every extension prepared. A partially prepared plugin must never
-            // become visible to dispatch.
-            List<String> published = eventBus.registerEventHandlers(pluginId, registrar.drain());
-            factories.forEach(record::addFactory);
-            record.publishedHandlerIds(published);
-
-            // Open and immediately close a drain gate so withdrawal always has a gate to close.
-            // The in-flight counter itself is maintained by the bus through the invocation gate
-            // wired in PluginService, so this pair only ensures the gate exists from the start.
-            drainCoordinator.beginCall(pluginId);
-            drainCoordinator.endCall(pluginId);
-
-            transition(record, PluginState.ENABLED,
-                    published.size() + " handler(s) from " + factories.size() + " extension(s)");
-            LOG.info("enabled plugin {} with {} handler(s)", pluginId, published.size());
+            publishEnabled(record);
         } catch (PluginException failure) {
             rollbackEnable(record, failure);
             throw failure;
@@ -486,6 +443,83 @@ public final class DefaultPluginManager implements PluginManager {
     }
 
     /**
+     * Builds the class loader, extensions and handlers for a plugin being enabled, then publishes it.
+     *
+     * @param record the plugin being enabled, already moved to {@code LOADING}
+     * @throws PluginException when loading, prepare or publish fails
+     * @throws IOException     when the class path or data directory cannot be prepared
+     */
+    private void publishEnabled(PluginRecord record) throws PluginException, IOException {
+        String pluginId = record.pluginId();
+        PluginDescriptor descriptor = record.descriptor();
+        if (descriptor.extensions().isEmpty()) {
+            // A plugin with no entry points would enable yet contribute nothing, which is almost
+            // certainly a packaging mistake rather than an intentional empty plugin.
+            throw new PluginException(pluginId,
+                    "plugin declares no extensions; nothing would be published");
+        }
+
+        List<String> overlaps = splitPackageDetector.conflictingPackages(
+                pluginId, DescriptorSupport.packagesOf(descriptor));
+
+        // Resolve grants before any plugin code runs: a plugin's very first action may be a
+        // capability-gated call, so the gate must already be primed.
+        pluginGate.register(descriptor);
+
+        PluginClassLoader loader = createClassLoader(pluginId, record.artifactDir(), descriptor);
+        record.classLoader(loader);
+        retentionDetector.trackClassLoader(pluginId, loader);
+
+        splitPackageDetector.register(pluginId, DescriptorSupport.packagesOf(descriptor));
+        if (!overlaps.isEmpty()) {
+            LOG.warn("plugin {} shares packages with another plugin: {}", pluginId, overlaps);
+        }
+
+        DefaultExtensionRegistrar registrar = new DefaultExtensionRegistrar(pluginId);
+        DefaultPluginContext context = buildContext(descriptor, loader);
+
+        List<ExtensionFactory> factories = instantiateFactories(pluginId, descriptor, loader);
+        prepareAll(pluginId, factories, context, registrar);
+
+        // Publish only after every extension prepared. A partially prepared plugin must never
+        // become visible to dispatch.
+        List<String> published = eventBus.registerEventHandlers(pluginId, registrar.drain());
+        factories.forEach(record::addFactory);
+        record.publishedHandlerIds(published);
+
+        // Open and immediately close a drain gate so withdrawal always has a gate to close.
+        // The in-flight counter itself is maintained by the bus through the invocation gate
+        // wired in PluginService, so this pair only ensures the gate exists from the start.
+        drainCoordinator.beginCall(pluginId);
+        drainCoordinator.endCall(pluginId);
+
+        transition(record, PluginState.ENABLED,
+                published.size() + " handler(s) from " + factories.size() + " extension(s)");
+        LOG.info("enabled plugin {} with {} handler(s)", pluginId, published.size());
+    }
+
+    /**
+     * Creates the isolating class loader for a plugin artifact directory.
+     *
+     * @param pluginId the plugin id
+     * @param artifactDir the directory holding the plugin's class path
+     * @param descriptor the descriptor whose class loader policy applies
+     * @return the new class loader
+     * @throws MalformedURLException when a class path entry cannot be turned into a URL
+     * @throws IOException           when the artifact directory cannot be walked
+     */
+    private PluginClassLoader createClassLoader(
+            String pluginId, Path artifactDir, PluginDescriptor descriptor)
+            throws MalformedURLException, IOException {
+        return new PluginClassLoader(
+                pluginId,
+                toUrls(collectClasspath(artifactDir)),
+                DefaultPluginManager.class.getClassLoader(),
+                descriptor.classloaderConfig().whitelist(),
+                descriptor.classloaderConfig().mode());
+    }
+
+    /**
      * Loads and instantiates each declared {@link ExtensionFactory}.
      *
      * @param pluginId   the plugin id
@@ -498,7 +532,6 @@ public final class DefaultPluginManager implements PluginManager {
             String pluginId,
             PluginDescriptor descriptor,
             PluginClassLoader loader) throws PluginException {
-
         List<ExtensionFactory> factories = new ArrayList<>(descriptor.extensions().size());
 
         try {
@@ -557,6 +590,10 @@ public final class DefaultPluginManager implements PluginManager {
     /**
      * Runs the prepare stage for every factory against one shared registrar.
      *
+     * @param pluginId  the plugin being prepared
+     * @param factories the factories to prepare
+     * @param context   the plugin context handed to each factory
+     * @param registrar the shared registrar collecting declarations
      * @throws PluginException when any factory fails to prepare or produces no declarations
      */
     private void prepareAll(
@@ -564,7 +601,6 @@ public final class DefaultPluginManager implements PluginManager {
             List<ExtensionFactory> factories,
             DefaultPluginContext context,
             DefaultExtensionRegistrar registrar) throws PluginException {
-
         for (ExtensionFactory factory : factories) {
             try {
                 factory.create(context, registrar);
@@ -592,12 +628,17 @@ public final class DefaultPluginManager implements PluginManager {
      * artifact leaves the running generation untouched. Once prepared, the new generation is published
      * through {@code replacePublished} — which registers before unregistering — and only then is the
      * old generation drained and destroyed.</p>
+     *
+     * @param pluginId      the plugin being replaced
+     * @param newPluginFile the replacement artifact
+     * @return the unload report of the withdrawn generation
+     * @throws PluginException when staging, validation or publication fails
      */
     private UnloadResult hotUpdateLocked(String pluginId, Path newPluginFile) throws PluginException {
         PluginRecord record = records.get(pluginId);
 
         SecurityVerdict verdict = securityChecker.inspect(newPluginFile);
-        if (!verdict.safe()) {
+        if (!verdict.isSafe()) {
             throw new PluginException(pluginId,
                     "replacement artifact rejected: " + verdict.summary());
         }
@@ -615,106 +656,196 @@ public final class DefaultPluginManager implements PluginManager {
                                 + "', expected '" + pluginId + "'");
             }
 
-            Path newDir = layout.pluginVersionDir(newDescriptor.id(), newDescriptor.version());
-            PluginDescriptor previousDescriptor = record.descriptor();
             Path previousDir = record.artifactDir();
-            boolean wasEnabled = record.state() == PluginState.ENABLED;
-
-            if (newDir.equals(previousDir)) {
-                // Same version replaced in place: extracting over the live directory would delete
-                // the files the running loader still maps, so this generation goes to a fresh
-                // sibling directory and the old tree is removed only after the loader is closed.
-                newDir = layout.pluginDir(pluginId).resolve(
-                        newDescriptor.version() + "-update-"
-                                + UUID.randomUUID().toString().substring(0, 8));
-            }
+            Path newDir = hotUpdateDirectory(pluginId, newDescriptor, previousDir);
             moveIntoPlace(staging, newDir);
             staging = null;
-
-            // Resolve the replacement's grants before any of its code runs, and restore the previous
-            // grants if preparation fails so the running generation keeps its capabilities.
-            pluginGate.register(newDescriptor);
-            PluginClassLoader newLoader = new PluginClassLoader(
-                    pluginId,
-                    toUrls(collectClasspath(newDir)),
-                    DefaultPluginManager.class.getClassLoader(),
-                    newDescriptor.classloaderConfig().whitelist(),
-                    newDescriptor.classloaderConfig().mode());
-            DefaultExtensionRegistrar registrar = new DefaultExtensionRegistrar(pluginId);
-            DefaultPluginContext newContext = new DefaultPluginContext(
-                    newDescriptor,
-                    newLoader,
-                    layout.ensureDataDir(pluginId),
-                    DescriptorSupport.configFrom(newDescriptor),
-                    platformServices,
-                    eventBus);
-
-            List<ExtensionFactory> newFactories = List.of();
-            try {
-                newFactories = instantiateFactories(pluginId, newDescriptor, newLoader);
-                prepareAll(pluginId, newFactories, newContext, registrar);
-            } catch (PluginException | RuntimeException | Error preparationFailure) {
-                destroyFactories(pluginId, newFactories);
-                closeLoader(pluginId, newLoader);
-                deleteQuietly(newDir);
-                restoreGrants(pluginId, previousDescriptor);
-                throw preparationFailure;
-            }
-
-            List<String> oldHandlerIds = List.copyOf(record.publishedHandlerIds());
-            PluginClassLoader oldLoader = record.classLoader();
-            List<ExtensionFactory> oldFactories = List.copyOf(record.factories());
-
-            if (record.state() == PluginState.STALE) {
-                // A stale plugin's gate was left closed by the timed-out drain. Re-admit calls so
-                // the freshly published handlers are dispatchable; calls still in flight remain
-                // counted so the old generation is not torn down underneath them.
-                drainCoordinator.reopen(pluginId);
-            }
-
-            // Publish-then-unpublish keeps at least one live handler for every affected type.
-            List<String> published = wasEnabled
-                    ? eventBus.replacePublished(pluginId, oldHandlerIds, registrar.drain())
-                    : eventBus.registerEventHandlers(pluginId, registrar.drain());
-
-            if (!wasEnabled) {
-                // A disabled or stale plugin skips the LOADING edge during a hot update, so walk
-                // the state machine explicitly instead of jumping straight to ENABLED.
-                if (PluginStateMachine.isAllowed(record.state(), PluginState.LOADING)) {
-                    transition(record, PluginState.LOADING, "hot update while disabled");
-                }
-            }
-
-            record.clearLoadedGeneration();
-            record.classLoader(newLoader);
-            newFactories.forEach(record::addFactory);
-            record.publishedHandlerIds(published);
-            record.descriptor(newDescriptor);
-            record.artifactDir(newDir);
-            retentionDetector.trackClassLoader(pluginId, newLoader);
-
-            UnloadResult report = retireGeneration(record, oldLoader, oldFactories, oldHandlerIds);
-
-            // Only delete the old tree once its loader is closed; a loader kept alive because the
-            // old generation did not drain leaves the directory pinned.
-            if (!previousDir.equals(newDir) && report.classLoaderClosed()) {
-                deleteQuietly(previousDir);
-            }
-            if (!wasEnabled && PluginStateMachine.isAllowed(record.state(), PluginState.ENABLED)) {
-                transition(record, PluginState.ENABLED, "hot updated while disabled");
-            }
-
-            fire(PluginLifecycleEvent.of(pluginId, PluginState.ENABLED, PluginState.ENABLED,
-                    "hot updated " + previousDescriptor.version() + " -> " + newDescriptor.version()));
-            LOG.info("hot updated plugin {} {} -> {}",
-                    pluginId, previousDescriptor.version(), newDescriptor.version());
-            return report;
+            return replaceGeneration(record, newDescriptor, newDir, previousDir);
         } catch (IOException failure) {
             throw new PluginException(pluginId,
                     "cannot hot update plugin: " + failure.getMessage(), failure);
         } finally {
             deleteQuietly(staging);
         }
+    }
+
+    /**
+     * Picks the directory a replacement generation is extracted into.
+     *
+     * @param pluginId    the plugin being updated
+     * @param descriptor  the replacement descriptor
+     * @param previousDir the directory of the live generation
+     * @return the target directory for the replacement
+     */
+    private Path hotUpdateDirectory(String pluginId, PluginDescriptor descriptor, Path previousDir) {
+        Path newDir = layout.pluginVersionDir(descriptor.id(), descriptor.version());
+        if (newDir.equals(previousDir)) {
+            // Same version replaced in place: extracting over the live directory would delete
+            // the files the running loader still maps, so this generation goes to a fresh
+            // sibling directory and the old tree is removed only after the loader is closed.
+            newDir = layout.pluginDir(pluginId).resolve(
+                    descriptor.version() + "-update-"
+                            + UUID.randomUUID().toString().substring(0, 8));
+        }
+        return newDir;
+    }
+
+    /**
+     * Prepares a replacement generation fully and swaps it in for the live one.
+     *
+     * @param record      the plugin record being replaced
+     * @param newDescriptor the replacement descriptor
+     * @param newDir      the directory the replacement was extracted into
+     * @param previousDir the directory of the live generation
+     * @return the unload report of the withdrawn generation
+     * @throws PluginException when preparation fails
+     * @throws IOException     when the plugin context cannot be built
+     */
+    private UnloadResult replaceGeneration(
+            PluginRecord record, PluginDescriptor newDescriptor, Path newDir, Path previousDir)
+            throws PluginException, IOException {
+        String pluginId = record.pluginId();
+
+        // Resolve the replacement's grants before any of its code runs, and restore the previous
+        // grants if preparation fails so the running generation keeps its capabilities.
+        pluginGate.register(newDescriptor);
+        PluginClassLoader newLoader = createClassLoader(pluginId, newDir, newDescriptor);
+        DefaultExtensionRegistrar registrar = new DefaultExtensionRegistrar(pluginId);
+        DefaultPluginContext newContext = new DefaultPluginContext(
+                newDescriptor,
+                newLoader,
+                layout.ensureDataDir(pluginId),
+                DescriptorSupport.configFrom(newDescriptor),
+                platformServices,
+                eventBus);
+
+        List<ExtensionFactory> newFactories = List.of();
+        try {
+            newFactories = instantiateFactories(pluginId, newDescriptor, newLoader);
+            prepareAll(pluginId, newFactories, newContext, registrar);
+        } catch (PluginException | RuntimeException | Error preparationFailure) {
+            destroyFactories(pluginId, newFactories);
+            closeLoader(pluginId, newLoader);
+            deleteQuietly(newDir);
+            restoreGrants(pluginId, record.descriptor());
+            throw preparationFailure;
+        }
+        return swapGeneration(record, newDescriptor, newDir, previousDir, newLoader, newFactories,
+                registrar);
+    }
+
+    /**
+     * Publishes the prepared replacement and retires the previous generation.
+     *
+     * @param record        the plugin record being replaced
+     * @param newDescriptor the replacement descriptor
+     * @param newDir        the directory the replacement was extracted into
+     * @param previousDir   the directory of the live generation
+     * @param newLoader     the loader of the replacement generation
+     * @param newFactories  the factories of the replacement generation
+     * @param registrar     the registrar holding the replacement's declarations
+     * @return the unload report of the withdrawn generation
+     */
+    private UnloadResult swapGeneration(
+            PluginRecord record,
+            PluginDescriptor newDescriptor,
+            Path newDir,
+            Path previousDir,
+            PluginClassLoader newLoader,
+            List<ExtensionFactory> newFactories,
+            DefaultExtensionRegistrar registrar) {
+        String pluginId = record.pluginId();
+        boolean isEnabledBefore = record.state() == PluginState.ENABLED;
+        if (record.state() == PluginState.STALE) {
+            // A stale plugin's gate was left closed by the timed-out drain. Re-admit calls so
+            // the freshly published handlers are dispatchable; calls still in flight remain
+            // counted so the old generation is not torn down underneath them.
+            drainCoordinator.reopen(pluginId);
+        }
+
+        // Publish-then-unpublish keeps at least one live handler for every affected type.
+        List<String> oldHandlerIds = List.copyOf(record.publishedHandlerIds());
+        List<String> published = isEnabledBefore
+                ? eventBus.replacePublished(pluginId, oldHandlerIds, registrar.drain())
+                : eventBus.registerEventHandlers(pluginId, registrar.drain());
+
+        if (!isEnabledBefore) {
+            // A disabled or stale plugin skips the LOADING edge during a hot update, so walk
+            // the state machine explicitly instead of jumping straight to ENABLED.
+            if (PluginStateMachine.isAllowed(record.state(), PluginState.LOADING)) {
+                transition(record, PluginState.LOADING, "hot update while disabled");
+            }
+        }
+
+        PluginDescriptor previousDescriptor = record.descriptor();
+        PluginClassLoader oldLoader = record.classLoader();
+        List<ExtensionFactory> oldFactories = List.copyOf(record.factories());
+        installGeneration(record, newDescriptor, newDir, newLoader, newFactories, published);
+        UnloadResult report = retireGeneration(record, oldLoader, oldFactories, oldHandlerIds);
+        finishSwap(record, newDescriptor, newDir, previousDir, previousDescriptor,
+                isEnabledBefore, report);
+        return report;
+    }
+
+    /**
+     * Switches the record over to the replacement generation and tracks it for retention.
+     *
+     * @param record       the plugin record being switched
+     * @param newDescriptor the replacement descriptor
+     * @param newDir       the replacement generation's directory
+     * @param newLoader    the replacement generation's class loader
+     * @param newFactories the replacement generation's factories
+     * @param published    the published handler ids of the replacement
+     */
+    private void installGeneration(
+            PluginRecord record,
+            PluginDescriptor newDescriptor,
+            Path newDir,
+            PluginClassLoader newLoader,
+            List<ExtensionFactory> newFactories,
+            List<String> published) {
+        record.clearLoadedGeneration();
+        record.classLoader(newLoader);
+        newFactories.forEach(record::addFactory);
+        record.publishedHandlerIds(published);
+        record.descriptor(newDescriptor);
+        record.artifactDir(newDir);
+        retentionDetector.trackClassLoader(record.pluginId(), newLoader);
+    }
+
+    /**
+     * Releases the previous generation's directory and fires the completion notification.
+     *
+     * @param record             the plugin record already switched to the new generation
+     * @param newDescriptor      the replacement descriptor
+     * @param newDir             the new generation's directory
+     * @param previousDir        the previous generation's directory
+     * @param previousDescriptor the previous generation's descriptor
+     * @param isEnabledBefore    whether the plugin was enabled before the update
+     * @param report             the unload report of the previous generation
+     */
+    private void finishSwap(
+            PluginRecord record,
+            PluginDescriptor newDescriptor,
+            Path newDir,
+            Path previousDir,
+            PluginDescriptor previousDescriptor,
+            boolean isEnabledBefore,
+            UnloadResult report) {
+        String pluginId = record.pluginId();
+        // Only delete the old tree once its loader is closed; a loader kept alive because the
+        // old generation did not drain leaves the directory pinned.
+        if (!previousDir.equals(newDir) && report.isClassLoaderClosed()) {
+            deleteQuietly(previousDir);
+        }
+        if (!isEnabledBefore && PluginStateMachine.isAllowed(record.state(), PluginState.ENABLED)) {
+            transition(record, PluginState.ENABLED, "hot updated while disabled");
+        }
+
+        fire(PluginLifecycleEvent.of(pluginId, PluginState.ENABLED, PluginState.ENABLED,
+                "hot updated " + previousDescriptor.version() + " -> " + newDescriptor.version()));
+        LOG.info("hot updated plugin {} {} -> {}",
+                pluginId, previousDescriptor.version(), newDescriptor.version());
     }
 
     // ================================================================ internals: withdraw
@@ -745,12 +876,12 @@ public final class DefaultPluginManager implements PluginManager {
         }
         record.publishedHandlerIds(List.of());
 
-        boolean loaderClosed;
-        if (drainResult.drained()) {
+        boolean isLoaderClosed;
+        if (drainResult.isDrained()) {
             destroyFactories(pluginId, record.factories());
             record.factories().clear();
             destroyRetired(record);
-            loaderClosed = closeLoader(pluginId, record.classLoader());
+            isLoaderClosed = closeLoader(pluginId, record.classLoader());
             record.classLoader(null);
             // Revoke capabilities together with the handlers: a withdrawn plugin must not retain grants.
             pluginGate.unregister(pluginId);
@@ -758,12 +889,12 @@ public final class DefaultPluginManager implements PluginManager {
             // Closing the loader while a handler is still on the stack would turn a slow call into a
             // NoClassDefFoundError. Keep loader, factories and grants alive and mark the plugin STALE
             // so a later disable/uninstall can retry the drain and finish the cleanup.
-            loaderClosed = record.classLoader() == null;
+            isLoaderClosed = record.classLoader() == null;
         }
 
         RetentionReport report = retentionDetector.detect(pluginId);
 
-        PluginState nextState = (drainResult.drained() && !report.hasRetention())
+        PluginState nextState = (drainResult.isDrained() && !report.hasRetention())
                 ? PluginState.DISABLED
                 : PluginState.STALE;
         if (PluginStateMachine.isAllowed(record.state(), nextState)) {
@@ -772,23 +903,23 @@ public final class DefaultPluginManager implements PluginManager {
             record.state(previous);
         }
         fire(new PluginLifecycleEvent(pluginId, previous, record.state(), Instant.now(),
-                reason + "; drained=" + drainResult.drained(), null));
+                reason + "; drained=" + drainResult.isDrained(), null));
 
         if (record.state() == PluginState.STALE) {
             LOG.warn("plugin {} is stale after withdrawal: {}", pluginId, report.summary());
         }
-        if (drainResult.drained()) {
+        if (drainResult.isDrained()) {
             // Teardown is complete; release the closed gate so a later enable starts fresh.
             drainCoordinator.forget(pluginId);
         }
 
         return new UnloadResult(
                 pluginId,
-                drainResult.drained(),
+                drainResult.isDrained(),
                 drainResult.inflightCount(),
                 drainResult.waited(),
                 report.retainedHandlerIds(),
-                loaderClosed);
+                isLoaderClosed);
     }
 
     /**
@@ -799,6 +930,10 @@ public final class DefaultPluginManager implements PluginManager {
      * outlive the timeout their factories and loader are kept in the record's retired lists and
      * released by a later withdrawal instead of being closed underneath a running call.</p>
      *
+     * @param record         the plugin record being updated
+     * @param oldLoader      the class loader of the retired generation
+     * @param oldFactories   the factories of the retired generation
+     * @param oldHandlerIds  the handler ids of the retired generation
      * @return a drain report describing the retired generation
      */
     private UnloadResult retireGeneration(
@@ -812,28 +947,32 @@ public final class DefaultPluginManager implements PluginManager {
             // replacePublished already withdrew these; this is a defensive second pass.
             eventBus.unregisterEventHandlers(oldHandlerIds);
         }
-        boolean loaderClosed;
-        if (drainResult.drained()) {
+        boolean isLoaderClosed;
+        if (drainResult.isDrained()) {
             destroyFactories(pluginId, oldFactories);
-            loaderClosed = closeLoader(pluginId, oldLoader);
+            isLoaderClosed = closeLoader(pluginId, oldLoader);
         } else {
             LOG.warn("old generation of {} did not drain ({} in flight); deferring its teardown",
                     pluginId, drainResult.inflightCount());
             record.retire(oldFactories, oldLoader);
-            loaderClosed = false;
+            isLoaderClosed = false;
         }
 
         RetentionReport report = retentionDetector.detect(pluginId);
         return new UnloadResult(
                 pluginId,
-                drainResult.drained(),
+                drainResult.isDrained(),
                 drainResult.inflightCount(),
                 drainResult.waited(),
                 report.retainedHandlerIds(),
-                loaderClosed);
+                isLoaderClosed);
     }
 
-    /** Destroys factories and closes loaders of generations whose drain timed out earlier. */
+    /**
+     * Destroys factories and closes loaders of generations whose drain timed out earlier.
+     *
+     * @param record the plugin record holding the retired generations
+     */
     private void destroyRetired(PluginRecord record) {
         String pluginId = record.pluginId();
         if (record.retiredFactories().isEmpty() && record.retiredLoaders().isEmpty()) {
@@ -851,6 +990,7 @@ public final class DefaultPluginManager implements PluginManager {
         for (ExtensionFactory factory : factories) {
             try {
                 factory.destroy();
+                // code-gate-ignore: G.ERR.02 — teardown is best effort: plugin code may throw any runtime exception and must not block withdrawal
             } catch (RuntimeException failure) {
                 // Destroy is best effort: a plugin that throws here must not block withdrawal.
                 LOG.warn("plugin {} extension {} threw from destroy()",
@@ -872,14 +1012,21 @@ public final class DefaultPluginManager implements PluginManager {
         }
     }
 
-    /** Undoes a partially completed enable so a retry starts from a clean slate. */
-    private void rollbackEnable(PluginRecord record, Throwable failure) {        String pluginId = record.pluginId();
+    /**
+     * Undoes a partially completed enable so a retry starts from a clean slate.
+     *
+     * @param record  the plugin record to roll back
+     * @param failure the failure that triggered the rollback
+     */
+    private void rollbackEnable(PluginRecord record, Throwable failure) {
+        String pluginId = record.pluginId();
         record.lastFailure(failure);
 
         List<String> handlerIds = List.copyOf(record.publishedHandlerIds());
         if (!handlerIds.isEmpty()) {
             try {
                 eventBus.unregisterEventHandlers(handlerIds);
+                // code-gate-ignore: G.ERR.02 — rollback is best effort: a cleanup failure must not mask the original enable failure
             } catch (RuntimeException cleanupFailure) {
                 LOG.warn("plugin {} rollback could not unpublish handlers", pluginId, cleanupFailure);
             }
@@ -910,6 +1057,7 @@ public final class DefaultPluginManager implements PluginManager {
     private void restoreGrants(String pluginId, PluginDescriptor previous) {
         try {
             pluginGate.register(previous);
+            // code-gate-ignore: G.ERR.02 — grant restoration is best effort: a failure must not mask the original preparation failure
         } catch (RuntimeException restoreFailure) {
             // The old generation is still live, so failing to restore its grants is worth a warning
             // but must not mask the original preparation failure.
@@ -943,7 +1091,13 @@ public final class DefaultPluginManager implements PluginManager {
 
     /** An action that may fail with a {@link PluginException}. */
     @FunctionalInterface
-    private interface LockedAction<T> {
+    private interface LockedAction<T extends Object> {
+        /**
+         * Runs the action while the plugin lock is held.
+         *
+         * @return the action result
+         * @throws PluginException when the action fails
+         */
         T run() throws PluginException;
     }
 
@@ -983,6 +1137,10 @@ public final class DefaultPluginManager implements PluginManager {
      *
      * <p>The canonical path is {@code META-INF/jiuwen-plugin.yaml}; a root-level copy is accepted too
      * so authors are not forced into one exact layout.</p>
+     *
+     * @param root the extracted artifact root
+     * @return the manifest path
+     * @throws PluginException when no manifest is present
      */
     private static Path locateManifest(Path root) throws PluginException {
         Path canonical = root.resolve(PluginManifestParser.MANIFEST_PATH);
@@ -1026,6 +1184,10 @@ public final class DefaultPluginManager implements PluginManager {
      *
      * <p>Extraction happens in staging so a half-extracted artifact never appears at a path the loader
      * would scan.</p>
+     *
+     * @param staging the staged directory to move
+     * @param target  the final location
+     * @throws IOException when the move fails
      */
     private void moveIntoPlace(Path staging, Path target) throws IOException {
         Files.createDirectories(target.getParent());
@@ -1094,7 +1256,13 @@ public final class DefaultPluginManager implements PluginManager {
                 eventBus);
     }
 
-    /** Moves a plugin to a new state, enforcing the state machine and notifying observers. */
+    /**
+     * Moves a plugin to a new state, enforcing the state machine and notifying observers.
+     *
+     * @param record the plugin record to transition
+     * @param target the target state
+     * @param detail human readable context recorded on the lifecycle event
+     */
     private void transition(PluginRecord record, PluginState target, String detail) {
         PluginState previous = record.state();
         PluginStateMachine.requireAllowed(record.pluginId(), previous, target);
@@ -1106,6 +1274,7 @@ public final class DefaultPluginManager implements PluginManager {
         for (PluginLifecycleListener listener : listeners) {
             try {
                 listener.onTransition(event);
+                // code-gate-ignore: G.ERR.02 — listener isolation: an observer failure must never break an already-applied transition
             } catch (RuntimeException failure) {
                 // An observer must never break a transition that already happened.
                 LOG.warn("lifecycle listener {} threw for plugin {}",

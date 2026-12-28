@@ -53,7 +53,7 @@ class HotUpdateTest {
         Path replacement = new TestPluginBuilder("com.example.hot", "2.0.0").build(home);
         UnloadResult result = manager.hotUpdate("com.example.hot", replacement);
 
-        assertThat(result.drained()).isTrue();
+        assertThat(result.isDrained()).isTrue();
         assertThat(manager.getState("com.example.hot")).isEqualTo(PluginState.ENABLED);
         assertThat(manager.getDescriptor("com.example.hot"))
                 .hasValueSatisfying(descriptor -> assertThat(descriptor.version()).isEqualTo("2.0.0"));
@@ -194,7 +194,7 @@ class HotUpdateTest {
         Path sameVersion = new TestPluginBuilder("com.example.samever", "1.0.0").build(home);
         UnloadResult result = manager.hotUpdate("com.example.samever", sameVersion);
 
-        assertThat(result.drained()).isTrue();
+        assertThat(result.isDrained()).isTrue();
         assertThat(manager.getState("com.example.samever")).isEqualTo(PluginState.ENABLED);
         assertThat(runtime.eventBus().getHandlers(EventTypes.TOOL_CALL)).hasSize(1);
         assertThat(runtime.eventBus().dispatch(com.openjiuwen.core.events.SimpleEvent.of(

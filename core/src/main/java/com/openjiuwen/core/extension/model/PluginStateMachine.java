@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.model;
 
 import java.util.EnumSet;
@@ -11,9 +15,10 @@ import java.util.Set;
  * <p>Encoding the table in one place keeps every caller honest: an operation that would move a plugin
  * along an illegal edge fails fast with a clear message instead of leaving the registry in a state no
  * other component expects.</p>
+ *
+ * @since 2026-12-17
  */
 public final class PluginStateMachine {
-
     /** Edges the machine permits, keyed by source state. */
     private static final Map<PluginState, Set<PluginState>> ALLOWED = Map.of(
             PluginState.UNINSTALLED, EnumSet.of(PluginState.INSTALLED),

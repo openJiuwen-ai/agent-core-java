@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.retention;
 
 import com.openjiuwen.core.events.ExtensionEventBus;
@@ -24,9 +28,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *   <li>threads whose name still carries the plugin id;</li>
  *   <li>class loaders the platform failed to close, or that still report loaded classes.</li>
  * </ol>
+ *
+ * @since 2026-12-17
  */
 public final class RetentionDetector {
-
     /** Longest prefix of a plugin id expected to appear in a plugin-owned thread name. */
     private static final int MIN_THREAD_NAME_TOKEN = 3;
 
@@ -146,9 +151,9 @@ public final class RetentionDetector {
                 return false;
             }
             int end = index + pluginId.length();
-            boolean startBoundary = index == 0 || isSeparator(threadName.charAt(index - 1));
-            boolean endBoundary = end == threadName.length() || isSeparator(threadName.charAt(end));
-            if (startBoundary && endBoundary) {
+            boolean isStartBoundary = index == 0 || isSeparator(threadName.charAt(index - 1));
+            boolean isEndBoundary = end == threadName.length() || isSeparator(threadName.charAt(end));
+            if (isStartBoundary && isEndBoundary) {
                 return true;
             }
             from = index + 1;

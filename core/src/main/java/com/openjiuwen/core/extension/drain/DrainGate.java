@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.drain;
 
 import org.slf4j.Logger;
@@ -18,7 +22,6 @@ import java.util.concurrent.locks.ReentrantLock;
  * when the count hits zero.</p>
  */
 final class DrainGate {
-
     private static final Logger LOG = LoggerFactory.getLogger(DrainGate.class);
 
     private final String pluginId;
@@ -27,7 +30,7 @@ final class DrainGate {
     private final Condition idle = lock.newCondition();
 
     /** Set once the plugin is being withdrawn, so new calls can be refused rather than raced. */
-    private volatile boolean closed = false;
+    private volatile boolean isClosed = false;
 
     DrainGate(String pluginId) {
         this.pluginId = pluginId;
@@ -45,7 +48,7 @@ final class DrainGate {
     boolean enter() {
         lock.lock();
         try {
-            if (closed) {
+            if (isClosed) {
                 return false;
             }
             inflight.incrementAndGet();
@@ -106,7 +109,7 @@ final class DrainGate {
     void close() {
         lock.lock();
         try {
-            closed = true;
+            isClosed = true;
         } finally {
             lock.unlock();
         }
@@ -122,7 +125,7 @@ final class DrainGate {
     void reopen() {
         lock.lock();
         try {
-            closed = false;
+            isClosed = false;
         } finally {
             lock.unlock();
         }
@@ -134,7 +137,7 @@ final class DrainGate {
      * @return the closed flag
      */
     boolean isClosed() {
-        return closed;
+        return isClosed;
     }
 
     /**

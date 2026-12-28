@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.events;
 
 /**
@@ -10,9 +14,10 @@ package com.openjiuwen.core.events;
  *
  * <p>Plugins are only allowed to declare {@link #USER} or {@link #BUILTIN}. The {@link #CORE} tier
  * is reserved for platform code so an installed plugin can never displace a built-in fallback.</p>
+ *
+ * @since 2026-12-17
  */
 public enum HandlerLevel {
-
     /** Plugin contributed handler with the highest priority; may short-circuit lower tiers. */
     USER,
 

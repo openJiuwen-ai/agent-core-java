@@ -1,7 +1,12 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.security;
 
 import com.openjiuwen.core.extension.descriptor.PluginDescriptor;
 import com.openjiuwen.core.extension.exception.PluginSecurityException;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,9 +30,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>An unknown plugin, an unparsable grant, or a request with no matching grant is denied. Silently
  * permitting on ambiguity would make the gate decorative.</p>
+ *
+ * @since 2026-12-17
  */
 public final class PluginGate {
-
     private static final Logger LOG = LoggerFactory.getLogger(PluginGate.class);
 
     /** Capabilities the PARTNER tier is allowed to request. */
@@ -202,13 +208,13 @@ public final class PluginGate {
      *
      * @param pluginId the plugin acting
      * @param path     the path it wants to touch
-     * @param write    whether the operation writes
+     * @param isWrite  whether the operation writes
      * @throws PluginSecurityException when the operation is not permitted
      */
-    public void checkFileAccess(String pluginId, Path path, boolean write)
+    public void checkFileAccess(String pluginId, Path path, boolean isWrite)
             throws PluginSecurityException {
         Objects.requireNonNull(path, "path");
-        PluginPermission.PermissionType type = write
+        PluginPermission.PermissionType type = isWrite
                 ? PluginPermission.PermissionType.FILE_WRITE
                 : PluginPermission.PermissionType.FILE_READ;
         check(pluginId, new PluginPermission(type, PluginPermission.normalizePath(path.toString())));
@@ -245,22 +251,22 @@ public final class PluginGate {
             return;
         }
         int budget = 0;
-        boolean declared = false;
+        boolean isDeclared = false;
         for (PluginPermission granted : current.permissions()) {
             if (granted.type() != PluginPermission.PermissionType.THREAD) {
                 continue;
             }
-            declared = true;
+            isDeclared = true;
             if (granted.argument().isEmpty()) {
                 // An argument-less grant means "unbounded within this tier".
                 return;
             }
             budget += parseCount(granted.argument());
         }
-        if (!declared || threadCount > budget) {
+        if (!isDeclared || threadCount > budget) {
             throw new PluginSecurityException(pluginId,
                     "thread budget exceeded: requested " + threadCount
-                            + ", granted " + (declared ? budget : 0));
+                            + ", granted " + (isDeclared ? budget : 0));
         }
     }
 

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.classloader;
 
 import java.io.IOException;
@@ -25,9 +29,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>The loader tracks the class names it defined itself, which {@code RetentionDetector} uses to
  * attribute leaks after uninstall.</p>
+ *
+ * @since 2026-12-17
  */
 public class PluginClassLoader extends URLClassLoader {
-
     /** Prefixes that must always resolve through the parent loader. */
     private static final List<String> MANDATORY_PREFIXES = List.of(
             "com.openjiuwen.core.extension.",
@@ -47,7 +52,7 @@ public class PluginClassLoader extends URLClassLoader {
 
     private final String pluginId;
     private final List<String> whitelistPrefixes;
-    private final boolean parentFirstAll;
+    private final boolean isParentFirstAll;
     private final Set<String> selfDefinedClasses = ConcurrentHashMap.newKeySet();
 
     /**
@@ -58,7 +63,7 @@ public class PluginClassLoader extends URLClassLoader {
      * behavioural probe cannot distinguish open from closed. Retention detection therefore relies on
      * this flag instead of guessing.</p>
      */
-    private volatile boolean closed;
+    private volatile boolean isClosed;
 
     /**
      * Creates a loader with the default whitelist.
@@ -101,7 +106,7 @@ public class PluginClassLoader extends URLClassLoader {
         this.pluginId = Objects.requireNonNull(pluginId, "pluginId");
         Objects.requireNonNull(parent, "parent");
         this.whitelistPrefixes = mergeWhitelist(whitelist);
-        this.parentFirstAll = com.openjiuwen.core.extension.descriptor.PluginDescriptor.ClassLoaderConfig
+        this.isParentFirstAll = com.openjiuwen.core.extension.descriptor.PluginDescriptor.ClassLoaderConfig
                 .CHILD_FIRST.equals(mode);
     }
 
@@ -111,6 +116,9 @@ public class PluginClassLoader extends URLClassLoader {
      * <p>A plugin may add prefixes but cannot remove the mandatory ones, because dropping the
      * contract prefixes would let the plugin redefine platform interfaces and cause
      * {@code ClassCastException} across every boundary.</p>
+     *
+     * @param supplied the plugin-supplied prefixes, may be {@code null}
+     * @return the merged, deduplicated whitelist
      */
     private static List<String> mergeWhitelist(List<String> supplied) {
         if (supplied == null || supplied.isEmpty()) {
@@ -122,31 +130,31 @@ public class PluginClassLoader extends URLClassLoader {
     }
 
     @Override
-    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+    protected Class<?> loadClass(String name, boolean isResolve) throws ClassNotFoundException {
         synchronized (getClassLoadingLock(name)) {
             Class<?> loaded = findLoadedClass(name);
             if (loaded != null) {
-                if (resolve) {
+                if (isResolve) {
                     resolveClass(loaded);
                 }
                 return loaded;
             }
 
-            if (parentFirstAll || isWhitelisted(name)) {
+            if (isParentFirstAll || isWhitelisted(name)) {
                 // Contract and JDK types must be shared with the platform, never redefined here.
-                return super.loadClass(name, resolve);
+                return super.loadClass(name, isResolve);
             }
 
             try {
                 Class<?> defined = findClass(name);
                 selfDefinedClasses.add(name);
-                if (resolve) {
+                if (isResolve) {
                     resolveClass(defined);
                 }
                 return defined;
             } catch (ClassNotFoundException notInPlugin) {
                 // Not shipped by the plugin: fall back to the parent so platform utilities still work.
-                return super.loadClass(name, resolve);
+                return super.loadClass(name, isResolve);
             }
         }
     }
@@ -199,7 +207,7 @@ public class PluginClassLoader extends URLClassLoader {
      * @return {@code true} after {@link #close()} has run
      */
     public boolean isClosed() {
-        return closed;
+        return isClosed;
     }
 
     @Override
@@ -208,6 +216,6 @@ public class PluginClassLoader extends URLClassLoader {
         // observable to retention detection.
         super.close();
         selfDefinedClasses.clear();
-        closed = true;
+        isClosed = true;
     }
 }

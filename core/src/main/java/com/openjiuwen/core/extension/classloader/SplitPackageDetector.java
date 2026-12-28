@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.classloader;
 
 import java.util.ArrayList;
@@ -19,9 +23,10 @@ import java.util.Set;
  *
  * <p>This detector runs before a plugin is enabled and reports collisions so they can be rejected at
  * install time rather than surfacing as a runtime cast failure.</p>
+ *
+ * @since 2026-12-17
  */
 public final class SplitPackageDetector {
-
     /** Map of package name to the plugins contributing it. */
     private final Map<String, Set<String>> packageOwners = new HashMap<>();
 
@@ -100,8 +105,8 @@ public final class SplitPackageDetector {
             if (owners == null) {
                 continue;
             }
-            boolean ownedByOther = owners.stream().anyMatch(owner -> !owner.equals(pluginId));
-            if (ownedByOther) {
+            boolean isOwnedByOther = owners.stream().anyMatch(owner -> !owner.equals(pluginId));
+            if (isOwnedByOther) {
                 conflicts.add(packageName);
             }
         }

@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.descriptor;
 
 import java.util.Map;
@@ -45,10 +49,10 @@ public record PluginConfig(String pluginId, Map<String, Object> values) {
      * Boolean lookup with a fallback.
      *
      * @param key          configuration key
-     * @param defaultValue value returned when the key is absent
-     * @return the configured boolean or {@code defaultValue}
+     * @param isDefaultValue value returned when the key is absent
+     * @return the configured boolean or {@code isDefaultValue}
      */
-    public boolean getBoolean(String key, boolean defaultValue) {
-        return get(key, Boolean.class, defaultValue);
+    public boolean getBoolean(String key, boolean isDefaultValue) {
+        return get(key, Boolean.class, isDefaultValue);
     }
 }

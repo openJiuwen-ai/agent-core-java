@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.security;
 
 import org.slf4j.Logger;
@@ -20,14 +24,17 @@ import java.util.zip.ZipFile;
  * The inspection in {@link PluginSecurityChecker} has already rejected dangerous artifacts; this class
  * assumes a hostile archive anyway, because defence in depth is cheap here and a missed check is
  * unrecoverable.</p>
+ *
+ * @since 2026-12-17
  */
 public final class SafeExtractor {
-
     private static final Logger LOG = LoggerFactory.getLogger(SafeExtractor.class);
 
     private final SecurityLimits limits;
 
-    /** Creates an extractor with the default limits. */
+    /**
+     * Creates an extractor with the default limits.
+     */
     public SafeExtractor() {
         this(SecurityLimits.DEFAULT);
     }
@@ -70,10 +77,9 @@ public final class SafeExtractor {
                             + " entries");
                 }
 
-                String normalized = PluginSecurityChecker.normalizeEntryName(entry.getName());
-                if (normalized == null) {
-                    throw new IOException("entry escapes the plugin directory: " + entry.getName());
-                }
+                String normalized = PluginSecurityChecker.normalizeEntryName(entry.getName())
+                        .orElseThrow(() -> new IOException(
+                                "entry escapes the plugin directory: " + entry.getName()));
 
                 Path destination = root.resolve(normalized).normalize();
                 if (!destination.startsWith(root)) {
@@ -110,7 +116,11 @@ public final class SafeExtractor {
     /**
      * Streams one entry to disk, enforcing the per-entry and running totals.
      *
+     * @param input          the entry content stream
+     * @param destination    the file to write
+     * @param alreadyWritten bytes already written across previous entries
      * @return the number of bytes written for this entry
+     * @throws IOException when reading or writing fails
      */
     private long copyBounded(InputStream input, Path destination, long alreadyWritten) throws IOException {
         byte[] buffer = new byte[8192];

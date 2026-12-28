@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.drain;
 
 import org.slf4j.Logger;
@@ -19,9 +23,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Usage around a plugin invocation is a try/finally pair of {@link #beginCall} and
  * {@link #endCall}. A plugin being withdrawn calls {@link #drain}, which blocks until the counter
  * reaches zero or the deadline passes.</p>
+ *
+ * @since 2026-12-17
  */
 public final class DrainCoordinator {
-
     private static final Logger LOG = LoggerFactory.getLogger(DrainCoordinator.class);
 
     private final Map<String, DrainGate> gates = new ConcurrentHashMap<>();
@@ -96,17 +101,17 @@ public final class DrainCoordinator {
      *
      * @param pluginId   the plugin to wait on
      * @param timeout    maximum time to wait
-     * @param closeGate  {@code true} to close the gate before waiting (drain), {@code false} to leave it
-     *                   open (awaitQuiescent)
+     * @param isCloseGate {@code true} to close the gate before waiting (drain), {@code false} to leave
+     *                    it open (awaitQuiescent)
      * @return the drain outcome
      */
-    private DrainResult awaitAndReport(String pluginId, Duration timeout, boolean closeGate) {
+    private DrainResult awaitAndReport(String pluginId, Duration timeout, boolean isCloseGate) {
         DrainGate gate = gates.get(pluginId);
         if (gate == null) {
             return DrainResult.alreadyDrained(pluginId);
         }
 
-        if (closeGate) {
+        if (isCloseGate) {
             gate.close();
         }
         long startedAt = System.nanoTime();
@@ -116,12 +121,12 @@ public final class DrainCoordinator {
             if (remaining == 0) {
                 return DrainResult.success(pluginId, 0, waited);
             }
-            if (closeGate) {
+            if (isCloseGate) {
                 LOG.warn("drain of {} timed out with {} call(s) still running", pluginId, remaining);
             }
             return DrainResult.timeout(pluginId, remaining, waited);
         } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
+            // do not self-interrupt (G.CON.10); the caller observes the timeout outcome
             Duration waited = Duration.ofNanos(System.nanoTime() - startedAt);
             return DrainResult.timeout(pluginId, gate.inflightCount(), waited);
         }

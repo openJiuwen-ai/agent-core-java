@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.openjiuwen.core.extension.model;
 
 import java.time.Duration;
@@ -8,19 +12,19 @@ import java.util.Objects;
  * Outcome of withdrawing a plugin.
  *
  * @param pluginId            the plugin that was withdrawn
- * @param drained             whether every in-flight call finished before the deadline
+ * @param isDrained           whether every in-flight call finished before the deadline
  * @param inflightCount       calls still running when the report was produced
  * @param drainTime           time spent waiting for drain
  * @param retainedHandlers    handler ids still present on the bus after unpublish
- * @param classLoaderClosed   whether the plugin class loader was closed
+ * @param isClassLoaderClosed whether the plugin class loader was closed
  */
 public record UnloadResult(
         String pluginId,
-        boolean drained,
+        boolean isDrained,
         int inflightCount,
         Duration drainTime,
         List<String> retainedHandlers,
-        boolean classLoaderClosed) {
+        boolean isClassLoaderClosed) {
 
     public UnloadResult {
         Objects.requireNonNull(pluginId, "pluginId");
@@ -34,6 +38,6 @@ public record UnloadResult(
      * @return {@code true} when drain succeeded, no handler was retained and the loader was closed
      */
     public boolean isClean() {
-        return drained && inflightCount == 0 && retainedHandlers.isEmpty() && classLoaderClosed;
+        return isDrained && inflightCount == 0 && retainedHandlers.isEmpty() && isClassLoaderClosed;
     }
 }
