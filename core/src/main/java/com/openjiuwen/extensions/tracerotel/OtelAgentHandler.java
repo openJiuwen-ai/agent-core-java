@@ -1116,6 +1116,10 @@ public class OtelAgentHandler extends TraceExtAgentHandler {
                     coerceDouble(uMap.get("input_cost")),
                     coerceDouble(uMap.get("output_cost")),
                     coerceDouble(uMap.get("total_cost")));
+            OptionalLong retryCount = coerceLong(uMap.get("retry_count"));
+            if (retryCount.isPresent() && retryCount.getAsLong() > 0) {
+                span.setAttribute(SemConv.OJ_REQUEST_RETRY_COUNT, retryCount.getAsLong());
+            }
         }
     }
 
