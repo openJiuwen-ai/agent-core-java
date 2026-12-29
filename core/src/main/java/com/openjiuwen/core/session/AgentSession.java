@@ -313,6 +313,7 @@ public class AgentSession implements AgentSessionApi {
     public void commit() {
         if (inner.checkpointer() != null) {
             inner.checkpointer().postAgentExecute(inner);
+            inner.checkpointer().agentExecutionFinished(inner);
         }
     }
 
