@@ -39,6 +39,7 @@ public class PermissionEngine {
     private final List<String> trustedDirs;
     private ExternalDirectoryChecker externalChecker;
     private FileGuardChecker fileGuard;
+    private List<PermissionComponent> components = List.of();
 
     public PermissionEngine() {
         this((Map<String, Object>) null, null, null, null);
@@ -87,8 +88,7 @@ public class PermissionEngine {
         this.modelName = modelName;
         this.workspaceRoot = workspaceRoot;
         this.trustedDirs = trustedDirs == null ? List.of() : List.copyOf(trustedDirs);
-        this.externalChecker = new ExternalDirectoryChecker(this.config, this.workspaceRoot);
-        this.fileGuard = FileGuardChecker.build(this.config, this.workspaceRoot, this.trustedDirs);
+        rebuildCheckers();
     }
 
     public PermissionEngine(
@@ -103,8 +103,32 @@ public class PermissionEngine {
     public void updateConfig(Map<String, Object> config) {
         this.config = normalizeConfig(config);
         this.enabled = boolOrDefault(this.config.get("enabled"), true);
+        rebuildCheckers();
+    }
+
+    /**
+     * Builds the checks again from the current config. The checks are built once per config, not per call, because
+     * the file guard compiles its rules.
+     */
+    private void rebuildCheckers() {
         this.externalChecker = new ExternalDirectoryChecker(this.config, this.workspaceRoot);
         this.fileGuard = FileGuardChecker.build(this.config, this.workspaceRoot, this.trustedDirs);
+        this.components = buildComponents();
+    }
+
+    /**
+     * Lists the components the engine asks, in the order they are asked. The external-directory check and the file
+     * guard are the first two; a subclass adds the guards of its host after them.
+     *
+     * @return the components, in the order they are asked
+     */
+    protected List<PermissionComponent> buildComponents() {
+        List<PermissionComponent> list = new ArrayList<>();
+        list.add(new ExternalDirectoryComponent());
+        if (fileGuard != null) {
+            list.add(new FileGuardComponent());
+        }
+        return List.copyOf(list);
     }
 
     public void updateConfig(PermissionsSection config) {
@@ -150,6 +174,98 @@ public class PermissionEngine {
         return fileGuard;
     }
 
+    /**
+     * Asks every component in order and merges what they answered. A component that throws is answered for: the
+     * merge holds a refusal that names it, so a check that did not finish does not let the call through.
+     *
+     * @param asked the components to ask, in order
+     * @param toolName the name of the tool
+     * @param toolArgs the arguments of the call
+     * @return what the components answered, merged
+     */
+    private static MergedResult askComponents(
+            List<PermissionComponent> asked,
+            String toolName,
+            Map<String, Object> toolArgs
+    ) {
+        MergedResult merged = new MergedResult();
+        for (PermissionComponent component : asked) {
+            PermissionResult answer;
+            try {
+                answer = component.evaluate(toolName, toolArgs);
+            } catch (RuntimeException error) {
+                LOGGER.warn("permission.component.failed component={}", component.name(), error);
+                answer = new PermissionResult(PermissionLevel.DENY, "component_failed:" + component.name(),
+                        "Permission component " + component.name() + " failed");
+            }
+            merged.add(component.name(), answer);
+        }
+        return merged;
+    }
+
+    /**
+     * What the components answered to one call, merged as they arrive. The strictest level is kept, the rules are
+     * joined with {@code |} in the order they arrived, and the paths of every answer are kept.
+     */
+    private static final class MergedResult {
+        private PermissionLevel level;
+        private String rules;
+        private List<String> externalPaths;
+        private int answered;
+
+        private void add(String componentName, PermissionResult result) {
+            if (result == null) {
+                return;
+            }
+            answered++;
+            level = level == null ? result.getPermission() : TieredPolicy.strictest(level, result.getPermission());
+            String rule = result.getMatchedRule() != null ? result.getMatchedRule() : componentName;
+            rules = rules == null ? rule : rules + "|" + rule;
+            if (result.getExternalPaths() != null && !result.getExternalPaths().isEmpty()) {
+                externalPaths = externalPaths == null
+                        ? result.getExternalPaths()
+                        : mergePaths(externalPaths, result.getExternalPaths());
+            }
+        }
+
+        private PermissionLevel strictestWith(PermissionLevel other) {
+            if (level == null) {
+                return other;
+            }
+            return other == null ? level : TieredPolicy.strictest(other, level);
+        }
+
+        private String appendedTo(String other) {
+            return level == null ? other : other == null ? rules : other + "|" + rules;
+        }
+    }
+
+    /** The external-directory check, asked as a component. Its rule name is kept when the check gives none. */
+    private final class ExternalDirectoryComponent implements PermissionComponent {
+        @Override
+        public String name() {
+            return "external_directory";
+        }
+
+        @Override
+        public PermissionResult evaluate(String toolName, Map<String, Object> toolArgs) {
+            return externalChecker.checkExternalPaths(toolName, toolArgs);
+        }
+    }
+
+    /** The file guard, asked as a component. Its rule name is kept when the guard gives none. */
+    private final class FileGuardComponent implements PermissionComponent {
+        @Override
+        public String name() {
+            return "file_guard";
+        }
+
+        @Override
+        public PermissionResult evaluate(String toolName, Map<String, Object> toolArgs) {
+            return fileGuard.evaluate(toolName, toolArgs);
+        }
+    }
+
     public void setPermissionChecksActive(BooleanSupplier permissionChecksActive) {
         this.permissionChecksActive = permissionChecksActive;
     }
@@ -179,37 +295,9 @@ public class PermissionEngine {
         }
 
         if (includeExternalDirectory) {
-            PermissionResult externalResult = externalChecker.checkExternalPaths(toolName, resolvedArgs);
-            if (externalResult != null) {
-                if (permission == null) {
-                    permission = externalResult.getPermission();
-                    matchedRule = externalResult.getMatchedRule() != null
-                            ? externalResult.getMatchedRule()
-                            : "external_directory";
-                } else {
-                    permission = TieredPolicy.strictest(permission, externalResult.getPermission());
-                    String externalRule = externalResult.getMatchedRule() != null
-                            ? externalResult.getMatchedRule()
-                            : "external_directory";
-                    matchedRule = matchedRule + "|" + externalRule;
-                }
-            }
-
-            if (fileGuard != null) {
-                PermissionResult guardResult = fileGuard.evaluate(toolName, resolvedArgs);
-                if (guardResult != null) {
-                    String guardRule = guardResult.getMatchedRule() != null
-                            ? guardResult.getMatchedRule()
-                            : "file_guard";
-                    if (permission == null) {
-                        permission = guardResult.getPermission();
-                        matchedRule = guardRule;
-                    } else {
-                        permission = TieredPolicy.strictest(permission, guardResult.getPermission());
-                        matchedRule = matchedRule + "|" + guardRule;
-                    }
-                }
-            }
+            MergedResult merged = askComponents(components, toolName, resolvedArgs);
+            permission = merged.strictestWith(permission);
+            matchedRule = merged.appendedTo(matchedRule);
         }
         return new PermissionEvaluation(permission, matchedRule);
     }
@@ -251,44 +339,22 @@ public class PermissionEngine {
         );
 
         List<String> externalPaths = null;
-        PermissionResult externalResult = externalChecker.checkExternalPaths(toolName, resolvedArgs);
-        if (externalResult != null) {
-            permission = TieredPolicy.strictest(permission, externalResult.getPermission());
-            matchedRule = matchedRule + "|" + externalResult.getMatchedRule();
-            externalPaths = externalResult.getExternalPaths();
-            LOGGER.info(
-                    "permission.external.result tool={} checked=true permission={} matched_rule={} external_paths={}",
-                    toolName,
-                    externalResult.getPermission().value(),
-                    externalResult.getMatchedRule(),
-                    externalPaths
-            );
-        } else {
-            LOGGER.info("permission.external.result tool={} checked=true permission=none matched_rule=none external_paths=[]",
-                    toolName);
+        MergedResult merged = askComponents(components, toolName, resolvedArgs);
+        permission = merged.strictestWith(permission);
+        matchedRule = merged.appendedTo(matchedRule);
+        if (merged.externalPaths != null && !merged.externalPaths.isEmpty()) {
+            externalPaths = merged.externalPaths;
         }
-
-        if (fileGuard != null) {
-            PermissionResult guardResult = fileGuard.evaluate(toolName, resolvedArgs);
-            if (guardResult != null) {
-                permission = TieredPolicy.strictest(permission, guardResult.getPermission());
-                String guardRule = guardResult.getMatchedRule() != null
-                        ? guardResult.getMatchedRule()
-                        : "file_guard";
-                matchedRule = matchedRule + "|" + guardRule;
-                if (guardResult.getExternalPaths() != null && !guardResult.getExternalPaths().isEmpty()) {
-                    externalPaths = externalPaths == null
-                            ? guardResult.getExternalPaths()
-                            : mergePaths(externalPaths, guardResult.getExternalPaths());
-                }
-                LOGGER.info(
-                        "permission.file_guard.result tool={} permission={} matched_rule={}",
-                        toolName,
-                        guardResult.getPermission().value(),
-                        guardRule
-                );
-            }
-        }
+        LOGGER.info(
+                "permission.components.result tool={} asked={} answered={} permission={} matched_rule={} "
+                        + "external_paths={}",
+                toolName,
+                components.size(),
+                merged.answered,
+                permission.value(),
+                matchedRule,
+                externalPaths == null ? List.of() : externalPaths
+        );
 
         PermissionResult result = new PermissionResult(
                 permission,
