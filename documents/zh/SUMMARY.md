@@ -29,6 +29,7 @@
     - [上下文引擎](2.开发指南/高阶用法/上下文引擎.md)
     - [Context卸载与装载](2.开发指南/高阶用法/Context卸载与装载.md)
     - [安全护栏 Guardrail](2.开发指南/高阶用法/安全护栏Guardrail.md)
+    - [AgentGuardRail](2.开发指南/高阶用法/AgentGuardRail.md)
     - [多租户数据隔离](2.开发指南/高阶用法/多租户数据隔离.md)
     - [执行器Runner](2.开发指南/高阶用法/执行器Runner.md)
     - [人机交互](2.开发指南/高阶用法/人机交互.md)
