@@ -93,10 +93,43 @@ class PermissionComponentTest {
                 recording("second", asked, PermissionLevel.ALLOW),
                 recording("third", asked, PermissionLevel.ALLOW));
 
-        engine.checkPermission("read_file", Map.of("path", "a.txt"));
+        PermissionResult result = engine.checkPermission("read_file", Map.of("path", "a.txt"));
 
         // Every component is asked even after one asks for approval, so the approval carries every reason.
         assertThat(asked).containsExactly("first", "second", "third");
+        // All three allowed the call, so nothing stricter than the policy came out of them.
+        assertThat(result.getPermission()).isEqualTo(PermissionLevel.ALLOW);
+    }
+
+    @Test
+    void everyComponentIsAskedAfterOneAsksForApproval() {
+        List<String> asked = new ArrayList<>();
+        PermissionEngine engine = engineWith(
+                recording("first", asked, PermissionLevel.ALLOW),
+                recording("second", asked, PermissionLevel.ASK),
+                recording("third", asked, PermissionLevel.ALLOW));
+
+        PermissionResult result = engine.checkPermission("read_file", Map.of("path", "a.txt"));
+
+        // The asking component is not the last one, and the one after it is still asked.
+        assertThat(asked).containsExactly("first", "second", "third");
+        assertThat(result.getPermission()).isEqualTo(PermissionLevel.ASK);
+        assertThat(result.getMatchedRule()).contains("rule_second", "rule_third");
+    }
+
+    @Test
+    void everyComponentIsAskedAfterOneRefuses() {
+        List<String> asked = new ArrayList<>();
+        PermissionEngine engine = engineWith(
+                recording("first", asked, PermissionLevel.DENY),
+                recording("second", asked, PermissionLevel.ASK));
+
+        PermissionResult result = engine.checkPermission("read_file", Map.of("path", "a.txt"));
+
+        // A refusal does not stop the read either, so the answer carries what the later components found.
+        assertThat(asked).containsExactly("first", "second");
+        assertThat(result.getPermission()).isEqualTo(PermissionLevel.DENY);
+        assertThat(result.getMatchedRule()).contains("rule_second");
     }
 
     @Test

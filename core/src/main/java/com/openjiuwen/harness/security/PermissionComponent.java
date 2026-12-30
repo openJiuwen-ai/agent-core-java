@@ -20,7 +20,6 @@ import java.util.Map;
  */
 @FunctionalInterface
 public interface PermissionComponent {
-
     /**
      * The name a component is known by in the reason of a refusal and in the log.
      *

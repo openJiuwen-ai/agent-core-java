@@ -6,7 +6,9 @@ package com.openjiuwen.harness.security;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
@@ -24,9 +26,18 @@ import java.util.Set;
  * and {@code rd}, {@code find} with {@code -delete}, and the PowerShell {@code Remove-Item}. A call whose count
  * reaches the threshold asks; a call below it has nothing to say.
  *
- * <p>A count that cannot be completed asks as well: a target that holds an unexpanded variable, a directory that
- * cannot be read, a {@code find} expression the guard does not understand. A count that is only partly known is
- * never treated as below the threshold.
+ * <p>A count that cannot be completed asks as well: a target that holds what the shell would expand, such as a
+ * variable or a glob, a directory that cannot be read, a {@code find} expression the guard does not understand.
+ * A count that is only partly known is never treated as below the threshold.
+ *
+ * <p>The command is read the way the shell runs it. A deletion behind wrappers is found, whether the wrappers
+ * take values of their own or not: {@code sudo -u root rm -rf build} and {@code timeout 5 rm -rf build} count
+ * what {@code rm -rf build} counts. A shell started with a command text is opened, so {@code bash -c "rm -rf
+ * build"} counts as well, down to {@value #MAX_DEPTH} command texts deep.
+ *
+ * <p>The paths of the deletion are named in the reason of the answer. They are not given to the engine as paths
+ * of an external directory, because the engine would write them into the allow-list of external directories
+ * when the user asks it to remember the decision.
  *
  * <p>The guard does not read a soft-delete switch. The reference implementation counts only when its soft-delete
  * feature is on; the Java instance has no such feature, so reading the switch would leave the count off everywhere.
@@ -34,7 +45,6 @@ import java.util.Set;
  * @since 0.1.19
  */
 public final class DeletionCountGuard implements PermissionComponent {
-
     /**
      * The rule of every answer this guard gives.
      */
@@ -59,17 +69,33 @@ public final class DeletionCountGuard implements PermissionComponent {
             "rm", "rmdir", "unlink", "del", "erase", "rd", "remove-item", "ri");
 
     /**
+     * The deletion commands of cmd, whose options start with a slash.
+     */
+    private static final Set<String> CMD_DELETE_COMMANDS = Set.of("del", "erase", "rd");
+
+    /**
      * The predicates of {@code find} whose effect on the count the guard understands. An expression that names
      * another predicate asks, because the guard cannot tell what it would match.
      */
     private static final Set<String> FIND_KNOWN_OPTIONS = Set.of(
             "-name", "-iname", "-type", "-maxdepth", "-mindepth", "-path", "-ipath", "-empty", "-print", "-delete");
 
+    /**
+     * The predicates of {@code find} that take the next word as their value.
+     */
+    private static final Set<String> FIND_OPTIONS_WITH_VALUE = Set.of(
+            "-name", "-iname", "-type", "-maxdepth", "-mindepth", "-path", "-ipath");
+
+    /**
+     * The number of command texts the count opens at most. A command text inside a command text is opened in
+     * turn; a call nested deeper than this asks.
+     */
+    private static final int MAX_DEPTH = 8;
+
     private static final String ARG_COMMAND = "command";
     private static final String ARG_WORKDIR = "workdir";
     private static final String FIND = "find";
     private static final String FIND_DELETE = "-delete";
-    private static final String SUDO = "sudo";
 
     private final Path workspaceRoot;
     private final int threshold;
@@ -128,16 +154,20 @@ public final class DeletionCountGuard implements PermissionComponent {
         CountResult count;
         try {
             count = count(command, workdir);
-        } catch (RangeUnknown unknown) {
+        } catch (RangeUnknown | InvalidPathException unknown) {
+            // A path the file system of this platform cannot even name is a range that could not be determined.
             return new PermissionResult(PermissionLevel.ASK, RULE,
                     "the range of the deletion could not be determined, so the call needs an approval");
         }
         if (count.total() < threshold) {
             return null;
         }
+        // The paths are named in the reason and in nothing else. The engine writes the paths of an answer into
+        // the allow-list of external directories when the user asks it to remember the decision, and these are
+        // the paths of a deletion, not of a directory the user chose to trust.
         return new PermissionResult(PermissionLevel.ASK, RULE,
                 "this call would remove about " + count.total() + " entries, which reaches the threshold of "
-                        + threshold, count.paths().stream().map(Path::toString).toList());
+                        + threshold + ": " + count.paths().stream().map(Path::toString).toList());
     }
 
     /**
@@ -149,18 +179,12 @@ public final class DeletionCountGuard implements PermissionComponent {
      * @throws RangeUnknown when the range of a deletion could not be determined
      */
     static CountResult count(String command, Path workdir) throws RangeUnknown {
-        ShellAstParseResult parsed = ShellAst.parseShellForPermission(command);
-        if (!"simple".equals(parsed.getKind())) {
-            throw new RangeUnknown();
-        }
         Set<Path> targets = new LinkedHashSet<>();
-        for (ShellSubcommand subcommand : parsed.getSubcommands()) {
-            collectTargets(subcommand.getArgv(), workdir, targets);
-        }
+        countCommand(command, workdir, 0, targets);
         if (targets.isEmpty()) {
             return new CountResult(0, List.of());
         }
-        long total = 0;
+        long total = 0L;
         for (Path target : targets) {
             total += entryCost(target);
         }
@@ -168,9 +192,49 @@ public final class DeletionCountGuard implements PermissionComponent {
     }
 
     /**
+     * Finds the targets of the deletions in one command text, and in the command text of every shell it starts.
+     *
+     * <p>A shell started with a command text, such as {@code bash -c "rm -rf build"}, removes what its inner
+     * text removes; the inner text is read in turn, down to a bound. A text this read cannot open asks: an
+     * inner text that was not read, and an inner text that is nested too deep.
+     *
+     * @param command the command text
+     * @param workdir the directory the command runs in
+     * @param depth the number of command texts opened so far; the text of the call is at depth {@code 0}
+     * @param targets the targets found so far, added to in place
+     * @throws RangeUnknown when the range of a deletion could not be determined
+     */
+    private static void countCommand(String command, Path workdir, int depth, Set<Path> targets)
+            throws RangeUnknown {
+        if (depth > MAX_DEPTH) {
+            throw new RangeUnknown();
+        }
+        ShellAstParseResult parsed = ShellAst.parseShellForPermission(command);
+        if (!"simple".equals(parsed.getKind())) {
+            throw new RangeUnknown();
+        }
+        for (ShellSubcommand subcommand : parsed.getSubcommands()) {
+            List<String> argv = subcommand.getArgv();
+            int start = ShellCommandExpander.commandStart(argv);
+            if (start == ShellCommandExpander.NO_COMMAND) {
+                continue;
+            }
+            ShellCommandExpander.InnerText inner = ShellCommandExpander.innerText(argv, start);
+            if (!inner.readable()) {
+                throw new RangeUnknown();
+            }
+            if (inner.text() != null) {
+                countCommand(inner.text(), workdir, depth + 1, targets);
+            }
+            collectTargets(argv.subList(start, argv.size()), workdir, targets);
+        }
+    }
+
+    /**
      * Adds the targets of one simple command to the set.
      *
-     * @param argv the words of the command, with its quotes removed
+     * @param argv the words of the command from its first word on, with its quotes removed and its wrappers
+     *             skipped
      * @param workdir the directory the command runs in
      * @param targets the targets found so far, added to in place
      * @throws RangeUnknown when a target cannot be resolved or a {@code find} expression is not understood
@@ -179,13 +243,12 @@ public final class DeletionCountGuard implements PermissionComponent {
         if (argv.isEmpty()) {
             return;
         }
-        int offset = SUDO.equals(argv.get(0)) ? 1 : 0;
-        String verb = basename(argv.get(offset));
+        String verb = basename(argv.get(0));
         boolean isFind = FIND.equals(verb);
         if (!DELETE_COMMANDS.contains(verb) && !isFind) {
             return;
         }
-        List<String> rest = argv.subList(offset + 1, argv.size());
+        List<String> rest = argv.subList(1, argv.size());
         if (isFind) {
             if (rest.contains(FIND_DELETE)) {
                 targets.addAll(findTargets(rest, workdir));
@@ -195,10 +258,17 @@ public final class DeletionCountGuard implements PermissionComponent {
         // The recursive flag does not change what is counted: a directory counts by everything inside it, because
         // a directory that is removed without the flag is empty and counts nothing either way.
         List<String> operands = new ArrayList<>();
+        boolean optionsEnded = false;
         for (String arg : rest) {
-            if (!arg.startsWith("-")) {
-                operands.add(arg);
+            if (!optionsEnded && "--".equals(arg)) {
+                // What follows ends the options, so a target that starts with a dash can be named.
+                optionsEnded = true;
+                continue;
             }
+            if (!optionsEnded && isOption(arg, verb)) {
+                continue;
+            }
+            operands.add(arg);
         }
         for (String operand : operands) {
             Path target = resolve(operand, workdir);
@@ -210,7 +280,27 @@ public final class DeletionCountGuard implements PermissionComponent {
     }
 
     /**
+     * Tells whether a word is an option of a deletion command. The commands of POSIX take a dash; the commands
+     * of cmd and PowerShell take a dash as well, and cmd takes a slash too, so {@code del /s /q a} names no
+     * target called {@code /s} or {@code /q}.
+     *
+     * @param word the word as written
+     * @param verb the command the word follows
+     * @return whether the word is an option
+     */
+    private static boolean isOption(String word, String verb) {
+        if (word.startsWith("-")) {
+            return word.length() > 1;
+        }
+        return CMD_DELETE_COMMANDS.contains(verb) && word.startsWith("/") && word.length() > 1;
+    }
+
+    /**
      * Resolves the paths a {@code find ... -delete} command would reach.
+     *
+     * <p>The roots come first and the expression follows. A word of the expression that takes a value, such as
+     * the {@code name} of {@code -name name}, is the value of that predicate and not a root; so is the value of
+     * {@code -type} or of a depth.
      *
      * @param args the words after {@code find}
      * @param workdir the directory the command runs in
@@ -219,11 +309,16 @@ public final class DeletionCountGuard implements PermissionComponent {
      */
     private static List<Path> findTargets(List<String> args, Path workdir) throws RangeUnknown {
         List<Path> roots = new ArrayList<>();
+        boolean expressionStarted = false;
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
-            if (arg.startsWith("-")) {
+            if (expressionStarted || arg.startsWith("-") || arg.equals("!") || arg.equals("(")) {
+                expressionStarted = true;
                 if (!FIND_KNOWN_OPTIONS.contains(arg)) {
                     throw new RangeUnknown();
+                }
+                if (FIND_OPTIONS_WITH_VALUE.contains(arg)) {
+                    i++;
                 }
                 continue;
             }
@@ -233,19 +328,30 @@ public final class DeletionCountGuard implements PermissionComponent {
             }
             roots.add(root);
         }
+        if (roots.isEmpty()) {
+            // A find without a root searches the directory it runs in.
+            Path root = resolve(".", workdir);
+            if (root == null) {
+                throw new RangeUnknown();
+            }
+            roots.add(root);
+        }
         return roots;
     }
 
     /**
-     * Resolves one operand against the directory the command runs in. A path that still holds a shell variable
-     * cannot be resolved by a static read.
+     * Resolves one operand against the directory the command runs in. A path that still holds something the
+     * shell would expand cannot be resolved by a static read: a variable, a glob, or the home directory.
      *
      * @param operand the operand as written
      * @param workdir the directory the command runs in
-     * @return the normalised path, or {@code null} when the operand holds an unexpanded variable
+     * @return the normalised path, or {@code null} when the operand holds what the shell would expand
      */
     private static Path resolve(String operand, Path workdir) {
-        if (operand.indexOf('$') >= 0 || operand.indexOf('%') >= 0 || operand.indexOf('`') >= 0) {
+        if (operand.indexOf('$') >= 0 || operand.indexOf('%') >= 0 || operand.indexOf('`') >= 0
+                || operand.indexOf('*') >= 0 || operand.indexOf('?') >= 0 || operand.indexOf('[') >= 0
+                || operand.indexOf(']') >= 0 || operand.indexOf('{') >= 0 || operand.indexOf('}') >= 0
+                || operand.startsWith("~")) {
             return null;
         }
         Path path = Path.of(operand);
@@ -257,23 +363,26 @@ public final class DeletionCountGuard implements PermissionComponent {
 
     /**
      * Counts what removing one path would remove: one for a file or a link, the entries inside for a directory.
-     * A directory that cannot be read is a range that could not be determined.
+     * A directory that cannot be read is a range that could not be determined. A path that is not there counts
+     * nothing; a path that is there and cannot be read is not assumed to be missing.
      *
      * @param path the path to count
      * @return the number of entries
-     * @throws RangeUnknown when a directory cannot be read
+     * @throws RangeUnknown when the path cannot be read for a reason other than that it is not there
      */
     private static long entryCost(Path path) throws RangeUnknown {
         BasicFileAttributes attributes;
         try {
             attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException error) {
+            return 0L;
         } catch (IOException error) {
-            return 0;
+            throw new RangeUnknown();
         }
         if (attributes.isSymbolicLink() || !attributes.isDirectory()) {
-            return 1;
+            return 1L;
         }
-        long cost = 0;
+        long cost = 0L;
         List<Path> children;
         try (var stream = Files.list(path)) {
             children = stream.toList();

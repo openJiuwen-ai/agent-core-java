@@ -31,7 +31,6 @@ import java.util.regex.Pattern;
  * @since 0.1.19
  */
 public final class HostGuard implements PermissionComponent {
-
     /**
      * The rule of every answer this guard gives, in the vocabulary of the reference implementation.
      */
@@ -40,13 +39,6 @@ public final class HostGuard implements PermissionComponent {
     private static final String ARG_COMMAND = "command";
 
     private static final String KILL_NAME = "kill";
-
-    /**
-     * The commands that run another command in their place. A {@code kill} after one of them is the command
-     * the shell runs; after any other word it is an argument of that word, such as {@code echo kill 1}.
-     */
-    private static final Set<String> WRAPPERS = Set.of("sudo", "doas", "nohup", "timeout", "env", "command",
-            "exec", "nice", "time", "xargs", "builtin", "eval");
 
     private static final Pattern DIGITS = Pattern.compile("\\d+");
 
@@ -80,6 +72,7 @@ public final class HostGuard implements PermissionComponent {
      */
     private static final Pattern STOP_PROCESS_PID = Pattern.compile(
             "(?i)\\b(?:stop-process|spps)\\b[^\\n\\r;|&]*?\\s-+id\\s*\\(?\\s*(\\d+(?:\\s*,\\s*\\d+)*)");
+
     /**
      * {@code wmic ... processid=N ... terminate|delete}.
      */
@@ -195,9 +188,9 @@ public final class HostGuard implements PermissionComponent {
                 addAll(targets, CIM_PROCESSID, unquoted);
             }
         }
-        boolean namesListing = LISTING_PIPE.matcher(bare).find();
+        boolean handsListing = LISTING_PIPE.matcher(bare).find();
         String namedTarget = namedTargetOf(text);
-        if (targets.isEmpty() && !namesListing && namedTarget == null) {
+        if (targets.isEmpty() && !handsListing && namedTarget == null) {
             return null;
         }
         if (!targets.isEmpty()) {
@@ -211,7 +204,7 @@ public final class HostGuard implements PermissionComponent {
         if (namedTarget != null) {
             return "the command names the agent process by its name: " + namedTarget;
         }
-        if (namesListing) {
+        if (handsListing) {
             return "the command hands a process listing that names no process to a termination command";
         }
         return null;
@@ -255,33 +248,33 @@ public final class HostGuard implements PermissionComponent {
      * them is a target. {@code -l} lists the signal names and takes no target. A word that is not a number
      * ends the targets, and so does the end of the segment.
      *
+     * <p>A {@code kill} behind wrappers is found with the wrappers read as each of them reads its own
+     * arguments: {@code sudo -u root kill 1} and {@code timeout 5 kill 1} name the target {@code 1}, and the
+     * {@code root} and the {@code 5} are values of the wrappers and not targets.
+     *
      * @param segment one segment of the command, with its quotes removed
      * @return the process numbers the {@code kill} words in the segment name
      */
     static List<Long> posixKillTargets(String segment) {
-        List<Long> targets = new ArrayList<>();
         List<String> words = new ArrayList<>();
         for (Matcher matcher = KILL_WORDS.matcher(segment); matcher.find(); ) {
             words.add(matcher.group());
         }
-        int command = 0;
-        while (command < words.size() && WRAPPERS.contains(basename(words.get(command)))) {
-            command++;
+        int command = ShellCommandExpander.commandStart(words);
+        if (command == ShellCommandExpander.NO_COMMAND || !KILL_NAME.equals(basename(words.get(command)))) {
+            return List.of();
         }
-        if (command < words.size() && KILL_NAME.equals(basename(words.get(command)))) {
-            targets.addAll(targetsAfterOptions(words, command + 1));
-        }
-        return targets;
+        return targetsAfterOptions(words, command + 1);
     }
 
     private static List<Long> targetsAfterOptions(List<String> words, int first) {
         List<Long> targets = new ArrayList<>();
-        boolean optionsEnded = false;
+        boolean hasOptionsEnded = false;
         for (int index = first; index < words.size(); index++) {
             String word = words.get(index);
-            if (!optionsEnded) {
+            if (!hasOptionsEnded) {
                 if ("--".equals(word)) {
-                    optionsEnded = true;
+                    hasOptionsEnded = true;
                     continue;
                 }
                 if ("-l".equals(word)) {
@@ -306,7 +299,9 @@ public final class HostGuard implements PermissionComponent {
 
     /**
      * Removes the quoted spans of a command, so a word inside quotes is not read as a command or a target.
-     * An unclosed quote removes the rest of the text, the way the shell would wait for it to close.
+     * A double-quoted string lets a backslash escape the next character, so {@code "a \"kill 1\" b"} is one
+     * quoted span and not three; a single-quoted string does not. An unclosed quote removes the rest of the
+     * text, the way the shell would wait for it to close.
      *
      * @param text the command text
      * @return the text without its quoted spans
@@ -315,17 +310,40 @@ public final class HostGuard implements PermissionComponent {
         StringBuilder kept = new StringBuilder();
         for (int index = 0; index < text.length(); index++) {
             char c = text.charAt(index);
-            if (c == '"' || c == '\'') {
-                int end = text.indexOf(c, index + 1);
-                if (end < 0) {
-                    return kept.toString();
-                }
-                index = end;
+            if (c != '"' && c != '\'') {
+                kept.append(c);
                 continue;
             }
-            kept.append(c);
+            int end = closingQuote(text, index, c);
+            if (end < 0) {
+                return kept.toString();
+            }
+            index = end;
         }
         return kept.toString();
+    }
+
+    /**
+     * Finds the quote that closes the one at the given index. A double-quoted string lets a backslash escape
+     * the next character; a single-quoted string does not.
+     *
+     * @param text the command text
+     * @param open the index of the opening quote
+     * @param quote the quote character
+     * @return the index of the closing quote, or {@code -1} when there is none
+     */
+    private static int closingQuote(String text, int open, char quote) {
+        for (int index = open + 1; index < text.length(); index++) {
+            char c = text.charAt(index);
+            if (c == '\\' && quote == '"') {
+                index++;
+                continue;
+            }
+            if (c == quote) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     private static boolean isDigits(String word) {
@@ -362,6 +380,7 @@ public final class HostGuard implements PermissionComponent {
         collectDescendants(current, pids);
         return pids;
     }
+
     /**
      * Gives the name of the process this guard runs in, as the target of a termination command would spell
      * it: the file name of the executable without its {@code .exe} suffix.

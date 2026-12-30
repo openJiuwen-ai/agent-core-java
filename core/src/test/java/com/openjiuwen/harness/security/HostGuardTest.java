@@ -274,13 +274,82 @@ class HostGuardTest {
     }
 
     @Test
+    void aKillBehindWrappersIsReadWithTheValuesOfTheWrappersSkipped() {
+        for (String command : new String[] {
+                "sudo -u root kill " + SELF,
+                "timeout 5 kill " + SELF,
+                "env FOO=bar kill " + SELF,
+                "sudo -- kill " + SELF,
+                "sudo timeout 5 kill " + SELF}) {
+            PermissionResult result = guard().evaluate("bash", Map.of("command", command));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getReason()).as(command).contains(String.valueOf(SELF));
+        }
+    }
+
+    @Test
+    void aValueOfAWrapperIsNotReadAsATarget() {
+        // 4242 is the user number sudo is told to run as, and the duration timeout is told to wait; neither
+        // is a process the call terminates.
+        for (String command : new String[] {
+                "sudo -u " + SELF + " true",
+                "timeout " + SELF + " true",
+                "env A=" + SELF + " true"}) {
+            assertThat(guard().evaluate("bash", Map.of("command", command))).as(command).isNull();
+        }
+    }
+
+    @Test
+    void aKillWordInsideAQuotedStringWithAnEscapedQuoteIsNotACommand() {
+        // The backslash escapes the quote, so the whole text is one quoted span.
+        for (String command : new String[] {
+                "echo \"a \\\"kill " + SELF + "\\\" b\"",
+                "echo \"before \\\" kill " + SELF + " after\"",
+                "grep 'it''s kill " + SELF + "'"}) {
+            assertThat(guard().evaluate("bash", Map.of("command", command))).as(command).isNull();
+        }
+    }
+
+    @Test
+    void aKillAfterAnEscapedQuoteIsStillReadAsACommand() {
+        // The escaped quote does not end the string, but the string does end, and what follows runs.
+        PermissionResult result = guard().evaluate("bash", Map.of("command",
+                "echo \"a \\\" b\" ; kill " + SELF));
+
+        assertThat(result).isNotNull();
+        assertThat(result.getReason()).contains(String.valueOf(SELF));
+    }
+
+    @Test
     void aProcessStartedByThisProcessIsInTheTree() throws Exception {
-        Process child = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-version")
-                .start();
+        // A process that stays alive until the test ends it: java -version exits at once, and the tree is read
+        // after the read of the process, so a short-lived child is gone before the guard can see it.
+        Process child = new ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-cp",
+                System.getProperty("java.class.path"), Sleeper.class.getName()).start();
         try {
-            assertThat(HostGuard.currentProcessTree()).contains(child.pid());
+            // The child needs a moment to appear in the table of children of this process.
+            Set<Long> tree = Set.of();
+            for (int attempt = 0; attempt < 50 && !tree.contains(child.pid()); attempt++) {
+                tree = HostGuard.currentProcessTree();
+                if (!tree.contains(child.pid())) {
+                    Thread.sleep(100L);
+                }
+            }
+            assertThat(tree).contains(child.pid());
         } finally {
             child.destroyForcibly();
+            child.waitFor();
+        }
+    }
+
+    /** A process that waits until it is destroyed, started by the test above. */
+    public static final class Sleeper {
+        public static void main(String[] args) throws Exception {
+            Thread.sleep(60_000L);
+        }
+
+        private Sleeper() {
         }
     }
 

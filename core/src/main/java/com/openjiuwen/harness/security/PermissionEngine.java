@@ -120,6 +120,12 @@ public class PermissionEngine {
      * Lists the components the engine asks, in the order they are asked. The external-directory check and the file
      * guard are the first two; a subclass adds the guards of its host after them.
      *
+     * <p>The method is called from the constructor of this class, and again whenever the config changes. A
+     * subclass that overrides it must therefore not read a field of its own: when the constructor of this class
+     * runs, the fields of the subclass hold their default values, and a guard built from them would be built
+     * from {@code null} and {@code 0}. A subclass reads what it needs from the arguments of its constructor, or
+     * from the config the engine holds, which is set before this method is called.
+     *
      * @return the components, in the order they are asked
      */
     protected List<PermissionComponent> buildComponents() {
