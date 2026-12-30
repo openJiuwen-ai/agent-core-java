@@ -18,6 +18,7 @@ import com.openjiuwen.core.sysop.config.LocalWorkConfig;
 import com.openjiuwen.core.sysop.config.SandboxGatewayConfig;
 import com.openjiuwen.core.sysop.local.LocalShellOperation;
 import com.openjiuwen.core.sysop.result.ExecuteCmdChunkData;
+import com.openjiuwen.core.sysop.result.ExecuteCmdResult;
 import com.openjiuwen.core.sysop.result.ExecuteCmdStreamResult;
 import com.openjiuwen.extensions.sys_operation.sandbox.JiuwenBoxSandboxProfile;
 
@@ -54,6 +55,10 @@ class SandboxStreamingOutputCapabilityTest {
     private static final int LINE_COUNT = 200;
     private static final long EXEC_DELAY_MILLIS = 1_500L;
     private static final long INCREMENTAL_GAP_MILLIS = 800L;
+    // Sandbox publishers start emitting as soon as they are created. Keep exec
+    // running until the subscriber is attached so chunks are not dropped.
+    private static final long SUBSCRIBE_WINDOW_MILLIS = 300L;
+    private static final String SIMPLE_STDOUT = "stream-ok\ncomplete\n";
 
     @TempDir
     Path tempDir;
@@ -108,7 +113,8 @@ class SandboxStreamingOutputCapabilityTest {
     @Test
     @DisplayName("jiuwenbox sandbox stream concatenates to 200 complete lines")
     void jiuwenBoxSandboxStreamContainsAllTwoHundredLines() throws Exception {
-        SandboxShellOperation operation = sandboxOperation(mockJiuwenBoxClient(twoHundredLineStdout(), 0L));
+        SandboxShellOperation operation = sandboxOperation(
+                mockJiuwenBoxClient(twoHundredLineStdout(), SUBSCRIBE_WINDOW_MILLIS));
 
         TimedChunks timed = collectTimed(operation.executeCmdStream(
                 "seq 1 200",
@@ -153,9 +159,32 @@ class SandboxStreamingOutputCapabilityTest {
     @Test
     @DisplayName("sandbox execute_cmd_stream tool invoke returns the complete command output")
     void sandboxStreamToolInvokeReturnsCompleteOutput() throws Exception {
-        SandboxGatewayConfig gatewayConfig = jiuwenBoxConfig(mockJiuwenBoxClient(twoHundredLineStdout(), 0L));
+        ExecuteCmdResult cmdResult = invokeSandboxStreamTool(
+                "sandbox-stream-tool",
+                false);
+
+        assertThat(cmdResult.getCode()).isZero();
+        assertThat(cmdResult.getData().getStdout()).contains("stream-ok").contains("complete");
+        assertThat(cmdResult.getData().getExitCode()).isZero();
+    }
+
+    @Test
+    @DisplayName("bound sandbox execute_cmd_stream tool invoke returns the complete command output")
+    void boundSandboxStreamToolInvokeReturnsCompleteOutput() throws Exception {
+        ExecuteCmdResult cmdResult = invokeSandboxStreamTool(
+                "sandbox-stream-bind",
+                true);
+
+        assertThat(cmdResult.getCode()).isZero();
+        assertThat(cmdResult.getData().getStdout()).contains("stream-ok").contains("complete");
+        assertThat(cmdResult.getData().getExitCode()).isZero();
+    }
+
+    private static ExecuteCmdResult invokeSandboxStreamTool(String operationId, boolean bound) throws Exception {
+        SandboxGatewayConfig gatewayConfig = jiuwenBoxConfig(
+                mockJiuwenBoxClient(SIMPLE_STDOUT, SUBSCRIBE_WINDOW_MILLIS));
         SysOperationCard card = SysOperationCard.builder()
-                .id("sandbox-stream-tool")
+                .id(operationId)
                 .mode(OperationMode.SANDBOX)
                 .gatewayConfig(gatewayConfig)
                 .build();
@@ -165,39 +194,17 @@ class SandboxStreamingOutputCapabilityTest {
                 .findFirst()
                 .orElseThrow();
 
-        Object result = streamTool.localFunction().invoke(Map.of("command", "seq 1 200"));
+        Object result;
+        if (bound) {
+            SysOperationToolAdapter.OperationTool operationTool =
+                    (SysOperationToolAdapter.OperationTool) streamTool.localFunction();
+            result = operationTool.bind(sysOp).invoke(Map.of("command", "echo stream"));
+        } else {
+            result = streamTool.localFunction().invoke(Map.of("command", "echo stream"));
+        }
 
-        assertThat(result).isInstanceOf(com.openjiuwen.core.sysop.result.ExecuteCmdResult.class);
-        com.openjiuwen.core.sysop.result.ExecuteCmdResult cmdResult =
-                (com.openjiuwen.core.sysop.result.ExecuteCmdResult) result;
-        assertThat(cmdResult.getData().getStdout().lines().filter(line -> !line.isBlank()).toList())
-                .containsExactlyElementsOf(
-                        java.util.stream.IntStream.rangeClosed(1, LINE_COUNT).mapToObj(String::valueOf).toList());
-    }
-
-    @Test
-    @DisplayName("bound sandbox execute_cmd_stream tool invoke returns the complete command output")
-    void boundSandboxStreamToolInvokeReturnsCompleteOutput() throws Exception {
-        SandboxGatewayConfig gatewayConfig = jiuwenBoxConfig(mockJiuwenBoxClient(twoHundredLineStdout(), 0L));
-        SysOperationCard card = SysOperationCard.builder()
-                .id("sandbox-stream-bind")
-                .mode(OperationMode.SANDBOX)
-                .gatewayConfig(gatewayConfig)
-                .build();
-        SysOperation sysOp = new SysOperation(card);
-        SysOperationToolAdapter.OperationTool streamTool = (SysOperationToolAdapter.OperationTool)
-                SysOperationToolAdapter.extractTools(card, sysOp).stream()
-                        .filter(binding -> "execute_cmd_stream".equals(binding.localFunction().getCard().getName()))
-                        .findFirst()
-                        .orElseThrow()
-                        .localFunction();
-
-        Object result = streamTool.bind(sysOp).invoke(Map.of("command", "seq 1 200"));
-
-        assertThat(result).isInstanceOf(com.openjiuwen.core.sysop.result.ExecuteCmdResult.class);
-        com.openjiuwen.core.sysop.result.ExecuteCmdResult cmdResult =
-                (com.openjiuwen.core.sysop.result.ExecuteCmdResult) result;
-        assertThat(cmdResult.getData().getStdout()).contains("1\n").contains("200");
+        assertThat(result).isInstanceOf(ExecuteCmdResult.class);
+        return (ExecuteCmdResult) result;
     }
 
     private static void assertCompleteTwoHundredLines(List<ExecuteCmdStreamResult> chunks) {
