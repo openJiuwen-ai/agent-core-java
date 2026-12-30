@@ -218,6 +218,13 @@ public class APIEmbedding extends Embedding {
             try {
                 ApiResponse response = doRequest(payload);
                 List<List<Double>> embeddings = parseEmbeddings(response.body());
+                if (textOrTexts instanceof List<?> batch && embeddings.size() != batch.size()) {
+                    throw ErrorHelper.buildError(
+                            StatusCode.RETRIEVAL_EMBEDDING_RESPONSE_INVALID,
+                            "error_msg",
+                            "Expected " + batch.size() + " embeddings, received " + embeddings.size()
+                    );
+                }
                 if (dimension == null && !embeddings.isEmpty() && !embeddings.get(0).isEmpty()) {
                     dimension = embeddings.get(0).size();
                     LOGGER.debug("Determined embedding dimension: {}", dimension);
