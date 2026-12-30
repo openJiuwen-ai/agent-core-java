@@ -651,9 +651,16 @@ public final class WebTools {
                     "temperature", 0.2,
                     "stream", false
             );
-            HttpResult response = httpRequest("POST", firstNonBlank(env("PPLX_API_URL"), "https://api.perplexity.ai/chat/completions"),
+            String endpoint = firstNonBlank(env("PPLX_API_URL"), "https://api.perplexity.ai/chat/completions");
+            Map<String, String> headers = new java.util.LinkedHashMap<>();
+            headers.put("Authorization", "Bearer " + key);
+            headers.put("Content-Type", "application/json");
+            if (isPerplexityApiHost(endpoint)) {
+                headers.put("X-Pplx-Integration", "agent-core-java");
+            }
+            HttpResult response = httpRequest("POST", endpoint,
                     Map.of(
-                            "headers", Map.of("Authorization", "Bearer " + key, "Content-Type", "application/json"),
+                            "headers", headers,
                             "json", payload,
                             "timeout", timeoutSeconds
                     ));
@@ -664,6 +671,15 @@ public final class WebTools {
                     "answer", extractChoiceAnswer(data),
                     "urls", parseCitationUrls(data).stream().limit(maxResults).toList()
             );
+        }
+
+        private static boolean isPerplexityApiHost(String url) {
+            try {
+                String host = URI.create(url).getHost();
+                return host != null && "api.perplexity.ai".equalsIgnoreCase(host);
+            } catch (IllegalArgumentException ignored) {
+                return false;
+            }
         }
 
         private static Map<String, Object> jinaSearch(String query, int timeoutSeconds) throws Exception {
