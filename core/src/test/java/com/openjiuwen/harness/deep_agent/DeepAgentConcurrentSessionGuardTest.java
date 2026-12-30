@@ -9,7 +9,10 @@ import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.multitenant.TenantContextHolder;
+import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.session.checkpointer.CheckpointerFactory;
 import com.openjiuwen.core.session.stream.OutputSchema;
+import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.sysop.cwd.CwdContext;
 import com.openjiuwen.harness.factory.HarnessFactory;
@@ -197,6 +200,42 @@ class DeepAgentConcurrentSessionGuardTest {
         assertThat(hasBusyErrorType)
                 .as("stream rejection error frame should carry error_type=session_busy")
                 .isTrue();
+    }
+
+    @Test
+    @Timeout(30)
+    void overlappingSingleRoundsKeepContextUntilLastUserFinishes() throws Exception {
+        AgentCard card = uniqueCard("single-round");
+        agent = new DeepAgent(card, DeepAgentConfig.builder().enableTaskLoop(false).build(), null);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        agent.setReactAgent(new ReActAgent(card) {
+            @Override
+            public Object invoke(Object inputs, AgentSessionApi session) {
+                getContextEngine().createContext(null, session);
+                if (entered.getCount() > 0) {
+                    entered.countDown();
+                    awaitQuietly(release);
+                }
+                return Map.of("output", "done");
+            }
+        }, true);
+        String id = UUID.randomUUID().toString();
+        Map<String, Object> inputs = Map.of("query", "start", "conversation_id", id);
+        ExecutorService executor = Executors.newSingleThreadExecutor(r -> new Thread(r, "single-round-test"));
+        try {
+            Future<?> first = executor.submit(() -> agent.invoke(inputs));
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(agent.invoke(inputs)).containsEntry("output", "done");
+            assertThat(agent.getAgent().getContextEngine().getContexts(id)).hasSize(1);
+            release.countDown();
+            first.get(10, TimeUnit.SECONDS);
+            assertThat(agent.getAgent().getContextEngine().getContexts(id)).isEmpty();
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            CheckpointerFactory.getCheckpointer().release(id);
+        }
     }
 
     private DeepAgent newTaskLoopAgent() {

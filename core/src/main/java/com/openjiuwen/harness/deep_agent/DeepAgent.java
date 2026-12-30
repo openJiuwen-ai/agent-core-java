@@ -264,6 +264,7 @@ public class DeepAgent implements AutoCloseable {
     private EventQueue eventQueue;
     private TaskLoopEventHandler eventHandler;
     private final Set<String> activeTaskLoopSessions = ConcurrentHashMap.newKeySet();
+    private final Map<String, Integer> sessionRuntimeUsers = new ConcurrentHashMap<>();
     private Path planFilePath;
     private TaskCompletionRail taskCompletionRail;
     @Setter
@@ -1629,15 +1630,15 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private Object invokeResumeRound(Map<String, Object> inputs, AgentSessionApi session) {
-        if (session != null && session.isPreRunDone() && !session.isPostRunDone()) {
-            return invokeReactAgent(inputs, session);
+        if (hasActiveCaller(session)) {
+            return withSessionRuntime(session, false, () -> invokeReactAgent(inputs, session));
         }
         DeepAgentSession effectiveSession = newEffectiveSession(inputs, session, null);
         applyEffectiveTenant(effectiveSession, session);
         effectiveSession.copyPreRunState(session);
         effectiveSession.preRun(inputs);
         mergeSessionState(session, effectiveSession);
-        Object result = invokeReactAgent(inputs, effectiveSession);
+        Object result = withSessionRuntime(effectiveSession, true, () -> invokeReactAgent(inputs, effectiveSession));
         effectiveSession.postRun();
         if (session != null) {
             replaceSessionState(effectiveSession, session);
@@ -1860,7 +1861,8 @@ public class DeepAgent implements AutoCloseable {
     ) {
         List<Object> outputs = new ArrayList<>();
         try {
-            Map<String, Object> result = invokeWithLifecycle(normalized, effectiveSession);
+            Map<String, Object> result = withSessionRuntime(effectiveSession, !hasActiveCaller(session),
+                    () -> invokeWithLifecycle(normalized, effectiveSession));
             writeTopLevelStreamResult(effectiveSession, outputs.size(), result, false);
         } catch (BaseError | AgentInterrupt | CompletionException | IllegalArgumentException | IllegalStateException
                 | UnsupportedOperationException | ClassCastException | NullPointerException
@@ -1899,7 +1901,8 @@ public class DeepAgent implements AutoCloseable {
     ) {
         try {
             Map<String, Object> result = withDeepAgentInvokeLifecycle(normalized,
-                    () -> runSingleRoundInvokeStreaming(normalized, effectiveSession, session));
+                    () -> withSessionRuntime(effectiveSession, !hasActiveCaller(session),
+                            () -> runSingleRoundInvokeStreaming(normalized, effectiveSession, session)));
             // Inner chunks (including a re-interrupt interaction) were forwarded while streaming,
             // but only on the ReActAgent branch; the synchronous fallback forwards nothing, so its
             // interrupt state must still be written at the top level.
@@ -1968,6 +1971,39 @@ public class DeepAgent implements AutoCloseable {
             payload.put("error_type", "session_busy");
         }
         session.writeStream(new OutputSchema("error", index, payload));
+    }
+
+    private static boolean hasActiveCaller(AgentSessionApi session) {
+        return session != null && session.isPreRunDone() && !session.isPostRunDone();
+    }
+
+    // A resume can overlap an existing round. Count borrowed sessions too, but
+    // only an owner may release the runtime. The checkpoint survives for reuse.
+    private <T> T withSessionRuntime(AgentSessionApi session, boolean isOwned, Supplier<T> round) {
+        String id = session == null ? null : session.getSessionId();
+        if (id == null || TaskLoopController.DEFAULT_SESSION_ID.equals(id)
+                || !(reactAgent() instanceof ReActAgent runtime)) {
+            return round.get();
+        }
+        sessionRuntimeUsers.merge(id, 1, Integer::sum);
+        try {
+            return round.get();
+        } finally {
+            finishSessionRuntime(id, runtime, isOwned);
+        }
+    }
+
+    private void finishSessionRuntime(String id, ReActAgent runtime, boolean isOwned) {
+        sessionRuntimeUsers.computeIfPresent(id, (key, users) -> {
+            if (users > 1) {
+                return users - 1;
+            }
+            // Serialize the last release with a new round starting for this ID.
+            if (isOwned) {
+                runtime.releaseSessionRuntime(key);
+            }
+            return null;
+        });
     }
 
     private void finishStreamSession(DeepAgentSession effectiveSession, AgentSessionApi session) {
@@ -2401,6 +2437,12 @@ public class DeepAgent implements AutoCloseable {
 
     private Map<String, Object> runTaskLoop(Map<String, Object> normalized, AgentSessionApi session,
             AtomicBoolean lastRoundForwardedAnswer) {
+        return withSessionRuntime(session, true,
+                () -> executeTaskLoop(normalized, session, lastRoundForwardedAnswer));
+    }
+
+    private Map<String, Object> executeTaskLoop(Map<String, Object> normalized, AgentSessionApi session,
+            AtomicBoolean lastRoundForwardedAnswer) {
         ensureTaskLoopRuntime();
         LoopCoordinator coordinator = coordinatorForSession(session);
         coordinator.reset();
@@ -2575,11 +2617,6 @@ public class DeepAgent implements AutoCloseable {
             }
             if (agent != null) {
                 agent.getAbilityManager().unregisterSessionTool(sessionId);
-                // Release the per-session affinity window held by ReActAgent
-                // (heap-leak fix) without touching the checkpointer store:
-                // a session interrupted mid-round can still be resumed later,
-                // so checkpoint release must not happen here.
-                agent.releaseSessionRuntime(sessionId);
             }
             clearSessionTracer(session);
             if (loopController != null) {
