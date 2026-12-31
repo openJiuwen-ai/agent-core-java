@@ -36,6 +36,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -333,8 +334,18 @@ final class AioProviderSupport {
                 publisher.closeExceptionally(throwable);
             }
         }, "aio-provider-publisher", true);
-        publisherThread.start();
-        return publisher;
+        AtomicBoolean started = new AtomicBoolean();
+        return subscriber -> {
+            // SubmissionPublisher drops items sent before registration. Never repeat a sandbox operation.
+            publisher.subscribe(subscriber);
+            if (started.compareAndSet(false, true)) {
+                try {
+                    publisherThread.start();
+                } catch (IllegalThreadStateException | SecurityException error) {
+                    publisher.closeExceptionally(error);
+                }
+            }
+        };
     }
 
     @FunctionalInterface

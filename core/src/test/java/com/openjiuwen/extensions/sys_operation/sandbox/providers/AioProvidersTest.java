@@ -36,8 +36,13 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -54,6 +59,52 @@ class AioProvidersTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private HttpServer server;
+
+    @Test
+    void asyncPublisherRetainsFastOutputAndRunsOnlyOnce() throws Exception {
+        AtomicInteger runs = new AtomicInteger();
+        CountDownLatch emitted = new CountDownLatch(1);
+        Flow.Publisher<Integer> stream = AioProviderSupport.asyncPublisher(publisher -> {
+            runs.incrementAndGet();
+            publisher.submit(1);
+            publisher.submit(2);
+            emitted.countDown();
+        });
+
+        // Give an eager producer a chance to finish before the first subscription.
+        assertFalse(emitted.await(200, TimeUnit.MILLISECONDS));
+        assertEquals(List.of(1, 2), collectOutput(stream).get(5, TimeUnit.SECONDS));
+        assertTrue(collectOutput(stream).get(5, TimeUnit.SECONDS).isEmpty());
+        assertEquals(1, runs.get());
+    }
+
+    private static CompletableFuture<List<Integer>> collectOutput(Flow.Publisher<Integer> stream) {
+        CompletableFuture<List<Integer>> output = new CompletableFuture<>();
+        stream.subscribe(new Flow.Subscriber<>() {
+            private final List<Integer> items = new ArrayList<>();
+
+            @Override
+            public void onSubscribe(Flow.Subscription subscription) {
+                subscription.request(Long.MAX_VALUE);
+            }
+
+            @Override
+            public void onNext(Integer item) {
+                items.add(item);
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                output.completeExceptionally(throwable);
+            }
+
+            @Override
+            public void onComplete() {
+                output.complete(items);
+            }
+        });
+        return output;
+    }
 
     @AfterEach
     void tearDown() {

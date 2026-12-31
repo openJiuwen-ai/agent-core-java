@@ -10,6 +10,8 @@
 
 ## 核心机制
 
+通过 JiuwenBox 的异步接口获取命令输出流后，请调用 `subscribe` 消费结果。首个订阅者注册后才启动命令，同一发布者只执行一次。后续订阅者不会收到订阅前的输出。
+
 使用 `JiuwenBoxSandboxProfile` 创建沙箱模式的 SysOperation：
 
 ```java
