@@ -32,7 +32,10 @@ import com.openjiuwen.memory.manage.mem_model.MemoryType;
 import com.openjiuwen.core.retrieval.embedding.APIEmbedding;
 
 import javax.sql.DataSource;
+import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -504,10 +507,17 @@ public class OpenJiuwenMemoryProvider extends MemoryProvider {
         return message == null || message.isEmpty() ? actual.toString() : message;
     }
 
-    private static String toJdbcSqliteUrl(String path) {
+    private static String toJdbcSqliteUrl(String path) throws IOException {
         String actualPath = stringOrDefault(path, "");
         if (actualPath.startsWith("jdbc:")) {
             return actualPath;
+        }
+        // Leave SQLite URIs, special filenames and connection options to the driver.
+        if (!actualPath.startsWith("file:") && !actualPath.startsWith(":") && !actualPath.contains("?")) {
+            Path parent = Path.of(actualPath).getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
         }
         return "jdbc:sqlite:" + actualPath;
     }
