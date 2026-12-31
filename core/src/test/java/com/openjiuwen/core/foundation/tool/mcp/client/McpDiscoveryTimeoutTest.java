@@ -21,6 +21,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
@@ -61,6 +62,9 @@ import java.util.stream.Stream;
 class McpDiscoveryTimeoutTest {
     private static final com.fasterxml.jackson.databind.ObjectMapper MAPPER =
             new com.fasterxml.jackson.databind.ObjectMapper();
+
+    // StdioClient looks up the exact file name on PATH without appending .exe.
+    private static final String PYTHON_COMMAND = File.separatorChar == '\\' ? "python.exe" : "python3";
 
     private static final String PYTHON_STUB = """
             import json
@@ -411,7 +415,7 @@ class McpDiscoveryTimeoutTest {
         args.add(stubDir.resolve("stdio_stub.py").toString());
         args.addAll(List.of(stubArgs));
         return McpServerConfig.builder().serverName("stdio-stub").clientType("stdio")
-                .params(Map.of("command", "python3", "args", args, "cwd", stubDir.toString()))
+                .params(Map.of("command", PYTHON_COMMAND, "args", args, "cwd", stubDir.toString()))
                 .build();
     }
 
@@ -426,11 +430,11 @@ class McpDiscoveryTimeoutTest {
             // The version probe merges both child streams into one and
             // drains the merged stream below, so the child can never
             // block on an unread pipe (G.FIO.04).
-            process = new ProcessBuilder("python3", "--version")
+            process = new ProcessBuilder(PYTHON_COMMAND, "--version")
                     .redirectErrorStream(true)
                     .start();
         } catch (IOException e) {
-            Assumptions.assumeTrue(false, "python3 is not available for the stdio stub");
+            Assumptions.assumeTrue(false, PYTHON_COMMAND + " is not available for the stdio stub");
             return;
         }
         try {
@@ -443,8 +447,9 @@ class McpDiscoveryTimeoutTest {
             try (InputStream output = process.getInputStream()) {
                 versionBanner = new String(output.readAllBytes(), StandardCharsets.UTF_8);
             }
-            Assumptions.assumeTrue(versionBanner.startsWith("Python"),
-                    "python3 is not runnable for the stdio stub");
+            // A Windows app execution alias can print "Python was not found" instead of a version.
+            Assumptions.assumeTrue(versionBanner.startsWith("Python 3."),
+                    PYTHON_COMMAND + " did not report Python 3 for the stdio stub");
         } catch (InterruptedException e) {
             // G.CON.10: no interrupt-flag restore; skip the test instead.
             Assumptions.assumeTrue(false, "python3 probe was interrupted");
