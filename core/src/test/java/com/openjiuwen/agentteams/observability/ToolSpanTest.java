@@ -7,12 +7,15 @@ package com.openjiuwen.agentteams.observability;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.harness.tools.ToolOutput;
 
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.trace.data.SpanData;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -186,6 +189,33 @@ class ToolSpanTest extends ObservabilityTestBase {
         assertThat(toolSpan.getStatus().getStatusCode())
                 .as("tool span should have OK status on normal completion")
                 .isEqualTo(StatusCode.OK);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("tool span reflects the reported ToolOutput status without an exception")
+    void test_tool_span_uses_reported_status(boolean success) {
+        ObservabilitySetup.startTeamTrace("test_team", "test_session");
+        AgentCallbackContext ctx = invokeContext(stubAgent("test_team", "leader"), "run tool");
+        ObservabilityRail rail = new ObservabilityRail();
+        rail.beforeInvoke(ctx);
+
+        ToolCallInputs inputs = toolCallInputs("calc", "calc-1", Map.of());
+        ctx.setInputs(inputs);
+        rail.beforeToolCall(ctx);
+        inputs.setToolResult(success ? ToolOutput.success(2) : ToolOutput.failure("private failure detail"));
+        rail.afterToolCall(ctx);
+
+        ctx.setInputs(invokeInputsWithResult("run tool", simpleResult("done")));
+        rail.afterInvoke(ctx);
+        ObservabilitySetup.finalizeTeamTrace("test_team");
+
+        List<SpanData> spans = spansByName("tool.calc");
+        assertThat(spans).hasSize(1);
+        SpanData span = spans.get(0);
+        assertThat(span.getStatus().getStatusCode()).isEqualTo(success ? StatusCode.OK : StatusCode.ERROR);
+        assertThat(span.getStatus().getDescription()).doesNotContain("private failure detail");
+        assertThat(hasAttr(span, ObservabilitySemConv.GEN_AI_TOOL_OUTPUT)).isTrue();
     }
 
     // ================================================================

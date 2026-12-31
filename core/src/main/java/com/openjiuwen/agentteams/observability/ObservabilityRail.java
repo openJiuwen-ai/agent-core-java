@@ -18,6 +18,7 @@ import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.harness.tools.ToolOutput;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -344,7 +345,8 @@ public class ObservabilityRail extends AgentRail {
                 toolSpan.setAttribute(ObservabilitySemConv.LANGFUSE_OBSERVATION_OUTPUT, redacted);
             }
 
-            toolSpan.setStatus(StatusCode.OK);
+            boolean hasReportedFailure = toolResult instanceof ToolOutput output && !output.isSuccess();
+            toolSpan.setStatus(hasReportedFailure ? StatusCode.ERROR : StatusCode.OK);
             toolSpan.end();
         } catch (NullPointerException | IllegalStateException | SecurityException e) {
             LOG.warn("otel rail: afterToolCall failed: {}", e.getMessage());
