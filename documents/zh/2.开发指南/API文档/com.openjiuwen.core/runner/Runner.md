@@ -26,8 +26,8 @@ public final class Runner
 | `public static ReplyTopicSubscription systemReplySub()` | Get the reply topic subscription for distributed mode. |
 | `public static void setConfig(RunnerConfig config)` | Set the runner configuration with provided config object. |
 | `public static RunnerConfig getConfig()` | Retrieve the current runner configuration. |
-| `public static boolean start()` | Start the runner and its associated components, such as message queue. |
-| `public static boolean stop()` | Stop the runner and clean up resources. |
+| `public static CompletionStage<Boolean> start()` | Start the runner and its associated components, such as message queue. |
+| `public static CompletionStage<Boolean> stop()` | Stop the runner and clean up resources. |
 | `public static Object runWorkflow(Object workflow, Object inputs, Object session, ModelContext context)` | Execute a workflow with given inputs. |
 | `public static Object runWorkflow(Object workflow, Object inputs, Object session, ModelContext context, Map<String, Object> envs)` | Execute a workflow with given inputs and environment overrides. |
 | `public static Iterator<WorkflowChunk> runWorkflowStreaming(Object workflow, Object inputs, Object session, ModelContext context, List<StreamMode> streamModes)` | Execute a workflow with streaming output support. |

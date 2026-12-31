@@ -9,12 +9,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.common.security.JsonUtils;
 import com.openjiuwen.core.common.schema.BaseCard;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.tool.ExternalTool;
+import com.openjiuwen.harness.tools.ToolOutput;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.core.foundation.tool.ToolCard;
 import com.openjiuwen.core.foundation.tool.mcp.McpServerConfig;
@@ -28,12 +31,13 @@ import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.SessionContextHolder;
 import com.openjiuwen.core.session.interaction.AgentInterrupt;
+import com.openjiuwen.core.singleagent.agents.ReActAgent;
+import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptException;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackEvent;
 import com.openjiuwen.core.singleagent.rail.ForceFinishRequest;
 import com.openjiuwen.core.singleagent.rail.Rails;
-import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetContext;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetState;
@@ -82,6 +86,9 @@ public class AbilityManager {
             "MAX_TOOL_CALL_TIMEOUT_HARD_LIMIT", 3600.0D);
 
     private final Map<String, ToolCard> tools = Collections.synchronizedMap(new LinkedHashMap<>());
+    private final Map<String, Tool> agentTools = new LinkedHashMap<>();
+    private java.util.function.Function<Object, com.openjiuwen.core.sysop.SysOperation> sandboxOperation;
+
     private final Map<String, WorkflowCard> workflows = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, AgentCard> agents = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Map<String, ExternalTool> externalTools = Collections.synchronizedMap(new LinkedHashMap<>());
@@ -227,6 +234,16 @@ public class AbilityManager {
         return add(card);
     }
 
+    void addAgentTool(Tool tool) {
+        ToolCard card = tool.getCard();
+        synchronized (tools) {
+            AddAbilityResult result = add(card);
+            if (result.isAdded()) {
+                agentTools.put(card.getName(), tool);
+            }
+        }
+    }
+
     /**
      * Remove a tool ability from this manager and, when stateful, the resource manager.
      */
@@ -300,8 +317,9 @@ public class AbilityManager {
 
     public Object remove(String name) {
         Object removed = null;
-        if (tools.containsKey(name)) {
+        synchronized (tools) {
             removed = tools.remove(name);
+            agentTools.remove(name);
         }
         if (workflows.containsKey(name)) {
             removed = workflows.remove(name);
@@ -565,7 +583,7 @@ public class AbilityManager {
         List<ExecutionResult> results = new ArrayList<>(Collections.nCopies(toolCalls.size(), null));
         List<Integer> batchIndices = new ArrayList<>();
         for (int index = 0; index < toolCalls.size(); index++) {
-            if (isParallelSafeToolCall(toolCalls.get(index))) {
+            if (isParallelSafeToolCall(toolCalls.get(index), session, tag)) {
                 batchIndices.add(index);
                 continue;
             }
@@ -818,21 +836,39 @@ public class AbilityManager {
         if (parent == null || parent.hasForceFinishRequest() || toolContexts == null) {
             return;
         }
-        Map<Integer, Map<String, Object>> forceFinishRequests = new LinkedHashMap<>();
-        for (int i = 0; i < toolContexts.size(); i++) {
-            AgentCallbackContext toolCtx = toolContexts.get(i);
-            if (toolCtx == null || !toolCtx.hasForceFinishRequest()) {
+        Map<String, Object> firstResult = null;
+        List<Object> toolFailures = new ArrayList<>();
+        for (AgentCallbackContext toolCtx : toolContexts) {
+            ForceFinishRequest request = toolCtx == null ? null : toolCtx.consumeForceFinish();
+            if (request == null) {
                 continue;
             }
-            ForceFinishRequest request = toolCtx.consumeForceFinish();
-            if (request != null) {
-                forceFinishRequests.put(i, request.getResult());
+            if (firstResult != null && toolFailures.isEmpty()) {
+                continue;
             }
+            Map<String, Object> result = request.getResult();
+            if (firstResult == null) {
+                firstResult = result;
+            }
+            toolFailures.addAll(toolFailureOutcomes(result));
         }
-        if (forceFinishRequests.isEmpty()) {
+        if (firstResult == null) {
             return;
         }
-        parent.requestForceFinish(forceFinishRequests.get(forceFinishRequests.keySet().iterator().next()));
+        // The first request still decides how to end the turn. When it is a tool failure,
+        // carry the other tool failures in call order without changing its error summary.
+        if (!toolFailures.isEmpty()) {
+            firstResult = new LinkedHashMap<>(firstResult);
+            firstResult.put("tool_outcomes", toolFailures);
+        }
+        parent.requestForceFinish(firstResult);
+    }
+
+    private static List<?> toolFailureOutcomes(Map<String, Object> result) {
+        if ("error".equals(result.get("result_type")) && result.get("tool_outcomes") instanceof List<?> outcomes) {
+            return outcomes;
+        }
+        return List.of();
     }
 
     private ExecutionResult safeExecuteOne(ToolCall toolCall, ToolResolver resolver, Object session, Object tag) {
@@ -939,11 +975,11 @@ public class AbilityManager {
             throw AbilityExecutionError.of(toolCall, exception.getMessage(), exception);
         }
         String toolName = toolCall.getName();
-        if (tools.containsKey(toolName)) {
-            ToolCard toolCard = tools.get(toolName);
-            String toolId = blankToNull(toolCard.getId()) == null ? toolCard.getName() : toolCard.getId();
-            Tool tool = lookupTool(toolId, session, tag);
+        ToolCard toolCard = tools.get(toolName);
+        if (toolCard != null) {
+            Tool tool = resolveRegisteredTool(toolCard, session, tag);
             if (tool == null) {
+                String toolId = blankToNull(toolCard.getId()) == null ? toolName : toolCard.getId();
                 throw AbilityExecutionError.of(toolCall, "Tool instance not found in resource_mgr: " + toolId);
             }
             return invokeRegisteredTool(tool, toolCard, toolCall, parsedArguments, session);
@@ -996,8 +1032,10 @@ public class AbilityManager {
                 return new ExecutionResult(output, null);
             }
             Object result = workflowOutput instanceof WorkflowOutput output ? output.getResult() : workflowOutput;
-            return new ExecutionResult(result, new ToolMessage(String.valueOf(result), toolCall.getId(),
-                    toolCall.getName()));
+            ToolMessage workflowMessage = new ToolMessage(buildToolMessageContent(result), toolCall.getId(),
+                    toolCall.getName());
+            workflowMessage.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+            return new ExecutionResult(result, workflowMessage);
         } catch (BaseError | AgentInterrupt | CompletionException
                 | IllegalArgumentException | IllegalStateException | NullPointerException
                 | ClassCastException | UnsupportedOperationException exception) {
@@ -1027,8 +1065,10 @@ public class AbilityManager {
             Object childSession = buildAgentChildSession(session, childSessionId,
                     agent instanceof BaseAgent baseAgent ? baseAgent.getCard() : agentCard);
             Object result = Runner.runAgent(agent, inputs, childSession, null);
-            return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
-                    toolCall.getId(), toolCall.getName()));
+            ToolMessage agentMessage = new ToolMessage(buildToolMessageContent(result),
+                    toolCall.getId(), toolCall.getName());
+            agentMessage.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+            return new ExecutionResult(result, agentMessage);
         } catch (BaseError | AgentInterrupt | CompletionException
                 | IllegalArgumentException | IllegalStateException | NullPointerException
                 | ClassCastException | UnsupportedOperationException exception) {
@@ -1093,15 +1133,25 @@ public class AbilityManager {
                 && remainingBudget.getAsDouble() < callTimeout) {
             callTimeout = remainingBudget.getAsDouble();
         }
+        Tool invokedTool = tool;
         try {
-            Object result = invokeWithTimeout(tool, inputs, session, callTimeout);
+            if (sandboxOperation != null
+                    && tool instanceof com.openjiuwen.core.sysop.SysOperationToolAdapter.OperationTool operationTool) {
+                var target = sandboxOperation.apply(session);
+                if (target != null) {
+                    invokedTool = operationTool.bind(target);
+                }
+            }
+            Object result = invokeWithTimeout(invokedTool, inputs, session, callTimeout);
             logSuccessfulToolResult(toolCall.getName(), result);
-            return new ExecutionResult(result, new ToolMessage(buildToolMessageContent(result),
-                    toolCall.getId(), toolCall.getName()));
+            ToolMessage toolMessage = new ToolMessage(buildToolMessageContent(result),
+                    toolCall.getId(), toolCall.getName());
+            toolMessage.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+            return new ExecutionResult(result, toolMessage);
         } catch (ToolInterruptException interrupt) {
             throw interrupt;
         } catch (TimeoutException exception) {
-            Optional<Object> partial = extractPartialResult(tool);
+            Optional<Object> partial = extractPartialResult(invokedTool);
             String errorMsg = "Tool '" + toolCall.getName() + "' timed out after " + callTimeout + "s";
             if (partial.isPresent()) {
                 errorMsg += "; partial result before timeout: " + buildToolMessageContent(partial.get());
@@ -1199,6 +1249,11 @@ public class AbilityManager {
             isTenantRebound = true;
         }
         try {
+            if (session instanceof AgentSessionApi agentSession) {
+                try (AutoCloseable ignored = ReActAgent.bindToolCancellation(agentSession)) {
+                    return tool.invoke(inputs, invokeKwargs(session));
+                }
+            }
             return tool.invoke(inputs, invokeKwargs(session));
         } catch (ToolInterruptException interrupt) {
             throw interrupt;
@@ -1212,6 +1267,10 @@ public class AbilityManager {
             }
             SessionContextHolder.restoreCurrentSession(previousSession);
         }
+    }
+
+    void setSandboxOperation(java.util.function.Function<Object, com.openjiuwen.core.sysop.SysOperation> resolver) {
+        sandboxOperation = resolver;
     }
 
     private Tool lookupTool(String toolId, Object session, Object tag) {
@@ -1235,6 +1294,27 @@ public class AbilityManager {
             }
         }
         return null;
+    }
+
+    /**
+     * Checks whether a registered tool card has an executable implementation.
+     *
+     * @param card tool card advertised by the agent
+     * @return whether the tool is available without a session override
+     */
+    public boolean hasToolRuntime(ToolCard card) {
+        return resolveRegisteredTool(card, null, null) != null;
+    }
+
+    private Tool resolveRegisteredTool(ToolCard card, Object session, Object tag) {
+        synchronized (tools) {
+            Tool local = agentTools.get(card.getName());
+            if (local != null) {
+                return local;
+            }
+        }
+        String id = blankToNull(card.getId()) == null ? card.getName() : card.getId();
+        return lookupTool(id, session, tag);
     }
 
     private String toolExecutionResourceKey(ToolCall toolCall) {
@@ -1266,12 +1346,24 @@ public class AbilityManager {
         }
     }
 
-    private boolean isParallelSafeToolCall(ToolCall toolCall) {
+    boolean isParallelSafeToolCall(ToolCall toolCall) {
+        return isParallelSafeToolCall(toolCall, null, null);
+    }
+
+    private boolean isParallelSafeToolCall(ToolCall toolCall, Object session, Object tag) {
         if (toolCall == null) {
             return true;
         }
         ToolCard card = tools.get(toolCall.getName());
-        return card == null || card.isParallelSafe();
+        if (card == null) {
+            // Resume/parallel-worker paths may hold the tool only in the resource
+            // manager; resolve its card before treating the name as unknown.
+            Tool resolved = lookupTool(toolCall.getName(), session, tag);
+            card = resolved == null ? null : resolved.getCard();
+        }
+        // Unknown cards are conservatively serial: a tool that never declared
+        // parallel safety must not be dispatched concurrently by default.
+        return card != null && card.isParallelSafe();
     }
 
     static Double resolveCallTimeout(ToolCard toolCard) {
@@ -1377,8 +1469,8 @@ public class AbilityManager {
      * count, per-item type and source path, other fields truncated) instead
      * of stringifying the whole envelope: the media itself is attached once
      * by the multimodal UserMessage channel, so dumping encoded base64 into
-     * the text context would send the same payload twice. Every other result
-     * keeps the legacy {@code String.valueOf} fallback unchanged.</p>
+     * the text context would send the same payload twice. Map, Collection, and
+     * ToolOutput results are JSON; every other result keeps {@code String.valueOf}.</p>
      *
      * @param result tool result envelope; may be {@code null}
      * @return tool message text, never {@code null}
@@ -1414,7 +1506,21 @@ public class AbilityManager {
         if (data instanceof Map<?, ?> multimodalData && multimodalData.containsKey("multimodal")) {
             return summarizeMultimodalToolData(success, multimodalData);
         }
-        return String.valueOf(result);
+        return renderStructuredToolResult(result);
+    }
+
+    private static String renderStructuredToolResult(Object result) {
+        if (!(result instanceof Map<?, ?> || result instanceof Collection<?> || result instanceof ToolOutput)) {
+            return String.valueOf(result);
+        }
+        Object serializable = result instanceof ToolOutput output ? output.toMap() : result;
+        try {
+            return JsonUtils.safeJsonDumps(serializable);
+        } catch (RuntimeException exception) {
+            Loggers.TOOL.warning("Failed to JSON-serialize tool result of type {}: {}",
+                    result.getClass().getName(), exception.getMessage());
+            return String.valueOf(result);
+        }
     }
 
     private static String summarizeMultimodalToolData(Object success, Map<?, ?> dataMap) {

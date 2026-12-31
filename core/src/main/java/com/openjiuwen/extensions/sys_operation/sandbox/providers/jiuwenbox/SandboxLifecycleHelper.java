@@ -17,10 +17,14 @@ import java.util.Optional;
 /**
  * Static utility class mirroring Python's clear_jiuwenbox_shared_sandbox,
  * force_recreate_jiuwenbox_sandbox, and delete_jiuwenbox_sandbox global functions.
- * 
+ *
  * @version 1.0
  * @since 0.1.7
+ * @deprecated 遗留实现的工具类，已由
+ *             {@code com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxProviderSupport.ProviderState}
+ *             的生命周期方法替代；仅为兼容保留。
  */
+@Deprecated(since = "0.1.19")
 public final class SandboxLifecycleHelper {
     private static final Logger logger = LoggerFactory.getLogger(SandboxLifecycleHelper.class);
 

@@ -104,6 +104,40 @@ class DeepSeekModelClientTest {
                 null, null, 5, true, false, null, null, Map.of())).isNull();
     }
 
+    @Test
+    void excludeSwitchDropsStoredReasoningButKeepsDeepSeekEmptyPlaceholder() {
+        ModelClientConfig excludedConfig = clientConfig();
+        excludedConfig.setExcludeHistoryReasoningContent(true);
+        DeepSeekModelClient excludedClient = new DeepSeekModelClient(requestConfig(), excludedConfig);
+        DeepSeekModelClient normalClient = new DeepSeekModelClient(requestConfig(), clientConfig());
+
+        AssistantMessage history = AssistantMessage.builder()
+                .content("")
+                .reasoningContent("private thinking")
+                .toolCalls(List.of(ToolCall.builder()
+                        .id("call-1")
+                        .type("function")
+                        .name("search")
+                        .arguments("{\"query\":\"deepseek\"}")
+                        .build()))
+                .build();
+        List<Object> messagesInput = List.of(history, new UserMessage("question"));
+
+        Map<String, Object> excludedParams = excludedClient.buildRequestParams(
+                messagesInput, null, null, null, null, null, null, false, Map.of());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> excludedMessages = (List<Map<String, Object>>) excludedParams.get("messages");
+        assertThat(excludedMessages.get(0)).containsEntry("reasoning_content", "");
+        assertThat(excludedMessages.get(0)).containsKey("tool_calls");
+        assertThat(excludedMessages.get(1)).doesNotContainKey("reasoning_content");
+
+        Map<String, Object> normalParams = normalClient.buildRequestParams(
+                messagesInput, null, null, null, null, null, null, false, Map.of());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> normalMessages = (List<Map<String, Object>>) normalParams.get("messages");
+        assertThat(normalMessages.get(0)).containsEntry("reasoning_content", "private thinking");
+    }
+
     private static ModelRequestConfig requestConfig() {
         return ModelRequestConfig.builder().modelName("deepseek-chat").build();
     }

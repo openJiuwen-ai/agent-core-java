@@ -20,10 +20,14 @@ import java.util.stream.Stream;
 
 /**
  * Utility class that handles uploading preserve files to a newly created sandbox.
- * 
+ *
  * @version 1.0
  * @since 0.1.7
+ * @deprecated 遗留实现的工具类，已由
+ *             {@code com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxProviderSupport.ProviderState}
+ *             的创建流程替代；仅为兼容保留。
  */
+@Deprecated(since = "0.1.19")
 public final class PreserveFilesUpload {
     private static final Logger logger = LoggerFactory.getLogger(PreserveFilesUpload.class);
 

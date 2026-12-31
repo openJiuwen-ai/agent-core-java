@@ -8,7 +8,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 
+import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.tool.Tool;
+import com.openjiuwen.core.foundation.tool.ToolCard;
+import com.openjiuwen.core.foundation.tool.function.LocalFunction;
 import com.openjiuwen.core.multiagent.teams.hierarchical_msgbus.SupervisorAgent;
 import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.runner.resourcemanager.ResourceMgr;
@@ -63,11 +66,11 @@ class SkillToolIsolationTest {
             assertCoreAndHarnessCoexist(isCoreFirst);
             return;
         }
-        try (SupervisorAgent existing = newSupervisor("existing-supervisor")) {
-            Tool original = Runner.resourceMgr().getTool("skill_tool");
-            assertCoreAndHarnessCoexist(isCoreFirst);
-            assertThat(Runner.resourceMgr().getTool("skill_tool")).isSameAs(original);
-        }
+        Tool original = new LocalFunction(ToolCard.builder().id("skill_tool").name("skill_tool").build(),
+                args -> Map.of("content", "global fixture"));
+        Runner.resourceMgr().addTool(original);
+        assertCoreAndHarnessCoexist(isCoreFirst);
+        assertThat(Runner.resourceMgr().getTool("skill_tool")).isSameAs(original);
     }
 
     private void assertCoreAndHarnessCoexist(boolean isCoreFirst) throws Exception {
@@ -79,9 +82,9 @@ class SkillToolIsolationTest {
                 if (isCoreFirst) {
                     registerSkills(agent, "harness", "harness-only-body");
                 }
-                Tool coreTool = Runner.resourceMgr().getTool("skill_tool");
-                assertThat(coreTool).isNotNull();
-                assertThat(skillTool(agent, "skill_tool")).isNotSameAs(coreTool);
+                var coreResult = supervisor.getAbilityManager().execute(ToolCall.builder().id("core-skill")
+                        .name("skill_tool").arguments("{\"skill_name\":\"shared-name\"}").build());
+                assertThat(coreResult.get(0).result().toString()).contains("Skill not found", "shared-name");
                 assertSkillBody(agent, "harness-only-body");
             }
         }

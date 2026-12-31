@@ -11,9 +11,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Focused tests for rail decorator support.
@@ -118,10 +122,122 @@ class RailsTest {
         );
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retryPreparationFailureReachesExceptionCallbackAfterBeforeCallback(boolean asyncPreparation) {
+        RecordingContext context = new RecordingContext();
+        AtomicReference<Exception> retryException = new AtomicReference<>();
+        context.onException = () -> {
+            if (context.getRetryAttempt() == 0) {
+                context.requestRetry(0);
+            } else {
+                retryException.set(context.getException());
+            }
+        };
+        IllegalStateException preparationFailure = new IllegalStateException("retry preparation failed");
+        RuntimeException failure = asyncPreparation ? new CompletionException(preparationFailure) : preparationFailure;
+
+        assertThatThrownBy(() -> runModelOperation(context, new Rails.RailedOperation() {
+            @Override
+            public void beforeAttempt() {
+                if (context.getRetryAttempt() == 1) {
+                    throw failure;
+                }
+            }
+
+            @Override
+            public Object execute() {
+                throw new IllegalStateException("model failed");
+            }
+        })).isSameAs(failure);
+
+        assertThat(context.getRetryAttempt()).isEqualTo(1);
+        assertThat(retryException).hasValue(failure);
+        assertThat(context.events).containsExactly(AgentCallbackEvent.BEFORE_MODEL_CALL,
+                AgentCallbackEvent.ON_MODEL_EXCEPTION, AgentCallbackEvent.AFTER_MODEL_CALL,
+                AgentCallbackEvent.BEFORE_MODEL_CALL, AgentCallbackEvent.ON_MODEL_EXCEPTION,
+                AgentCallbackEvent.AFTER_MODEL_CALL);
+    }
+
+    @Test
+    void retryPreparationFailurePreservesForceFinishFromBeforeCallback() {
+        RecordingContext context = new RecordingContext();
+        Map<String, Object> finished = Map.of("output", "budget expired");
+        context.onBefore = () -> {
+            if (context.getRetryAttempt() == 1) {
+                context.requestForceFinish(finished);
+            }
+        };
+        context.onException = () -> {
+            if (context.getRetryAttempt() == 0) {
+                context.requestRetry(0);
+            }
+        };
+        AtomicInteger preparations = new AtomicInteger();
+
+        Object result = runModelOperation(context, new Rails.RailedOperation() {
+            @Override
+            public void beforeAttempt() {
+                preparations.incrementAndGet();
+                if (context.getRetryAttempt() == 1) {
+                    throw new IllegalStateException("retry preparation failed");
+                }
+            }
+
+            @Override
+            public Object execute() {
+                assertThat(context.getRetryAttempt()).isZero();
+                throw new IllegalStateException("model failed");
+            }
+        });
+
+        assertThat(result).isEqualTo(finished);
+        assertThat(preparations).hasValue(2);
+        assertThat(context.events).containsExactly(AgentCallbackEvent.BEFORE_MODEL_CALL,
+                AgentCallbackEvent.ON_MODEL_EXCEPTION, AgentCallbackEvent.AFTER_MODEL_CALL,
+                AgentCallbackEvent.BEFORE_MODEL_CALL, AgentCallbackEvent.AFTER_MODEL_CALL);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"BEFORE_MODEL_CALL,ON_MODEL_EXCEPTION,AFTER_MODEL_CALL",
+            "BEFORE_TOOL_CALL,ON_TOOL_EXCEPTION,AFTER_TOOL_CALL"})
+    void forceFinishFromAfterCallbackSkipsNextAttempt(AgentCallbackEvent before, AgentCallbackEvent onException,
+            AgentCallbackEvent after) {
+        RecordingContext context = new RecordingContext();
+        Map<String, Object> finished = Map.of("output", "budget expired");
+        context.onException = () -> context.requestRetry(0);
+        context.onAfter = () -> context.requestForceFinish(finished);
+        AtomicInteger preparations = new AtomicInteger();
+
+        Object result = Rails.run(context, before, after, onException, new Rails.RailedOperation() {
+            @Override
+            public void beforeAttempt() {
+                preparations.incrementAndGet();
+            }
+
+            @Override
+            public Object execute() {
+                throw new IllegalStateException("operation failed");
+            }
+        });
+
+        assertThat(result).isEqualTo(finished);
+        assertThat(preparations).hasValue(1);
+        assertThat(context.consumeForceFinishSignal()).isTrue();
+        assertThat(context.getException()).isNull();
+        assertThat(context.events).containsExactly(before, onException, after);
+    }
+
+    private static Object runModelOperation(RecordingContext context, Rails.RailedOperation operation) {
+        return Rails.run(context, AgentCallbackEvent.BEFORE_MODEL_CALL, AgentCallbackEvent.AFTER_MODEL_CALL,
+                AgentCallbackEvent.ON_MODEL_EXCEPTION, operation);
+    }
+
     private static final class RecordingContext extends AgentCallbackContext {
         private final List<AgentCallbackEvent> events = new ArrayList<>();
         private Runnable onBefore;
         private Runnable onException;
+        private Runnable onAfter;
 
         @Override
         public void fire(AgentCallbackEvent event) {
@@ -129,8 +245,13 @@ class RailsTest {
             if (AgentCallbackEvent.BEFORE_MODEL_CALL == event && onBefore != null) {
                 onBefore.run();
             }
-            if (AgentCallbackEvent.ON_MODEL_EXCEPTION == event && onException != null) {
+            if ((event == AgentCallbackEvent.ON_MODEL_EXCEPTION || event == AgentCallbackEvent.ON_TOOL_EXCEPTION)
+                    && onException != null) {
                 onException.run();
+            }
+            if ((event == AgentCallbackEvent.AFTER_MODEL_CALL || event == AgentCallbackEvent.AFTER_TOOL_CALL)
+                    && onAfter != null) {
+                onAfter.run();
             }
         }
     }

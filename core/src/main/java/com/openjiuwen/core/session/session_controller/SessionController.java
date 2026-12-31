@@ -205,6 +205,7 @@ public class SessionController {
                                                                  String sessionId,
                                                                  Map<String, Object> params) {
         try {
+            SessionPaths.validateSessionId(sessionId);
             if (sessionCache.containsKey(sessionId)) {
                 throw new IllegalArgumentException("Session ID " + sessionId + " already exists");
             }

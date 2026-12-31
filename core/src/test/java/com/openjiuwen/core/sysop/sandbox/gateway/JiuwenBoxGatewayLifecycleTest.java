@@ -135,6 +135,26 @@ class JiuwenBoxGatewayLifecycleTest {
         assertTrue(store.get("session:interrupted").isEmpty());
     }
 
+    @Test
+    void runtimeInjectedAuthHeadersReachJiuwenBoxRequests() throws IOException, InterruptedException {
+        List<HttpRequest> requests = new ArrayList<>();
+        AtomicInteger createCalls = new AtomicInteger();
+        SandboxGatewayConfig config = gatewayConfig(mockHttpClient(requests, createCalls));
+        config.getParams().put("_ojw_auth_headers",
+                Map.of("Authorization", "Bearer runtime-token", "X-Api-Key", "key-1"));
+
+        GatewayResponse response = gateway.handleRequest(config, shellRequest("session:auth")).join();
+
+        assertEquals(StatusCode.SUCCESS.getCode(), response.code());
+        assertTrue(!requests.isEmpty());
+        for (HttpRequest request : requests) {
+            assertEquals(List.of("Bearer runtime-token"),
+                    request.headers().allValues("Authorization"),
+                    "exactly one Authorization header per request");
+            assertEquals(List.of("key-1"), request.headers().allValues("X-Api-Key"));
+        }
+    }
+
     private static SandboxGatewayConfig gatewayConfig(HttpClient httpClient) {
         SandboxGatewayConfig config = JiuwenBoxSandboxProfile.config(BASE_URL);
         config.getParams().put("_ojw_http_client", httpClient);
@@ -178,7 +198,10 @@ class JiuwenBoxGatewayLifecycleTest {
             if ("POST".equals(request.method()) && "/api/v1/sandboxes".equals(path)) {
                 int sandboxNumber = createCalls.incrementAndGet();
                 statusCode = 201;
-                body = "{\"id\":\"physical-" + sandboxNumber + "\"}";
+                body = "{\"id\":\"physical-" + sandboxNumber + "\",\"phase\":\"ready\",\"runtime\":\"process\"}";
+            } else if ("GET".equals(request.method()) && path.matches("/api/v1/sandboxes/[^/]+")) {
+                String sandboxId = path.substring(path.lastIndexOf('/') + 1);
+                body = "{\"id\":\"" + sandboxId + "\",\"phase\":\"ready\",\"runtime\":\"process\"}";
             } else if ("POST".equals(request.method()) && path.endsWith("/exec")) {
                 body = "{\"stdout\":\"ok\\n\",\"stderr\":\"\",\"exit_code\":0}";
             } else if ("DELETE".equals(request.method())) {

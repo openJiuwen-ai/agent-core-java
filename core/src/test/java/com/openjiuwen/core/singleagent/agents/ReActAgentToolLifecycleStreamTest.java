@@ -33,6 +33,8 @@ import com.openjiuwen.core.sysop.config.LocalWorkConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -47,6 +49,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class ReActAgentToolLifecycleStreamTest {
 
@@ -88,7 +94,7 @@ class ReActAgentToolLifecycleStreamTest {
                 .containsEntry("tool_call_id", "call-global")
                 .containsEntry("tool_name", "lookupEnv")
                 .containsEntry("status", "completed")
-                .containsEntry("result", "{result=prod}");
+                .containsEntry("result", "{\"result\":\"prod\"}");
         assertThat(tool.invokeCount).isEqualTo(1);
     }
 
@@ -193,7 +199,7 @@ class ReActAgentToolLifecycleStreamTest {
                 .containsEntry("tool_call_id", "call-skill")
                 .containsEntry("tool_name", "echoTool")
                 .containsEntry("status", "completed")
-                .containsEntry("result", "{echo=hello}");
+                .containsEntry("result", "{\"echo\":\"hello\"}");
         assertThat(skillTool.invokeCount).isEqualTo(1);
     }
 
@@ -352,6 +358,81 @@ class ReActAgentToolLifecycleStreamTest {
         assertThat(outputs).filteredOn(output -> "answer".equals(output.getType()))
                 .extracting(OutputSchema::getIndex)
                 .containsOnly(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"key\":\"env\"}", "{\"key\":\"different\"}"})
+    void repeatedCallIdFailsBeforeDuplicateSideEffects(String repeatedArguments) {
+        CountingTool tool = new CountingTool(unique("replay-tool"), "lookupEnv", "prod");
+        ReActAgent agent = streamingAgent(List.of(
+                toolChunk("replayed-id", "lookupEnv", "{\"key\":\"env\"}"),
+                toolChunk("replayed-id", "lookupEnv", repeatedArguments),
+                answerChunk("done")));
+        registerGlobalTool(agent, tool);
+        MemorySession session = new MemorySession(unique("replay-session"));
+
+        List<OutputSchema> outputs = collectOutput(agent.stream(Map.of("query", "lookup"), session, List.of()));
+
+        assertThat(payload(singleOutput(outputs, "answer")))
+                .containsEntry("result_type", "error");
+        assertThat(payload(singleOutput(outputs, "answer")).toString()).contains("duplicate tool_call_id");
+        assertThat(outputsOfType(outputs, "tool_output")).hasSize(1);
+        assertThat(tool.invokeCount).isEqualTo(1);
+    }
+
+    @Test
+    void duplicateIdsInOneModelResponseRejectTheWholeBatch() {
+        CountingTool tool = new CountingTool(unique("duplicate-tool"), "lookupEnv", "prod");
+        ToolCall call = ToolCall.builder().id("duplicate-id").name("lookupEnv").arguments("{}").build();
+        ReActAgent agent = invokeAgent(List.of(AssistantMessage.builder().content("")
+                .toolCalls(List.of(call, call)).build()));
+        registerGlobalTool(agent, tool);
+
+        assertThatThrownBy(() -> agent.invoke(Map.of("query", "lookup"), new MemorySession(unique("batch"))))
+                .hasMessageContaining("duplicate tool_call_id");
+        assertThat(tool.invokeCount).isZero();
+    }
+
+    @Test
+    void duplicateIdsAtDifferentStreamIndexesRejectTheWholeBatch() {
+        CountingTool tool = new CountingTool(unique("duplicate-stream-tool"), "lookupEnv", "prod");
+        ToolCall first = ToolCall.builder().id("duplicate-id").index(0).name("lookupEnv").arguments("{}").build();
+        ToolCall second = ToolCall.builder().id("duplicate-id").index(1).name("lookupEnv").arguments("{}").build();
+        AssistantMessageChunk prefix = AssistantMessageChunk.builder().content("Checking").build();
+        AssistantMessageChunk batch = multiToolChunk(List.of(first, second));
+        Model.ModelClient client = mock(Model.ModelClient.class);
+        when(client.stream(any(), any())).thenAnswer(invocation -> List.of(prefix, batch).iterator())
+                .thenAnswer(invocation -> List.of(answerChunk("unexpected second response")).iterator());
+        ReActAgent agent = new ReActAgent(agentCard("duplicate-stream-agent"));
+        agent.setLlm(new Model(client));
+        registerGlobalTool(agent, tool);
+
+        List<OutputSchema> outputs = collectOutput(agent.stream(Map.of("query", "lookup"),
+                new MemorySession(unique("duplicate-stream")), List.of()));
+
+        Map<String, Object> answer = payload(singleOutput(outputs, "answer"));
+        assertThat(answer).containsEntry("result_type", "error");
+        assertThat(answer.toString()).contains("duplicate tool_call_id");
+        assertThat(tool.invokeCount).isZero();
+    }
+
+    @Test
+    void differentCallIdsPermitRepeatedToolAndNewUserTurns() {
+        CountingTool tool = new CountingTool(unique("repeat-tool"), "lookupEnv", "prod");
+        ReActAgent agent = invokeAgent(List.of(
+                toolMessage("first"), toolMessage("second"), new AssistantMessage("done"),
+                toolMessage("first"), new AssistantMessage("next")));
+        registerGlobalTool(agent, tool);
+        MemorySession session = new MemorySession(unique("turns"));
+
+        assertThat(agent.invoke(Map.of("query", "lookup twice"), session).toString()).contains("done");
+        assertThat(agent.invoke(Map.of("query", "lookup again"), session).toString()).contains("next");
+        assertThat(tool.invokeCount).isEqualTo(3);
+    }
+
+    private static AssistantMessage toolMessage(String id) {
+        return AssistantMessage.builder().content("").toolCalls(List.of(
+                ToolCall.builder().id(id).name("lookupEnv").arguments("{}").build())).build();
     }
 
     private static ReActAgent streamingAgent(List<AssistantMessageChunk> chunks) {

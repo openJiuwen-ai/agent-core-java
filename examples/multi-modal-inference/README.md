@@ -29,13 +29,9 @@
 - **视频不做转码**：JDK 标准库无法重编码 MP4，`LoadVideoTool` 只做 10MB 大小上限校验，超限直接报错；视频整段 base64 发送，8MB 视频约产生 11MB 请求体，过大时请自行裁剪片段。
 - **仅支持本地路径**：ReActAgent 注入图片时要求 `data_url` 以 `data:image/` 开头，HTTP URL 会被过滤，因此 `LoadImageTool` 只接受本地图片文件路径；视频同理，`LoadVideoTool` 只接受本地视频文件路径。
 
-## 1. 打包安装 Core
+## 1. 依赖
 
-示例依赖 `agent-core-java` 0.1.17，先在本地安装：
-
-```bash
-mvn -f "<你的 agent-core-java 仓路径>/pom.xml" clean install -DskipTests
-```
+示例依赖 `agent-core-java` 0.1.17，Maven 从中央仓库下载，不需要先构建本仓库。
 
 ## 2. 配置模型
 

@@ -43,6 +43,15 @@ class UrlUtilsTest {
     }
 
     @Test
+    void checkUrlIsValidRejectsMetadataAndIpv6InternalAddresses() {
+        for (String url : new String[]{"http://127.0.0.1/service", "http://169.254.169.254/latest/meta-data/",
+                "http://[::1]/", "http://[fc00::1]/", "http://100.64.0.1/", "file:///etc/passwd"}) {
+            BaseError error = assertThrows(BaseError.class, () -> UrlUtils.checkUrlIsValid(url));
+            assertEquals(StatusCode.COMMON_URL_INPUT_INVALID, error.getStatus());
+        }
+    }
+
+    @Test
     void checkUrlIsValidAllowsLoopbackWhenProtectionDisabled() {
         UrlUtils.setEnvReaderForTests(name -> "SSRF_PROTECT_ENABLED".equals(name) ? "false" : null);
 

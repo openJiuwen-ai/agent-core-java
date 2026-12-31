@@ -55,6 +55,29 @@ class DbBasedKVStoreTest {
         // skip reason: no mysql environment
     }
 
+    @Test
+    void aValueLargerThanTheOldColumnLimitIsStoredWhole() {
+        DbBasedKVStore kvStore = new DbBasedKVStore(sqliteDataSource());
+        String checkpoint = "x".repeat(50_000);
+
+        kvStore.set("agent:session-1", checkpoint).join();
+
+        assertThat(kvStore.get("agent:session-1").join()).isEqualTo(checkpoint);
+        assertThat(kvStore.getByPrefix("agent:").join()).containsKey("agent:session-1");
+        kvStore.delete("agent:session-1").join();
+        assertThat(kvStore.exists("agent:session-1").join()).isFalse();
+    }
+
+    @Test
+    void theDialectIsChosenFromTheDatabaseProduct() {
+        assertThat(DbBasedKVStore.dialectFor("MySQL")).isEqualTo("MYSQL");
+        assertThat(DbBasedKVStore.dialectFor("MariaDB")).isEqualTo("MYSQL");
+        assertThat(DbBasedKVStore.dialectFor("PostgreSQL")).isEqualTo("POSTGRESQL");
+        assertThat(DbBasedKVStore.dialectFor("SQLite")).isEqualTo("GENERIC");
+        assertThat(DbBasedKVStore.dialectFor("H2")).isEqualTo("GENERIC");
+        assertThat(DbBasedKVStore.dialectFor(null)).isEqualTo("GENERIC");
+    }
+
     private void runDefaultKvStore(DbBasedKVStore kvStore) {
         kvStore.set("key1", "value1").join();
         assertThat(kvStore.get("key1").join()).isEqualTo("value1");

@@ -163,10 +163,64 @@ Java 当前的 `RemoteSkillUtil.searchGitHubForSkills(...)` 会在远程目录�
 2. 再看 [系统操作](系统操作.md)，理解 `SysOperation`、`OperationMode` 和工具卡片如何暴露；
 3. 最后看 [技能与系统操作](技能与系统操作.md)，把 skill 元数据层和 sysop 执行层串成完整执行链。
 
+## 在首次调用前准备 GitHub 技能
+
+将远程安装工作目录放在本地技能扫描根之外，并确保 Agent 的文件通道可访问。两个 Agent 可以共享同一个仓库实例。每个 Agent 单独确认必需技能已进入自己的最终列表。
+
+`SKILL.md` 的 YAML 头须包含有效的 `description`。省略 `name` 时，两个 Agent 都使用远端 Skill 的目录名。
+
+```java
+var hub = new GitHubSkillRepository(
+        new GitHubTree("my-org", "agent-skills", "main", "skills"),
+        installStorage, () -> System.getenv("GITHUB_TOKEN"));
+react.setSkillRepository(hub);
+react.prepareSkillsAsync().toCompletableFuture().join();
+
+var config = DeepAgentConfig.builder()
+        .skillDirectories(List.of(localSkillsRoot.toString()))
+        .remoteSkillRepositories(List.of(hub))
+        .build();
+var deep = HarnessFactory.createDeepAgent(card, config, workspace);
+deep.prepareSkillsAsync().toCompletableFuture().join();
+```
+
+`hub.refreshAsync()` 重新检查远端并准备候选目录。应用在启动或空闲时调用 `react.refreshSkillsAsync()` 或 `deep.refreshSkillsAsync()`，成功后该 Agent 使用新安装。下载、完整性或安装失败会使返回的阶段异常完成。应用可在确认所有 Agent 已关闭、相关执行结束后清理安装工作目录。沙箱文件通道须能读取工具公布的技能目录及其相对文件，内容须与本次安装一致。
+
+原有 `registerRemoteSkills(skillsDir, tree, token)` 仍返回相对于 `skillsDir` 的下载目录，需要注册时由调用方显式调用 `registerSkill(paths, trustedRoot)`。
+
 ## 示例入口
 
 - [示例：skill_use](../../../../examples/skill_use/README.md)
 - [示例：skill_create](../../../../examples/skill_create/README.md)
+
+
+### 固定沙箱和会话沙箱
+
+固定沙箱在准备阶段完成目标文件核验和 Agent 注册。应用从授权环境取得绑定到具体沙箱实例的 `SysOperation`。共享挂载时传入宿主挂载根和沙箱内对应的绝对路径；独立文件系统时将宿主挂载根设为 `null`，目标路径指定为应用授予写权限的受管目录。
+
+```java
+var target = new SkillSandboxTarget(scopeId, instanceId, authorizedOperation,
+        hostMountRoot, "/skills");
+var sandbox = SkillSandboxConfig.fixed(target);
+react.setSkillSandbox(sandbox);
+react.setSkillRepository(hub);
+react.prepareSkillsAsync().toCompletableFuture().join();
+
+// 创建 DeepAgent 之前设置
+config.setSkillSandbox(sandbox);
+```
+
+会话模式下，应用在启动时配置按会话解析授权目标的函数。注册表和 Rail 保留宿主目录，提示、读文件和脚本工具在调用时使用该会话已经确认的执行目录。ReActAgent 使用注册的 SysOperation 工具，DeepAgent 使用 Skill Rail 或 SysOperationRail 的 `read_file` 和 `bash`。
+
+```java
+var sessions = SkillSandboxConfig.sessions(session -> authorizedTargets.lookup(session));
+react.setSkillSandbox(sessions);
+react.prepareSkillsAsync().toCompletableFuture().join();
+var target = authorizedTargets.lookup(session);
+react.ensureSkillsInstalledAsync(target).toCompletableFuture().join();
+```
+
+DeepAgent 使用相同的 `ensureSkillsInstalledAsync(target)`。授权范围改变或沙箱重建时，应用提供对应的新目标标识与操作实例。宿主刷新成功后，各会话需重新确认当前安装。上传使用独立目录，应用可在旧执行结束后回收旧目录和失败候选。
 
 ## 参考入口
 

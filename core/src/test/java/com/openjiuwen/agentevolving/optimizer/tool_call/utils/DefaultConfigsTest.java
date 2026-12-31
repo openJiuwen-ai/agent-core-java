@@ -17,8 +17,8 @@ class DefaultConfigsTest {
     void defaultConfigEgMatchesPythonDefaults() {
         Map<String, Object> config = DefaultConfigs.defaultConfigEg();
 
-        assertEquals("gpt-5-mini", config.get("gen_model_id"));
-        assertEquals("gpt-5-mini", config.get("eval_model_id"));
+        assertEquals("gpt-6.1-terra", config.get("gen_model_id"));
+        assertEquals("gpt-6.1-terra", config.get("eval_model_id"));
         assertEquals(1, ((Number) config.get("verbose")).intValue());
         assertEquals(3, ((Number) config.get("expand_num")).intValue());
         assertEquals(5, ((Number) config.get("top_k")).intValue());
@@ -29,6 +29,8 @@ class DefaultConfigsTest {
         Map<String, Object> first = DefaultConfigs.defaultConfigDesc();
         Map<String, Object> second = DefaultConfigs.defaultConfigDesc();
 
+        assertEquals("gpt-6.1-terra", first.get("gen_model_id"));
+        assertEquals("gpt-6.1-terra", first.get("eval_model_id"));
         assertEquals(4, ((Number) first.get("num_examples_for_desc")).intValue());
         assertEquals(2, ((Number) first.get("beam_width")).intValue());
         assertEquals(3, ((Number) first.get("top_k")).intValue());

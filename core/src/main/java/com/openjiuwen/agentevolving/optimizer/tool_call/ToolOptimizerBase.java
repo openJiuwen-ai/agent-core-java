@@ -161,8 +161,13 @@ public abstract class ToolOptimizerBase extends BaseOptimizer {
             Class<?> reviewerClass = Class.forName(
                     "com.openjiuwen.agentevolving.optimizer.tool_call.utils.ToolDescriptionReviewer"
             );
-            Constructor<?> constructor = reviewerClass.getConstructor(String.class, String.class);
-            return constructor.newInstance(evalModelId, apiKey);
+            try {
+                Constructor<?> constructor = reviewerClass.getConstructor(String.class, String.class, Object.class);
+                return constructor.newInstance(evalModelId, apiKey, configDesc.get("reasoning_effort"));
+            } catch (NoSuchMethodException exception) {
+                Constructor<?> constructor = reviewerClass.getConstructor(String.class, String.class);
+                return constructor.newInstance(evalModelId, apiKey);
+            }
         } catch (ClassNotFoundException exception) {
             throw new IllegalStateException("ToolDescriptionReviewer dependency is unavailable", exception);
         } catch (InvocationTargetException exception) {

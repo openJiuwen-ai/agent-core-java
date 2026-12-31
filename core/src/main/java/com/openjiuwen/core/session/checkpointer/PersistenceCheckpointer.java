@@ -21,6 +21,7 @@ import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.session.constants.SessionConstants;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.checkpointer.step.StepCursor;
+import com.openjiuwen.core.session.checkpointer.step.StepStatus;
 import com.openjiuwen.core.session.internal.NodeSession;
 import com.openjiuwen.core.session.state.AgentStateCollection;
 import com.openjiuwen.core.session.state.SessionStateAccess;
@@ -221,8 +222,120 @@ public class PersistenceCheckpointer extends Checkpointer {
      */
     @Override
     public List<StepCursor> scanRunningSteps() {
-        Map<String, Object> blobs = kvStore.getByPrefix(
-                TenantKVStoreKeyResolver.resolvePrefix("")).join();
+        return cursorsFromStates(StepStatus.RUNNING);
+    }
+
+    /**
+     * Scan persisted agent state blobs for sessions holding a paused-step
+     * cursor, i.e. sessions a user explicitly suspended.
+     *
+     * @return one PAUSED cursor per paused session, empty when none
+     */
+    @Override
+    public List<StepCursor> scanPausedSteps() {
+        return cursorsFromStates(StepStatus.PAUSED);
+    }
+
+    /**
+     * Resume one user-paused session: resolve the session id carried by the
+     * paused cursor and delegate to the by-id path, which locates the owning
+     * blob directly. seq and step name alone are not unique across sessions,
+     * so a cursor without a session id is rejected instead of guessing the
+     * session from a whole-store scan.
+     *
+     * @param cursor paused cursor of the session to resume, never null
+     * @throws IllegalStateException when the cursor carries no session id or
+     *         no paused session matches it
+     */
+    @Override
+    public void resumePaused(StepCursor cursor) {
+        Objects.requireNonNull(cursor, "cursor");
+        if (cursor.getSessionId() == null || cursor.getSessionId().isEmpty()) {
+            throw new IllegalStateException(
+                    "Cannot resume by cursor without a session id; use resumePaused(sessionId) instead");
+        }
+        runWithOwner(cursor, () -> resumePaused(cursor.getSessionId()));
+    }
+
+    /**
+     * Return the persisted paused-step cursor of one session looked up by id,
+     * deserialized from the session's agent-state blob.
+     *
+     * @param sessionId id of the session to inspect, never null or blank
+     * @return the paused cursor, or null when the session has none
+     */
+    @Override
+    public StepCursor lastPausedStep(String sessionId) {
+        return pausedCursorFromAgentStates(sessionId);
+    }
+
+    /**
+     * Resume one user-paused session identified by id: flip the main cursor
+     * back to RUNNING with the paused seq, clear the paused evidence, and
+     * flush through the regular save transaction. A multi-agent session may
+     * hold paused evidence in several agent blobs, so every blob carrying it
+     * is resumed - one agent's continuation must not leave its siblings
+     * paused behind a session the caller considers resumed.
+     *
+     * <p>Only blobs owned by exactly this session id are rewritten: the
+     * prefix lookup also finds child sessions such as {@code chat:sub}, and
+     * resuming a parent must never touch them.</p>
+     *
+     * @param sessionId id of the session to resume, never null or blank
+     * @throws IllegalStateException when the session has no persisted state
+     *         or no paused cursor
+     */
+    @Override
+    public void resumePaused(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new IllegalStateException("Cannot resume a blank session id");
+        }
+        Map<String, String> keys = agentStateKeys(sessionId);
+        if (keys.isEmpty()) {
+            throw new IllegalStateException("No persisted state found for session_id " + sessionId);
+        }
+        // One session id may own several agent blobs (multi-agent sessions);
+        // resume every blob holding paused evidence so the whole session
+        // continues instead of only the first agent in key order.
+        boolean hasResumedOne = false;
+        String scanPrefix = TenantKVStoreKeyResolver.resolvePrefix("");
+        for (Map.Entry<String, String> entry : keys.entrySet()) {
+            Object dumpType = kvStore.get(entry.getValue()).join();
+            Object blob = kvStore.get(entry.getKey()).join();
+            Object state = agentStorage.deserializeState(dumpType, blob);
+            if (!(state instanceof Map<?, ?> stateMap)) {
+                continue;
+            }
+            Map<String, Object> normalized = new LinkedHashMap<>();
+            stateMap.forEach((key, value) -> normalized.put(String.valueOf(key), value));
+            StepCursor paused = StepCursor.pausedFromState(normalized);
+            if (paused == null) {
+                continue;
+            }
+            Optional<StepCursor> restored = restoreOwnedStep(paused, entry.getKey(), scanPrefix, sessionId);
+            if (restored.isEmpty()) {
+                continue;
+            }
+            Checkpointer.applyResumeToState(normalized, restored.get());
+            persistResumedState(normalized, entry.getKey(), entry.getValue());
+            hasResumedOne = true;
+        }
+        if (!hasResumedOne) {
+            throw new IllegalStateException("No paused session found for session_id " + sessionId);
+        }
+    }
+
+    private void persistResumedState(Map<String, Object> state, String blobKey, String dumpTypeKey) {
+        Serializer.TypedBytes typedBytes = agentStorage.serializeState(state);
+        BasedKVStorePipeline pipeline = kvStore.pipeline();
+        pipeline.set(dumpTypeKey, typedBytes.type(), null).join();
+        pipeline.set(blobKey, typedBytes.data(), null).join();
+        pipeline.execute().join();
+    }
+
+    private List<StepCursor> cursorsFromStates(StepStatus expected) {
+        String scanPrefix = TenantKVStoreKeyResolver.resolvePrefix("");
+        Map<String, Object> blobs = kvStore.getByPrefix(scanPrefix).join();
         if (blobs == null || blobs.isEmpty()) {
             return List.of();
         }
@@ -238,7 +351,116 @@ public class PersistenceCheckpointer extends Checkpointer {
                 snapshots.put(entry.getKey(), normalized);
             }
         }
-        return runningCursorsFromStates(snapshots);
+        return cursorsFromStates(snapshots, expected, scanPrefix);
+    }
+
+    private StepCursor pausedCursorFromAgentStates(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return null;
+        }
+        String scanPrefix = TenantKVStoreKeyResolver.resolvePrefix("");
+        for (Map.Entry<String, String> entry : agentStateKeys(sessionId).entrySet()) {
+            Object dumpType = kvStore.get(entry.getValue()).join();
+            Object blob = kvStore.get(entry.getKey()).join();
+            Object state = agentStorage.deserializeState(dumpType, blob);
+            if (!(state instanceof Map<?, ?> stateMap)) {
+                continue;
+            }
+            Map<String, Object> normalized = new LinkedHashMap<>();
+            stateMap.forEach((key, value) -> normalized.put(String.valueOf(key), value));
+            StepCursor paused = StepCursor.pausedFromState(normalized);
+            Optional<StepCursor> restored = restoreOwnedStep(paused, entry.getKey(), scanPrefix, sessionId);
+            if (restored.isPresent() && restored.get().getStatus() == StepStatus.PAUSED) {
+                return restored.get();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Restore the owner recorded by a persisted blob key and require it to be
+     * the session the caller asked for.
+     *
+     * <p>Blobs are located with a {@code sessionId + ":"} prefix because one
+     * session may own several agent blobs, and that prefix also matches child
+     * sessions such as {@code chat:sub}. Deriving the owner from the key alone
+     * would therefore let {@code resumePaused("chat")} rewrite the paused
+     * evidence of {@code chat:sub}; the exact session comparison keeps the
+     * by-id entry point aligned with the per-session lookup used by
+     * {@code InMemoryCheckpointer}, while still accepting the child session
+     * when it is the requested id.</p>
+     *
+     * @param cursor cursor read from the blob, may be null
+     * @param storageKey exact persisted blob key
+     * @param scanPrefix prefix used for the scan, empty for an unbound scan
+     * @param sessionId session id requested by the caller, never null
+     * @return the owned cursor when the key belongs to {@code sessionId}
+     */
+    private static Optional<StepCursor> restoreOwnedStep(StepCursor cursor, String storageKey,
+                                                         String scanPrefix, String sessionId) {
+        Optional<StepCursor> restored = Checkpointer.restoreOwner(cursor, storageKey, scanPrefix);
+        return restored.filter(owned -> sessionId.equals(owned.getSessionId()));
+    }
+
+    /**
+     * List the persisted agent-state blobs whose key starts with a session id.
+     *
+     * <p>The prefix intentionally includes colon-delimited child sessions, so
+     * the same lookup serves a session and every sub-session that hangs off
+     * it. The blob key alone cannot distinguish {@code chat} from
+     * {@code chat:sub}, so callers must filter with
+     * {@link #restoreOwnedStep} before reading or rewriting that evidence.</p>
+     *
+     * @param sessionId session id used as the lookup prefix, never null
+     * @return blob key to dump-type key pairs, empty when nothing was persisted
+     */
+    private Map<String, String> agentStateKeys(String sessionId) {
+        Map<String, Object> blobs = kvStore.getByPrefix(
+                TenantKVStoreKeyResolver.resolvePrefix(sessionId + ":")).join();
+        Map<String, String> keys = new LinkedHashMap<>();
+        if (blobs == null) {
+            return keys;
+        }
+        for (Map.Entry<String, Object> entry : blobs.entrySet()) {
+            if (!entry.getKey().contains(":agent:") || !entry.getKey().endsWith(":agent_state_blobs")) {
+                continue;
+            }
+            keys.put(entry.getKey(), entry.getKey()
+                    .substring(0, entry.getKey().length() - ":agent_state_blobs".length())
+                    + ":agent_state_blobs_dump_type");
+        }
+        return keys;
+    }
+
+    private static List<StepCursor> cursorsFromStates(Map<String, Object> states, StepStatus expected,
+                                                       String scanPrefix) {
+        List<StepCursor> matched = new ArrayList<>();
+        if (states == null) {
+            return matched;
+        }
+        for (Map.Entry<String, Object> entry : states.entrySet()) {
+            Object snapshot = entry.getValue();
+            if (!(snapshot instanceof Map<?, ?> snapshotMap)) {
+                continue;
+            }
+            Map<String, Object> normalized = new LinkedHashMap<>();
+            snapshotMap.forEach((key, value) -> normalized.put(String.valueOf(key), value));
+            StepCursor cursor = expected == StepStatus.PAUSED
+                    ? StepCursor.pausedFromState(normalized)
+                    : StepCursor.fromState(normalized);
+            Optional<StepCursor> restored = Checkpointer.restoreOwner(cursor, entry.getKey(), scanPrefix);
+            if (restored.isEmpty() || restored.get().getStatus() != expected) {
+                continue;
+            }
+            if (expected == StepStatus.RUNNING && StepCursor.pausedFromState(normalized) != null) {
+                // Paused evidence marks user intent: such sessions must not
+                // surface as RUNNING leftovers or the automatic pipeline
+                // would mark them lost against the documented pause contract.
+                continue;
+            }
+            matched.add(restored.get());
+        }
+        return matched;
     }
 
     @Override
@@ -517,6 +739,50 @@ public class PersistenceCheckpointer extends Checkpointer {
     private static final class AgentStorage extends BaseSingleStateStorage {
         AgentStorage(BaseKVStore kvStore) {
             super(kvStore);
+        }
+
+        @Override
+        void recover(BaseSession session, InteractiveInput inputs) {
+            if (session == null) {
+                return;
+            }
+            String typeKey = Checkpointer.resolveNsKey(session.sessionId(), namespace(), entityId(session),
+                    stateDumpTypeKey());
+            String blobKey = Checkpointer.resolveNsKey(session.sessionId(), namespace(), entityId(session),
+                    stateBlobsKey());
+            BasedKVStorePipeline pipeline = kvStore.pipeline();
+            pipeline.exists(typeKey).join();
+            pipeline.exists(blobKey).join();
+            pipeline.get(typeKey).join();
+            pipeline.get(blobKey).join();
+            List<Object> result = execute(pipeline);
+            if (result == null || result.size() != 4
+                    || !(result.get(0) instanceof Boolean) || !(result.get(1) instanceof Boolean)) {
+                throw new IllegalArgumentException("Invalid agent checkpoint read result");
+            }
+            Object dumpType = result.get(2);
+            Object blob = result.get(3);
+            if (Boolean.FALSE.equals(result.get(0)) && Boolean.FALSE.equals(result.get(1))
+                    && dumpType == null && blob == null) {
+                return;
+            }
+            boolean isComplete = Boolean.TRUE.equals(result.get(0)) && Boolean.TRUE.equals(result.get(1))
+                    && dumpType != null && blob != null;
+            boolean isEmptyBlob = (blob instanceof byte[] bytes && bytes.length == 0)
+                    || (blob instanceof String text && text.isEmpty());
+            if (!isComplete || isEmptyBlob) {
+                throw new IllegalArgumentException("Incomplete agent checkpoint: type and payload must both exist");
+            }
+            if (!(dumpType instanceof String || dumpType instanceof byte[])
+                    || !"java".equals(decodeDumpType(dumpType))
+                    || !(blob instanceof byte[] || blob instanceof String)) {
+                throw new IllegalArgumentException("Unsupported agent checkpoint encoding");
+            }
+            Object state = deserializeState(dumpType, blob);
+            if (!(state instanceof Map<?, ?>)) {
+                throw new IllegalArgumentException("Agent checkpoint state must be a non-null Map");
+            }
+            restoreState(session, state);
         }
 
         @Override

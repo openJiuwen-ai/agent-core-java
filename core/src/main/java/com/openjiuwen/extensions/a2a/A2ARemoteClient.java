@@ -39,6 +39,7 @@ public class A2ARemoteClient implements RemoteClient {
     };
     private static final String KWARG_HTTP_CLIENT = "_ojw_http_client";
     private static final String KWARG_AUTH_HEADERS = "_ojw_auth_headers";
+    private static final String KWARG_OUTBOUND_POLICY = "_ojw_outbound_policy";
 
     private final RemoteClientConfig config;
     private final A2AClient client;
@@ -209,7 +210,11 @@ public class A2ARemoteClient implements RemoteClient {
                 : (config, ignoredCard) -> {
                     throw new UnsupportedOperationException("A2A Java SDK client factory is not configured");
                 };
-        return new A2AClient(card, polling, factory, httpClient, authHeaders);
+        A2AClient created = new A2AClient(card, polling, factory, httpClient, authHeaders);
+        if (kwargs().get(KWARG_OUTBOUND_POLICY) instanceof A2AOutboundPolicy policy) {
+            created.setOutboundPolicy(policy);
+        }
+        return created;
     }
 
     private HttpClient resolveHttpClient() {

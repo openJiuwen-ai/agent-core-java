@@ -25,8 +25,8 @@ public final class DefaultConfigs {
      */
     public static Map<String, Object> defaultConfigEg() {
         Map<String, Object> config = new LinkedHashMap<>();
-        config.put("gen_model_id", "gpt-5-mini");
-        config.put("eval_model_id", "gpt-5-mini");
+        config.put("gen_model_id", "gpt-6.1-terra");
+        config.put("eval_model_id", "gpt-6.1-terra");
         config.put("verbose", 1);
         config.put("num_init_loop", 1);
         config.put("num_refine_steps", 1);
@@ -47,8 +47,8 @@ public final class DefaultConfigs {
      */
     public static Map<String, Object> defaultConfigDesc() {
         Map<String, Object> config = new LinkedHashMap<>();
-        config.put("gen_model_id", "gpt-5-mini");
-        config.put("eval_model_id", "gpt-5-mini");
+        config.put("gen_model_id", "gpt-6.1-terra");
+        config.put("eval_model_id", "gpt-6.1-terra");
         config.put("verbose", 1);
         config.put("num_init_loop", 1);
         config.put("num_feedback_steps", 2);

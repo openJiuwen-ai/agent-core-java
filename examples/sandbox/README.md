@@ -5,7 +5,7 @@
 1. 创建 `OperationMode.SANDBOX` 模式的 SysOperation，自动连接 jiuwenbox 沙箱
 2. 通过 `JiuwenBoxSandboxProfile.config()` 配置沙箱网关
 3. 直接调用 SysOperation 的 FS / Shell / Code API 验证沙箱执行能力
-4. 支持 DeepAgent 和 ReActAgent 在沙箱模式下使用 Skill 执行任务
+4. 支持 DeepAgent 和 ReActAgent 在沙箱模式下使用 Skill 执行任务。DeepAgent 需要把 `SANDBOX` 模式的 `SysOperation` 配到 `DeepAgentConfig.sysOperation`，这样自带的 bash / 文件工具也会走沙箱
 5. 支持沙箱失败回退到本地执行（fallback_on_failure）
 
 ## 核心机制

@@ -743,11 +743,17 @@ class SessionControllerTest {
     private void casePathTraversalSessionId() throws IOException {
         Path root = caseRoot("path-traversal");
         SessionController controller = newController(root);
-        SessionController.CreateIfNotExistsResult result = controller.createIfNotExists(mainScope(), "../escape_session");
-        Path resolvedBase = root.resolve("agent1").toRealPath();
-        Path resolvedSession = root.resolve("agent1").resolve("sessions").resolve(result.session().getSessionId())
-                .toRealPath();
-        assertThat(resolvedSession.toString()).startsWith(resolvedBase.toString());
+        for (String invalid : List.of("../escape_session", "../../outside", "C:/Windows/Temp/x", "/etc",
+                ".", "..", "", "a/b", "a\\b")) {
+            assertThatThrownBy(() -> controller.createIfNotExists(mainScope(), invalid))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("Invalid session ID");
+        }
+        try (var entries = Files.list(root.resolve("agent1").resolve("sessions"))) {
+            assertThat(entries).isEmpty();
+        }
+        assertThat(root.resolve("agent1").resolve("escape_session")).doesNotExist();
+        assertThat(root.resolve("outside")).doesNotExist();
     }
 
     private void caseSessionDirDeletedExternally() throws IOException {

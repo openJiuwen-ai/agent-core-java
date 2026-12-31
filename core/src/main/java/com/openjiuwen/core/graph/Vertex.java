@@ -26,6 +26,7 @@ import com.openjiuwen.core.session.stream.StreamEmitter;
 import com.openjiuwen.core.session.tracer.TracerWorkflowUtils;
 import com.openjiuwen.core.session.utils.SessionUtils;
 import com.openjiuwen.core.workflow.component.ComponentAbility;
+import com.openjiuwen.core.workflow.component.End;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +55,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
@@ -87,6 +90,9 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
     private final AtomicInteger streamCallCount = new AtomicInteger();
     private final Queue<ComponentAbility> deferredBatchEndAbilities = new ConcurrentLinkedQueue<>();
     private final Queue<ComponentAbility> deferredStreamEndAbilities = new ConcurrentLinkedQueue<>();
+    private final ReentrantLock templateOutputLock = new ReentrantLock();
+    private final Condition templateOutputAdvanced = templateOutputLock.newCondition();
+    private int nextTemplateOutputIndex;
     private VertexSession session;
     private Object context;
     private int streamCallTimeoutSeconds = 10;
@@ -138,12 +144,50 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
         return (Executable<Object, Object>) (Executable<?, ?>) executable;
     }
 
+    /**
+     * Creates a per-run copy of this vertex.
+     *
+     * <p>The copy shares every immutable, run-independent field (node id,
+     * executable, executor) by reference and starts with clean run state, so
+     * two runs of the same graph never observe each other's session, counters
+     * or stream completion signal. Only the enclosing graph topology is
+     * carried over; everything else is rebuilt by {@link #init}.
+     *
+     * @return a copy that may be initialized for a single run
+     */
+    Vertex copyForRun() {
+        Vertex copy = new Vertex(nodeId, executable, executor);
+        copy.endNode = endNode;
+        // The template already reported its abilities; a per-run copy must not
+        // repeat that log line for every run.
+        copy.firstInit = false;
+        return copy;
+    }
+
+    /**
+     * Returns this vertex's node-scoped session for routing and tracing.
+     *
+     * <p>The session is produced by {@link #init} and already carries the run
+     * it belongs to, so a router evaluating this vertex's conditional edge sees
+     * that run's state and traces under this node's identity. Reads an existing
+     * field only, so routing adds no allocation.</p>
+     *
+     * @return the node-scoped session, or {@code null} before initialization
+     */
+    VertexSession routingSession() {
+        return session;
+    }
+
     public boolean init(VertexSession session) {
         return init(session, Collections.emptyMap());
     }
 
     public boolean init(VertexSession session, Map<String, Object> kwargs) {
         VertexSession graphSession = Objects.requireNonNull(session, "session must not be null");
+        // Run state starts clean so a compilation may be invoked more than once
+        // without inheriting counters from the previous invocation.
+        this.callCount.set(0);
+        this.streamCallCount.set(0);
         this.session = graphSession.nodeSession(nodeId);
         this.session.setNodeType(componentTypeName());
         this.context = kwargs == null ? null : kwargs.get("context");
@@ -168,6 +212,12 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
             mixConfigurable.setMix();
         }
         this.started = false;
+        this.callStarted = false;
+        // Only pay for a replacement when a previous invocation already
+        // consumed the signal; a fresh per-run copy keeps its initial future.
+        if (this.streamDone.isDone()) {
+            this.streamDone = new CompletableFuture<>();
+        }
         return true;
     }
 
@@ -280,6 +330,7 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
             session.actorManager().markProducerDone(nodeId);
         }
         traceComponentDone();
+        resetTemplateOutput();
     }
 
     private boolean runExecutableWithRetry(ComponentAbility ability,
@@ -741,6 +792,17 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
     }
 
     private void postStream(Iterator<Object> resultsIterator, ComponentAbility ability) throws Exception {
+        if (ability == ComponentAbility.STREAM && executable instanceof End end
+                && !end.hasResponseTemplate()) {
+            // Plain End emits live fields before its batch trailer. Template End needs both sources concurrently.
+            if (session.actorManager() != null) {
+                session.actorManager().awaitStreamReady(nodeId);
+            }
+            if (streamCalled()) {
+                waitForStreamDone();
+            }
+            WorkflowCancellation.check(session);
+        }
         boolean subGraph = session.subGraph();
         VertexActorManager actorManager = session.actorManager();
         Object outputSchema = nodeConfig.streamIoConfigs().outputsSchema();
@@ -886,8 +948,55 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
                               int endStreamIndex,
                               boolean subGraph,
                               ComponentAbility ability) throws Exception {
-        VertexActorManager actorManager = session.actorManager();
-        if (endNodeFlag && !subGraph) {
+        if (executable instanceof End end && end.hasResponseTemplate() && message instanceof OutputSchema frame) {
+            templateOutputLock.lockInterruptibly();
+            try {
+                awaitTemplateFrame(frame.getIndex());
+                emitChunk(message, endNodeFlag, endStreamIndex, subGraph, ability);
+                nextTemplateOutputIndex++;
+                templateOutputAdvanced.signalAll();
+            } finally {
+                templateOutputLock.unlock();
+            }
+        } else {
+            emitChunk(message, endNodeFlag, endStreamIndex, subGraph, ability);
+        }
+    }
+
+    private void awaitTemplateFrame(int frameIndex) throws InterruptedException, TimeoutException {
+        long timeoutNanos = streamCallTimeoutSeconds > 0
+                ? TimeUnit.SECONDS.toNanos(streamCallTimeoutSeconds)
+                : TimeUnit.MILLISECONDS.toNanos(TimeoutConstants.FUTURE_MS);
+        long deadline = System.nanoTime() + timeoutNanos;
+        while (frameIndex != nextTemplateOutputIndex) {
+            WorkflowCancellation.check(session);
+            if (frameIndex < nextTemplateOutputIndex) {
+                throw new IllegalStateException("Template frame index was already emitted");
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                throw new TimeoutException("Timed out waiting for preceding template frame");
+            }
+            templateOutputAdvanced.awaitNanos(remaining);
+        }
+        WorkflowCancellation.check(session);
+    }
+
+    private void resetTemplateOutput() {
+        if (executable instanceof End end && end.hasResponseTemplate()) {
+            templateOutputLock.lock();
+            try {
+                nextTemplateOutputIndex = 0;
+                templateOutputAdvanced.signalAll();
+            } finally {
+                templateOutputLock.unlock();
+            }
+        }
+    }
+
+    private void emitChunk(Object message, boolean isEndNode, int endStreamIndex,
+                           boolean isSubGraph, ComponentAbility ability) throws Exception {
+        if (isEndNode && !isSubGraph) {
             Object streamData = message instanceof OutputSchema
                     ? message
                     : message instanceof StreamSchemaMessage
@@ -900,15 +1009,16 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
             }
             return;
         }
-        if (endNodeFlag) {
+        VertexActorManager actorManager = session.actorManager();
+        if (isEndNode) {
             Object streamData = message instanceof OutputSchemaPayload payload ? payload.payload() : message;
             traceComponentStreamOutput(streamData);
             actorManager.subWorkflowStream().emit(streamData);
             return;
         }
-        boolean firstFrame = endStreamIndex == 0;
+        boolean isFirstFrame = endStreamIndex == 0;
         traceComponentStreamOutput(message);
-        actorManager.produce(nodeId, message, ability, firstFrame);
+        actorManager.produce(nodeId, message, ability, isFirstFrame);
     }
 
     private void clearInteractive() {
@@ -1071,12 +1181,20 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
                     LOGGER.error("Failed to flush deferred END_FRAME for node [{}]", nodeId, flushException);
                 }
             }
+            finishStreamCall(error);
+        }
+    }
+
+    private void finishStreamCall(Exception error) {
+        try {
+            // Publish the input snapshot before the batch side emits the final trace.
+            traceComponentStreamInputSend();
+        } finally {
             if (error == null) {
                 streamDone.complete(STREAM_DONE_SUCCESS);
             } else {
                 streamDone.complete(error);
             }
-            traceComponentStreamInputSend();
         }
     }
 
@@ -1090,6 +1208,7 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
         streamCallCount.set(0);
         streamDone.cancel(true);
         streamDone = new CompletableFuture<>();
+        resetTemplateOutput();
     }
 
     public boolean isEndNode() {
@@ -1281,7 +1400,7 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
     }
 
     private boolean isEndComponent() {
-        return executable instanceof com.openjiuwen.core.workflow.component.End;
+        return executable instanceof End;
     }
 
     private void emitEvent(String event, Map<String, Object> payload) {
@@ -1519,6 +1638,15 @@ public class Vertex extends AsyncAtomicNode implements StreamConsumer {
         void endMessage(String nodeId, ComponentAbility ability) throws Exception;
 
         void markProducerDone(String nodeId);
+
+        /**
+         * Waits for a scheduled stream call to become ready before inspecting its completion signal.
+         *
+         * @param nodeId consumer node identifier
+         */
+        default void awaitStreamReady(String nodeId) {
+            // Synchronous adapters need no additional startup coordination.
+        }
 
         default boolean shouldSanitizeStreamSource(String nodeId, String componentId) {
             return true;

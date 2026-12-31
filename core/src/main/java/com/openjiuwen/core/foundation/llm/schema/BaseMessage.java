@@ -27,6 +27,14 @@ import java.util.Objects;
 @NoArgsConstructor
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class BaseMessage implements Serializable {
+    /**
+     * Metadata key marking a tool message as real tool-execution output.
+     * Written by the execution chain at its tool-execution collection points
+     * and read by guard pipelines; defined here because every producer and
+     * consumer already depends on the message schema, keeping a single
+     * source of the cross-layer protocol.
+     */
+    public static final String TOOL_OUTPUT_KEY = "tool_output";
 
     @java.io.Serial
     private static final long serialVersionUID = 1L;

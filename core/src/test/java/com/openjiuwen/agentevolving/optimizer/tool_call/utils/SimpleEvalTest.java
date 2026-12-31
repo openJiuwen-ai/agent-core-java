@@ -76,6 +76,40 @@ class SimpleEvalTest {
         assertTrue(String.valueOf(first.get("execution_error")).contains("api_wrapper"));
     }
 
+    @Test
+    void invokeRitsScoreForwardsConfiguredReasoningEffort() {
+        CapturingProvider provider = new CapturingProvider();
+        RitsUtils.setResponseProviderForTesting(provider);
+        try {
+            SimpleEval eval = new SimpleEval(null, Map.of(
+                    "eval_model_id", "gpt-6.1-terra",
+                    "llm_api_key", "key",
+                    "reasoning_effort", "low"
+            ));
+
+            eval.invokeRitsScore("gpt-6.1-terra", "score this");
+
+            assertEquals("low", provider.extraFields.get("reasoning_effort"));
+        } finally {
+            RitsUtils.setResponseProviderForTesting(null);
+        }
+    }
+
+    private static final class CapturingProvider implements RitsUtils.ResponseProvider {
+
+        private Map<String, Object> extraFields;
+
+        @Override
+        public String invoke(
+                com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig modelConfig,
+                com.openjiuwen.core.foundation.llm.schema.ModelClientConfig modelClientConfig,
+                com.openjiuwen.core.foundation.llm.schema.BaseMessage message
+        ) {
+            this.extraFields = modelConfig.getExtraFields();
+            return "80";
+        }
+    }
+
     private static final class RecordingSimpleEval extends SimpleEval {
 
         private RecordingSimpleEval(Object apiWrapper, Map<String, Object> config) {

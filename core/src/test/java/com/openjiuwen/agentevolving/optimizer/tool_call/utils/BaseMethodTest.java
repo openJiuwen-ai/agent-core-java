@@ -10,6 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
+import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -68,6 +71,26 @@ class BaseMethodTest {
         assertTrue(method.prompt.contains("inst"));
         assertEquals(15, method.kwargs.get("max_attempts"));
         assertEquals(List.of("<|eot_id|>", "<|end_of_text|>", "<|eom_id|>"), method.kwargs.get("stop_sequences"));
+    }
+
+    @Test
+    void baseMethodForwardsConfiguredReasoningEffortToRitsCall() {
+        CapturingProvider provider = new CapturingProvider();
+        RitsUtils.setResponseProviderForTesting(provider);
+        try {
+            BaseMethod method = new BaseMethod(Map.of(
+                    "verbose", false,
+                    "gen_model_id", "gpt-6.1-terra",
+                    "llm_api_key", "k",
+                    "reasoning_effort", "high"
+            ));
+
+            method.invokeRitsResponse("gpt-6.1-terra", "hello", "k", null, Map.of("max_attempts", 15));
+
+            assertEquals("high", provider.modelConfig.getExtraFields().get("reasoning_effort"));
+        } finally {
+            RitsUtils.setResponseProviderForTesting(null);
+        }
     }
 
     @Test
@@ -131,6 +154,21 @@ class BaseMethodTest {
         @Override
         protected String response() {
             return "{\"error\":\"bad\"}";
+        }
+    }
+
+    private static final class CapturingProvider implements RitsUtils.ResponseProvider {
+
+        private ModelRequestConfig modelConfig;
+
+        @Override
+        public String invoke(
+                ModelRequestConfig modelConfig,
+                ModelClientConfig modelClientConfig,
+                BaseMessage message
+        ) {
+            this.modelConfig = modelConfig;
+            return "ok";
         }
     }
 }

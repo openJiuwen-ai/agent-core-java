@@ -10,7 +10,6 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,13 +46,21 @@ public final class UrlUtils {
         try {
             URI parsedUrl = new URI(url);
             String hostname = parsedUrl.getHost();
-            String ipAddress = InetAddress.getByName(hostname).getHostAddress();
-            if (isInnerIpAddress(ipAddress)) {
+            if (hostname == null || hostname.isBlank()) {
                 throw ErrorHelper.buildError(
                         StatusCode.COMMON_URL_INPUT_INVALID,
                         "error_msg",
-                        "illegal ip address"
+                        "resolving IP address failed"
                 );
+            }
+            for (InetAddress address : InetAddress.getAllByName(hostname)) {
+                if (isInnerIpAddress(address)) {
+                    throw ErrorHelper.buildError(
+                            StatusCode.COMMON_URL_INPUT_INVALID,
+                            "error_msg",
+                            "illegal ip address"
+                    );
+                }
             }
         } catch (URISyntaxException | NullPointerException | java.net.UnknownHostException error) {
             throw ErrorHelper.buildError(
@@ -113,25 +120,62 @@ public final class UrlUtils {
         envReader = System::getenv;
     }
 
-    private static boolean isInnerIpAddress(String ip) {
+    private static boolean isInnerIpAddress(InetAddress address) {
         String protectEnabled = envReader.apply("SSRF_PROTECT_ENABLED");
         if ("false".equalsIgnoreCase(protectEnabled != null ? protectEnabled.toLowerCase(Locale.ROOT) : null)) {
             return false;
         }
-        long ipLong = ipToLong(ip);
-        return (ipToLong("10.0.0.0") <= ipLong && ipLong <= ipToLong("10.255.255.255"))
-                || (ipToLong("172.16.0.0") <= ipLong && ipLong <= ipToLong("172.31.255.255"))
-                || (ipToLong("192.168.0.0") <= ipLong && ipLong <= ipToLong("192.168.255.255"))
-                || (ipToLong("127.0.0.0") <= ipLong && ipLong <= ipToLong("127.255.255.255"))
-                || ipLong == ipToLong("0.0.0.0");
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 4) {
+            return isInnerIpv4(bytes, 0);
+        }
+        if (bytes.length == 16) {
+            boolean isIpv4Mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (bytes[i] != 0) {
+                    isIpv4Mapped = false;
+                    break;
+                }
+            }
+            if (isIpv4Mapped && (bytes[10] & 0xFF) == 0xFF && (bytes[11] & 0xFF) == 0xFF) {
+                return isInnerIpv4(bytes, 12);
+            }
+            boolean hasPrefixZero = true;
+            for (int i = 0; i < 12; i++) {
+                if (bytes[i] != 0) {
+                    hasPrefixZero = false;
+                    break;
+                }
+            }
+            if (hasPrefixZero) {
+                return isInnerIpv4(bytes, 12);
+            }
+            if (address.isAnyLocalAddress() || address.isLoopbackAddress()
+                    || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                    || address.isMulticastAddress()) {
+                return true;
+            }
+            int first = bytes[0] & 0xFF;
+            // fc00::/7 unique local addresses.
+            return (first & 0xFE) == 0xFC;
+        }
+        return true;
     }
 
-    private static long ipToLong(String ipAddress) {
-        try {
-            return ByteBuffer.wrap(InetAddress.getByName(ipAddress).getAddress()).getInt() & 0xFFFF_FFFFL;
-        } catch (Exception error) {
-            throw new IllegalArgumentException("invalid ip address", error);
-        }
+    private static boolean isInnerIpv4(byte[] bytes, int offset) {
+        int b0 = bytes[offset] & 0xFF;
+        int b1 = bytes[offset + 1] & 0xFF;
+        int b2 = bytes[offset + 2] & 0xFF;
+        return b0 == 0
+                || b0 == 10
+                || b0 == 127
+                || (b0 == 100 && b1 >= 64 && b1 <= 127)
+                || (b0 == 169 && b1 == 254)
+                || (b0 == 172 && b1 >= 16 && b1 <= 31)
+                || (b0 == 192 && b1 == 168)
+                || (b0 == 192 && b1 == 0 && b2 == 0)
+                || (b0 == 198 && (b1 == 18 || b1 == 19))
+                || b0 >= 224;
     }
 
     private static List<String> getNoProxyList() {

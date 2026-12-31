@@ -5,8 +5,10 @@
 package com.openjiuwen.core.foundation.llm.modelclients;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.foundation.llm.output_parsers.BaseOutputParser;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk;
@@ -19,12 +21,16 @@ import com.openjiuwen.core.foundation.llm.schema.ProviderType;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.llm.schema.VideoGenerationResponse;
+import com.sun.net.httpserver.Headers;
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.InputStream;
+import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
@@ -33,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -42,6 +49,41 @@ import java.util.function.Consumer;
  * {@code openjiuwen/core/foundation/llm/model_clients/siliconflow_model_client.py}.</p>
  */
 class SiliconFlowModelClientTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void configuredHeadersReachBlockingAndStreamingRequests(boolean streaming) throws Exception {
+        AtomicReference<Headers> received = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                received.set(exchange.getRequestHeaders());
+                byte[] body = new byte[] {'{', '}'};
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            ModelClientConfig config = clientConfig("http://127.0.0.1:" + server.getAddress().getPort() + "/v1");
+            config.setCustomHeaders(Map.of("X-Tenant", "tenant-a", "authorization", "Bearer configured-key"));
+            SiliconFlowModelClient client = new SiliconFlowModelClient(requestConfig(), config);
+            if (streaming) {
+                try (InputStream body = client.postStream(Map.of("stream", true), 5).body()) {
+                    assertThat(body.readAllBytes()).containsExactly((byte) '{', (byte) '}');
+                }
+            } else {
+                assertThat(client.postJson(Map.of("stream", false), 5F).statusCode()).isEqualTo(200);
+            }
+
+            assertThat(received.get().getFirst("X-Tenant")).isEqualTo("tenant-a");
+            assertThat(received.get().get("Authorization")).containsExactly("Bearer sk-test");
+            assertThat(received.get().getFirst("Content-Type")).isEqualTo("application/json");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @ParameterizedTest
     @CsvSource(textBlock = """
             length, false, length
@@ -154,6 +196,7 @@ class SiliconFlowModelClientTest {
         RecordingSiliconFlowClient client = new RecordingSiliconFlowClient();
         client.nextJson = """
                 {
+                  "model": "routed-actual-model",
                   "choices": [
                     {
                       "message": {
@@ -214,6 +257,8 @@ class SiliconFlowModelClientTest {
         assertThat(result.getParserContent()).isEqualTo("parsed:answer");
         assertThat(result.getUsageMetadata().getInputTokens()).isEqualTo(11);
         assertThat(result.getUsageMetadata().getCacheTokens()).isEqualTo(5);
+        assertThat(result.getUsageMetadata().getModelName()).isEqualTo("routed-actual-model");
+        assertThat(result.modelDump()).containsEntry("response_model", "routed-actual-model");
         assertThat(result.getUsageMetadata().getInputCost()).isEqualTo(0.1D);
         assertThat(result.getUsageMetadata().getOutputCost()).isEqualTo(0.2D);
         assertThat(result.getUsageMetadata().getTotalCost()).isEqualTo(0.30000000000000004D);
@@ -233,9 +278,10 @@ class SiliconFlowModelClientTest {
     void streamParsesSseChunksAppliesParserAndRecordsFinalMessage() throws Exception {
         RecordingSiliconFlowClient client = new RecordingSiliconFlowClient();
         client.nextStreamLines = List.of(
-                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}",
-                "data: {\"choices\":[{\"delta\":{\"content\":\" world\"},\"finish_reason\":\"stop\"}],"
-                        + "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}",
+                "data: {\"model\":\"routed-actual-model\",\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}",
+                "data: {\"choices\":[{\"delta\":{\"content\":\" world\"},\"finish_reason\":\"stop\"}]}",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,"
+                        + "\"total_tokens\":3,\"prompt_tokens_details\":{\"cached_tokens\":1}}}",
                 "data: [DONE]"
         );
         RecordingTracer tracer = new RecordingTracer();
@@ -258,15 +304,97 @@ class SiliconFlowModelClientTest {
                 .containsEntry("model", "override-model")
                 .containsEntry("max_tokens", 32)
                 .containsEntry("stream", true);
-        assertThat(chunks).hasSize(2);
+        assertThat(chunks).hasSize(3);
         assertThat(chunks.get(0).getContent()).isEqualTo("Hello");
         assertThat(chunks.get(0).getParserContent()).isEqualTo("parsed:Hello");
+        assertThat(chunks.get(1).getContent()).isEqualTo(" world");
+        assertThat(chunks.get(1).getFinishReason()).isEqualTo("stop");
+        assertThat(chunks.get(2).getUsageMetadata().getTotalTokens()).isEqualTo(3);
+        assertThat(chunks.get(2).getUsageMetadata().getCacheTokens()).isEqualTo(1);
+        assertThat(tracer.records).hasSize(2);
+        AssistantMessageChunk finalMessage = (AssistantMessageChunk) tracer.records.get(1).get("llm_response");
+        assertThat(finalMessage.getContent()).isEqualTo("Hello world");
+        assertThat(finalMessage.modelDump()).containsEntry("response_model", "routed-actual-model");
+    }
+
+    @Test
+    void streamParsesSseFramesWithoutSpaceAfterDataPrefix() throws Exception {
+        RecordingSiliconFlowClient client = new RecordingSiliconFlowClient();
+        client.nextStreamLines = List.of(
+                "data:{\"model\":\"routed-actual-model\",\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}",
+                "data:{\"choices\":[{\"delta\":{\"content\":\" world\"},\"finish_reason\":\"stop\"}],"
+                        + "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}",
+                "data:[DONE]"
+        );
+        RecordingTracer tracer = new RecordingTracer();
+
+        Iterator<AssistantMessageChunk> iterator = client.stream(
+                "hello",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of("tracer_record_data", tracer)
+        );
+        List<AssistantMessageChunk> chunks = iteratorToList(iterator);
+
+        assertThat(chunks).hasSize(2);
+        assertThat(chunks.get(0).getContent()).isEqualTo("Hello");
         assertThat(chunks.get(1).getContent()).isEqualTo(" world");
         assertThat(chunks.get(1).getFinishReason()).isEqualTo("stop");
         assertThat(chunks.get(1).getUsageMetadata().getTotalTokens()).isEqualTo(3);
         assertThat(tracer.records).hasSize(2);
         AssistantMessageChunk finalMessage = (AssistantMessageChunk) tracer.records.get(1).get("llm_response");
         assertThat(finalMessage.getContent()).isEqualTo("Hello world");
+    }
+
+    @Test
+    void streamClassifiesErrorFrameWithoutSpaceAfterDataPrefix() {
+        RecordingSiliconFlowClient client = new RecordingSiliconFlowClient();
+        client.nextStreamLines = List.of(
+                "data:{\"error\":{\"message\":\"boom\",\"type\":\"invalid_request_error\",\"code\":\"bad\"}}"
+        );
+
+        Iterator<AssistantMessageChunk> iterator = client.stream(
+                "hello",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                new LinkedHashMap<>()
+        );
+
+        assertThatThrownBy(iterator::hasNext)
+                .isInstanceOf(BaseError.class)
+                .hasMessageContaining("boom");
+    }
+
+    @Test
+    void parseStreamChunkAcceptsAllSseFrameSpellings() {
+        RecordingSiliconFlowClient client = new RecordingSiliconFlowClient();
+        String payload = "{\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"finish_reason\":\"stop\"}]}";
+
+        AssistantMessageChunk compact = client.parseStreamChunk("data:" + payload);
+        AssistantMessageChunk spaced = client.parseStreamChunk("data: " + payload);
+        AssistantMessageChunk padded = client.parseStreamChunk("  data:  " + payload + "  ");
+        AssistantMessageChunk bare = client.parseStreamChunk(payload);
+
+        assertThat(compact).isNotNull();
+        for (AssistantMessageChunk candidate : List.of(spaced, padded, bare)) {
+            assertThat(candidate).isNotNull();
+            assertThat(candidate.getContent()).isEqualTo(compact.getContent()).isEqualTo("Hello");
+            assertThat(candidate.getFinishReason()).isEqualTo(compact.getFinishReason()).isEqualTo("stop");
+        }
+        assertThat(client.parseStreamChunk("data:[DONE]")).isNull();
+        assertThat(client.parseStreamChunk("[DONE]")).isNull();
     }
 
     @Test

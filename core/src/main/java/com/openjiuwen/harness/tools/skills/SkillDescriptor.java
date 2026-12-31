@@ -25,7 +25,8 @@ public record SkillDescriptor(String name, String description, String directory,
         if (metadata != null) {
             result.putAll(metadata);
         }
-        result.put("skill_md_path", Path.of(directory == null ? "" : directory, "SKILL.md").toString());
+        result.put("skill_md_path", directory != null && directory.startsWith("/")
+                ? directory + "/SKILL.md" : Path.of(directory == null ? "" : directory, "SKILL.md").toString());
         return result;
     }
 }

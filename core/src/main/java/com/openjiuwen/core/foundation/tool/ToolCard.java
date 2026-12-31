@@ -4,6 +4,9 @@
 
 package com.openjiuwen.core.foundation.tool;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.openjiuwen.core.common.schema.BaseCard;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
 
@@ -22,12 +25,37 @@ import java.util.Objects;
  * {@code openjiuwen/core/foundation/tool/mcp/client/openapi_client.py}.</p>
  */
 public class ToolCard extends BaseCard {
-
     private Map<String, Object> inputParams = new LinkedHashMap<>();
     private Map<String, Object> properties = new LinkedHashMap<>();
     private boolean isParallelSafe = true;
     private boolean isStateless;
     private boolean isIdempotent;
+
+    /**
+     * Trust declaration for tool-result guarding.
+     *
+     * <p>Three internal states: {@code null} = undeclared, {@code TRUE} =
+     * exemption application (still needs a host-allowlist hit — dual
+     * validation), {@code FALSE} = explicitly distrusted (hard veto). A
+     * declared value of null (a present JSON key without a value, or an
+     * explicit programmatic empty declaration) is a declaration without a
+     * value and reads as FALSE. The raw declaration is bound to the JSON
+     * field directly; code consumers read the card-side verdict via
+     * {@link #getTrusted()}.</p>
+     */
+    @JsonProperty("trusted")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean isTrusted;
+
+    /**
+     * Whether the trusted attribute was ever declared (setter invoked or
+     * trustedDeclared key read). Serialized under {@code trustedDeclared}
+     * only when true; the JSON binding is one-way — a declaration can be
+     * added, never removed, so contradictory keys cannot disarm a veto.
+     */
+    @JsonProperty("trustedDeclared")
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean isTrustedDeclared;
 
     public ToolCard() {
         super();
@@ -111,6 +139,48 @@ public class ToolCard extends BaseCard {
     }
 
     /**
+     * Sets the trust declaration for tool-result guarding. Every invocation
+     * marks the attribute declared: an empty value (null) is a declaration
+     * without a value, not an undeclared card. An absent JSON key never
+     * invokes this setter, so legacy cards without the field stay undeclared.
+     *
+     * @param isTrusted declaration value; {@code null} = declared without a value
+     */
+    @JsonProperty("trusted")
+    public void setTrusted(Boolean isTrusted) {
+        this.isTrusted = isTrusted;
+        this.isTrustedDeclared = true;
+    }
+
+    /**
+     * JSON binding of the declaration flag. Package private on purpose:
+     * external code has no business flipping it, Jackson reaches it through
+     * the annotation. One-way (OR) semantics — the declaration survives
+     * contradictory key pairs and key order.
+     *
+     * @param isDeclared declaration flag carried by the trustedDeclared key
+     */
+    @JsonProperty("trustedDeclared")
+    void setTrustedDeclared(boolean isDeclared) {
+        this.isTrustedDeclared = this.isTrustedDeclared || isDeclared;
+    }
+
+    /**
+     * Returns the card-side verdict for the guard pipeline: {@code true} =
+     * the declaration does not veto (undeclared, or declared TRUE — both
+     * still need the host-allowlist hit), {@code false} = hard veto
+     * (declared FALSE, or declared without a value). Hosts consume this
+     * verdict through their trusted lookup; the raw declaration is bound to
+     * the trusted JSON field only and has no code-level read accessor.
+     *
+     * @return whether the declaration side passes
+     */
+    @JsonIgnore
+    public boolean getTrusted() {
+        return !isTrustedDeclared || Boolean.TRUE.equals(isTrusted);
+    }
+
+    /**
      * Build the tool function-calling descriptor.
      *
      * @return tool information with this card's name, description, and input parameters
@@ -159,7 +229,9 @@ public class ToolCard extends BaseCard {
                 && Objects.equals(properties, toolCard.properties)
                 && isParallelSafe == toolCard.isParallelSafe
                 && isStateless == toolCard.isStateless
-                && isIdempotent == toolCard.isIdempotent;
+                && isIdempotent == toolCard.isIdempotent
+                && Objects.equals(isTrusted, toolCard.isTrusted)
+                && isTrustedDeclared == toolCard.isTrustedDeclared;
     }
 
     /**
@@ -169,7 +241,8 @@ public class ToolCard extends BaseCard {
      */
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent);
+        return Objects.hash(super.hashCode(), inputParams, properties, isParallelSafe, isStateless, isIdempotent,
+                isTrusted, isTrustedDeclared);
     }
 
     /**
@@ -190,6 +263,8 @@ public class ToolCard extends BaseCard {
         private Boolean isParallelSafe;
         private Boolean isStateless;
         private Boolean isIdempotent;
+        private Boolean isTrusted;
+        private boolean isTrustedDeclared;
 
         protected Builder() {
         }
@@ -219,6 +294,29 @@ public class ToolCard extends BaseCard {
             return this;
         }
 
+        /**
+         * Explicitly declares the tool parallel-safe (same as {@code parallelSafe(true)}).
+         *
+         * @return this builder
+         */
+        public Builder parallelSafe() {
+            this.isParallelSafe = true;
+            return this;
+        }
+
+        /**
+         * Explicitly declares the tool must not run concurrently with sibling calls.
+         *
+         * <p>Use for tools that write shared state, session directories, or external
+         * side effects. Unknown tools are also treated as serial by the dispatcher.</p>
+         *
+         * @return this builder
+         */
+        public Builder notParallelSafe() {
+            this.isParallelSafe = false;
+            return this;
+        }
+
         public Builder parallelSafe(boolean isParallelSafe) {
             this.isParallelSafe = isParallelSafe;
             return this;
@@ -231,6 +329,20 @@ public class ToolCard extends BaseCard {
 
         public Builder idempotent(boolean isIdempotent) {
             this.isIdempotent = isIdempotent;
+            return this;
+        }
+
+        /**
+         * Declares tool-result trust for the guard pipeline. Invoking this
+         * method marks the attribute declared; a {@code null} argument is a
+         * declaration without a value and lands as a hard veto.
+         *
+         * @param isTrusted declaration value; {@code null} = declared without a value
+         * @return this builder
+         */
+        public Builder trusted(Boolean isTrusted) {
+            this.isTrusted = isTrusted;
+            this.isTrustedDeclared = true;
             return this;
         }
 
@@ -248,6 +360,9 @@ public class ToolCard extends BaseCard {
             }
             if (isIdempotent != null) {
                 card.setIdempotent(isIdempotent);
+            }
+            if (isTrustedDeclared) {
+                card.setTrusted(isTrusted);
             }
             return card;
         }

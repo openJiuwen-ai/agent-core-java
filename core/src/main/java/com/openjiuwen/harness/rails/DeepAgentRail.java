@@ -10,6 +10,7 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackEvent;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.core.singleagent.rail.UserMessageInputs;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 
 import java.lang.reflect.Method;
@@ -36,10 +37,12 @@ public abstract class DeepAgentRail extends AgentRail {
 
     private static final Set<String> INPUT_KEYS = Set.of(
             "tool_call", "tool_name", "tool_args", "tool_result", "tool_msg",
-            "messages", "tools", "model_context", "response"
+            "messages", "tools", "model_context", "response",
+            "user_message_parts", "user_message_source"
     );
 
     private static final Set<AgentCallbackEvent> INNER_CALLBACK_EVENTS = Set.of(
+            AgentCallbackEvent.ON_USER_MESSAGE,
             AgentCallbackEvent.BEFORE_MODEL_CALL,
             AgentCallbackEvent.AFTER_MODEL_CALL,
             AgentCallbackEvent.ON_MODEL_EXCEPTION,
@@ -142,6 +145,19 @@ public abstract class DeepAgentRail extends AgentRail {
     }
 
     /**
+     * Called before one consumed input is written into the conversation.
+     *
+     * <p>{@code ctx.get("user_message_parts")} carries the mutable part list and
+     * {@code ctx.get("user_message_source")} where the batch came from; a rail edits
+     * the parts in place and the joined text becomes the message body.</p>
+     *
+     * @param ctx callback context
+     * @since 0.1.19
+     */
+    public void onUserMessage(CallbackContext ctx) {
+    }
+
+    /**
      * Inner ReAct only receives model/tool callbacks. Outer {@code beforeInvoke}/{@code afterInvoke}
      * and task-iteration hooks stay on the DeepAgent {@link CallbackContext} path so they are not
      * double-fired through the inner agent rail registry.
@@ -149,6 +165,8 @@ public abstract class DeepAgentRail extends AgentRail {
     @Override
     public Map<AgentCallbackEvent, AgentCallback> getCallbacks() {
         Map<AgentCallbackEvent, AgentCallback> callbacks = new EnumMap<>(super.getCallbacks());
+        addCallbackContextAdapter(callbacks, AgentCallbackEvent.ON_USER_MESSAGE, "onUserMessage",
+                this::onUserMessage);
         addCallbackContextAdapter(callbacks, AgentCallbackEvent.BEFORE_MODEL_CALL, "beforeModelCall",
                 this::beforeModelCall);
         addCallbackContextAdapter(callbacks, AgentCallbackEvent.AFTER_MODEL_CALL, "afterModelCall",
@@ -227,6 +245,9 @@ public abstract class DeepAgentRail extends AgentRail {
         if (inputs instanceof ModelCallInputs modelInputs) {
             putModelCallInputs(values, modelInputs);
         }
+        if (inputs instanceof UserMessageInputs userInputs) {
+            putUserMessageInputs(values, userInputs);
+        }
     }
 
     private static void putMapInputs(Map<String, Object> values, Map<?, ?> map) {
@@ -252,6 +273,11 @@ public abstract class DeepAgentRail extends AgentRail {
         values.put("response", modelInputs.getResponse());
     }
 
+    private static void putUserMessageInputs(Map<String, Object> values, UserMessageInputs userInputs) {
+        values.put("user_message_parts", userInputs.getParts());
+        values.put("user_message_source", userInputs.getSource());
+    }
+
     /**
      * Apply dynamic-context rewrites to native event inputs.
      *
@@ -273,6 +299,7 @@ public abstract class DeepAgentRail extends AgentRail {
         syncDynamicModelId(context, extra);
         applyRejection(extra, callback);
         applyToolCallRewrites(context.getInputs(), callback);
+        applyUserMessageRewrites(context.getInputs(), callback);
         applyModelCallRewrites(context.getInputs(), callback);
         applyForceFinish(context, callback);
     }
@@ -331,6 +358,20 @@ public abstract class DeepAgentRail extends AgentRail {
         Object tools = callback.get("tools");
         if (tools instanceof List<?> list && tools != modelInputs.getTools()) {
             modelInputs.setTools(new ArrayList<>(list));
+        }
+    }
+
+    private static void applyUserMessageRewrites(Object inputs, CallbackContext callback) {
+        if (!(inputs instanceof UserMessageInputs userInputs)) {
+            return;
+        }
+        Object parts = callback.get("user_message_parts");
+        if (parts instanceof List<?> list) {
+            List<String> rewritten = new ArrayList<>();
+            for (Object part : list) {
+                rewritten.add(part == null ? "" : String.valueOf(part));
+            }
+            userInputs.setParts(rewritten);
         }
     }
 

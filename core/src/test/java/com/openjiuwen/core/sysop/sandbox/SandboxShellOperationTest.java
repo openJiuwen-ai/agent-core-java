@@ -19,6 +19,8 @@ import com.openjiuwen.core.sysop.result.ExecuteCmdStreamResult;
 import com.openjiuwen.core.sysop.sandbox.gateway.SandboxEndpoint;
 import com.openjiuwen.core.sysop.sandbox.launchers.LaunchedSandbox;
 import com.openjiuwen.core.sysop.sandbox.launchers.SandboxLauncher;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxBackgroundJob;
+import com.openjiuwen.core.sysop.sandbox.model.SandboxKillJobResult;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -112,6 +114,24 @@ class SandboxShellOperationTest {
     }
 
     @Test
+    void backgroundJobQueriesReturnTypedModels() {
+        SandboxRegistry.registerLauncher("shell-operation-test-launcher", TestLauncher.class);
+        SandboxRegistry.registerProvider("shell-operation-test-sandbox", "shell", TestShellProvider.class);
+        SandboxShellOperation operation = operation();
+
+        SandboxBackgroundJob job = operation.getBackgroundJob("job-1").join();
+        List<SandboxBackgroundJob> jobs = operation.listBackgroundJobs(true).join();
+        SandboxKillJobResult killResult = operation.killBackgroundJob("job-1", 9).join();
+
+        assertThat(job.jobId()).isEqualTo("job-1");
+        assertThat(job.isRunning()).isTrue();
+        assertThat(jobs).hasSize(1);
+        assertThat(jobs.get(0).jobId()).isEqualTo("job-1");
+        assertThat(killResult.isKilled()).isTrue();
+        assertThat(killResult.exitCode()).isEqualTo(137);
+    }
+
+    @Test
     void shellBasicExecutionMatchesPythonLocalProvider() {
         SandboxShellOperation operation = registeredOperation();
 
@@ -188,14 +208,15 @@ class SandboxShellOperationTest {
     }
 
     @Test
-    void shellListToolsMatchesPythonToolMetadata() {
+    void shellListToolsExposesOnlyBaseTools() {
         SandboxShellOperation operation = registeredOperation();
 
         List<ToolCard> tools = operation.listTools();
 
         assertThat(tools).hasSize(3);
         assertThat(tools.stream().map(ToolCard::getName).toList())
-                .containsExactly("execute_cmd", "execute_cmd_stream", "execute_cmd_background");
+                .containsExactly(
+                        "execute_cmd", "execute_cmd_stream", "execute_cmd_background");
         ToolCard executeTool = tools.stream()
                 .filter(tool -> "execute_cmd".equals(tool.getName()))
                 .findFirst()
@@ -451,6 +472,24 @@ class SandboxShellOperationTest {
                     .pid((int) (grace * 1000))
                     .build());
             return CompletableFuture.completedFuture(result);
+        }
+
+        public CompletableFuture<SandboxBackgroundJob> getBackgroundJob(String jobId) {
+            return CompletableFuture.completedFuture(backgroundJob(jobId, true));
+        }
+
+        public CompletableFuture<List<SandboxBackgroundJob>> listBackgroundJobs(Boolean runningOnly) {
+            return CompletableFuture.completedFuture(List.of(backgroundJob("job-1", true)));
+        }
+
+        public CompletableFuture<SandboxKillJobResult> killBackgroundJob(String jobId, Integer signal) {
+            return CompletableFuture.completedFuture(
+                    new SandboxKillJobResult(jobId, true, "signal " + signal, 137));
+        }
+
+        private static SandboxBackgroundJob backgroundJob(String jobId, boolean running) {
+            return new SandboxBackgroundJob(jobId, "sb-shell", List.of("sleep", "10"), 1500L, running,
+                    null, null, null, "partial\n", null, "/workspace", true, null, false, false);
         }
 
         private static ExecuteCmdStreamResult streamChunk(String text, String type, int index, Integer exitCode) {

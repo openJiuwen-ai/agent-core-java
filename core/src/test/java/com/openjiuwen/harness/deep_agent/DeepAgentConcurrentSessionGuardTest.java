@@ -9,6 +9,7 @@ import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.multitenant.TenantContextHolder;
+import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.sysop.cwd.CwdContext;
 import com.openjiuwen.harness.factory.HarnessFactory;
@@ -24,6 +25,7 @@ import org.mockito.Mockito;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -68,12 +70,10 @@ class DeepAgentConcurrentSessionGuardTest {
     @Timeout(30)
     void concurrentSameSessionIdRejectsDuplicate() throws Exception {
         agent = newTaskLoopAgent();
+        warmUp(agent);
         CountDownLatch modelEntered = new CountDownLatch(1);
         CountDownLatch releaseModel = new CountDownLatch(1);
         installHoldingModel(agent, modelEntered, releaseModel);
-
-        String warmupSession = "warmup-session";
-        agent.invoke(Map.of("query", "warmup", "conversation_id", warmupSession));
 
         String sessionId = "concurrent-guard-session";
         int threadCount = 10;
@@ -120,6 +120,13 @@ class DeepAgentConcurrentSessionGuardTest {
         assertThat(enteredLoop)
                 .as("at most one thread should enter the task loop")
                 .isLessThanOrEqualTo(1);
+
+        long typedRejections = errors.stream()
+                .filter(DeepAgentConcurrentSessionGuardTest::isSessionBusyException)
+                .count();
+        assertThat(typedRejections)
+                .as("every concurrent session guard rejection should be typed as SessionBusyException")
+                .isEqualTo(rejected);
     }
 
     @Test
@@ -141,6 +148,57 @@ class DeepAgentConcurrentSessionGuardTest {
         }
     }
 
+    @Test
+    @DisplayName("concurrent stream with same sessionId: rejection error frame carries error_type=session_busy")
+    @Timeout(30)
+    void concurrentStreamRejectionFrameCarriesSessionBusyErrorType() throws Exception {
+        agent = newTaskLoopAgent();
+        warmUp(agent);
+        CountDownLatch modelEntered = new CountDownLatch(1);
+        CountDownLatch releaseModel = new CountDownLatch(1);
+        installHoldingModel(agent, modelEntered, releaseModel);
+
+        String sessionId = "stream-guard-session";
+        java.util.concurrent.CompletableFuture<Map<String, Object>> holder =
+                agent.invokeAsync(Map.of("query", "hold", "conversation_id", sessionId));
+        assertThat(modelEntered.await(10, TimeUnit.SECONDS)).isTrue();
+
+        Iterator<Object> second = agent.stream(Map.of("query", "second", "conversation_id", sessionId));
+        List<Object> frames = new ArrayList<>();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            if (second.hasNext()) {
+                frames.add(second.next());
+            } else {
+                break;
+            }
+        }
+
+        releaseModel.countDown();
+        holder.get(20, TimeUnit.SECONDS);
+
+        boolean hasBusyRejection = false;
+        boolean hasBusyErrorType = false;
+        for (Object frame : frames) {
+            if (frame instanceof OutputSchema schema
+                    && "error".equals(schema.getType())
+                    && schema.getPayload() instanceof Map<?, ?> payload) {
+                if (String.valueOf(payload.get("output")).contains("Task loop already active")) {
+                    hasBusyRejection = true;
+                }
+                if ("session_busy".equals(payload.get("error_type"))) {
+                    hasBusyErrorType = true;
+                }
+            }
+        }
+        assertThat(hasBusyRejection)
+                .as("second stream should be rejected by the session guard")
+                .isTrue();
+        assertThat(hasBusyErrorType)
+                .as("stream rejection error frame should carry error_type=session_busy")
+                .isTrue();
+    }
+
     private DeepAgent newTaskLoopAgent() {
         return HarnessFactory.createDeepAgent(
                 uniqueCard("guard-test"),
@@ -156,6 +214,12 @@ class DeepAgentConcurrentSessionGuardTest {
     private static AgentCard uniqueCard(String prefix) {
         String id = prefix + "-" + UUID.randomUUID().toString().replace("-", "");
         return AgentCard.builder().id(id).name(prefix).description("session guard test").build();
+    }
+
+    private static void warmUp(DeepAgent agent) {
+        // Only the request under test should signal that it holds the session.
+        installEchoModel(agent);
+        agent.invoke(Map.of("query", "warmup", "conversation_id", "warmup-session"));
     }
 
     private static void installEchoModel(DeepAgent agent) {
@@ -207,6 +271,17 @@ class DeepAgentConcurrentSessionGuardTest {
             if (current instanceof IllegalStateException
                     && current.getMessage() != null
                     && current.getMessage().contains("Task loop already active")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private static boolean isSessionBusyException(Throwable ex) {
+        Throwable current = ex;
+        while (current != null) {
+            if (current instanceof SessionBusyException) {
                 return true;
             }
             current = current.getCause();

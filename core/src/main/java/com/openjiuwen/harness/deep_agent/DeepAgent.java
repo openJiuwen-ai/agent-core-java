@@ -38,7 +38,6 @@ import com.openjiuwen.core.multitenant.workspace.WorkspaceStore;
 import com.openjiuwen.core.multitenant.workspace.WorkspaceStoreFactory;
 import com.openjiuwen.core.multitenant.workspace.WorkspaceType;
 import com.openjiuwen.core.multitenant.workspace.store.LocalWorkspaceStore;
-import com.openjiuwen.core.runner.base.TagMatchStrategy;
 import com.openjiuwen.core.session.AgentGroupSession;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
@@ -47,9 +46,11 @@ import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.session.checkpointer.Checkpointer;
 import com.openjiuwen.core.session.checkpointer.PersistenceCheckpointer;
 import com.openjiuwen.core.session.checkpointer.step.KvStepJournal;
+import com.openjiuwen.core.session.checkpointer.step.PauseRequestRegistry;
 import com.openjiuwen.core.session.checkpointer.step.StepBoundary;
 import com.openjiuwen.core.session.checkpointer.step.StepCheckpointPolicy;
 import com.openjiuwen.core.session.checkpointer.step.StepCheckpointTrigger;
+import com.openjiuwen.core.session.checkpointer.step.StepCursor;
 import com.openjiuwen.core.session.checkpointer.step.StepJournal;
 import com.openjiuwen.core.session.checkpointer.step.StepStatus;
 import com.openjiuwen.core.session.state.State;
@@ -64,7 +65,9 @@ import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
+import com.openjiuwen.core.singleagent.skills.repository.SkillSandboxTarget;
 import com.openjiuwen.core.sysop.Cwd;
+import com.openjiuwen.core.sysop.SysOperation;
 import com.openjiuwen.core.sysop.cwd.CwdContext;
 import com.openjiuwen.auto_harness.infra.RuntimeExtensionLoader;
 import com.openjiuwen.auto_harness.schema.RuntimeExtensionArtifact;
@@ -85,6 +88,7 @@ import com.openjiuwen.harness.schema.DeepAgentState;
 import com.openjiuwen.harness.schema.config.DeepAgentConfig;
 import com.openjiuwen.harness.schema.config.DeepAgentConfigConverter;
 import com.openjiuwen.harness.schema.config.ModelConfigEntry;
+import com.openjiuwen.harness.schema.config.ModelConfigMapper;
 import com.openjiuwen.harness.factory.HarnessFactory;
 import com.openjiuwen.harness.security.PermissionFactory;
 import com.openjiuwen.harness.subagents.SubAgentConfig;
@@ -110,7 +114,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -125,6 +128,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -132,6 +136,7 @@ import java.util.concurrent.ExecutorService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -152,6 +157,20 @@ public class DeepAgent implements AutoCloseable {
     /** Bounded pool so invoke returns a Future while steer/followUp can run concurrently. */
     private static final ExecutorService INVOKE_EXECUTOR =
             OpenJiuwenExecutors.newBoundedModulePool("deep-agent-invoke", true);
+
+    /**
+     * Internal round-result marker: this round already forwarded the inner agent's answer frame.
+     * The task loop reads it from the last round and removes it before the round result is used
+     * any further, so it never leaves core.
+     */
+    private static final String INNER_ANSWER_FORWARDED_KEY = "_inner_answer_forwarded";
+
+    /**
+     * Round-level execution trajectory keys. The task loop executor and the rails read them from
+     * the round result inside core; a result package leaving core never carries them.
+     */
+    private static final List<String> ROUND_TRAJECTORY_KEYS = List.of("messages", "tool_calls",
+            "stream_chunks", "streamChunks", "chunks", "inner_stream");
 
     private final AgentCard card;
     private final DeepAgentConfig config;
@@ -237,6 +256,8 @@ public class DeepAgent implements AutoCloseable {
     private TmpFileCleaner tmpFileCleaner;
     private LoopCoordinator loopCoordinator;
     private final Map<String, LoopCoordinator> sessionLoopCoordinators = new ConcurrentHashMap<>();
+    private final Map<String, AgentSessionApi> activeInnerStreamingSessions = new ConcurrentHashMap<>();
+    private final Set<String> pendingInnerStreamCancellations = ConcurrentHashMap.newKeySet();
     private TaskLoopController loopController;
     private TaskManager taskManager;
     private TaskScheduler taskScheduler;
@@ -341,6 +362,7 @@ public class DeepAgent implements AutoCloseable {
     private ReActAgentConfig buildReActAgentConfig() {
         ReActAgentConfig runtimeConfig = ReActAgentConfig.builder()
                 .promptTemplateName(this.config.getPromptMode())
+                .promptLanguage(this.config.getLanguage())
                 .build()
                 .configurePromptTemplate(java.util.List.of(
                         java.util.Map.of("role", "system", "content", this.config.getSystemPrompt())
@@ -663,30 +685,7 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private Optional<ModelClientConfig> extractModelClientConfig(Object backendObj) {
-        if (backendObj == null) {
-            return Optional.empty();
-        }
-        if (backendObj instanceof ModelClientConfig clientConfig) {
-            return Optional.of(clientConfig);
-        }
-        if (backendObj instanceof Map<?, ?> backendMap) {
-            String provider = string(firstPresent(backendMap, new String[] {"client_provider", "clientProvider",
-                    "model_provider", "modelProvider", "provider", "backend"}));
-            String apiKey = string(firstPresent(backendMap, new String[] {"api_key", "apiKey"}));
-            String apiBase = string(firstPresent(backendMap,
-                    new String[] {"api_base", "apiBase", "base_url", "baseUrl"}));
-            if (provider == null || apiKey == null || apiBase == null) {
-                return Optional.empty();
-            }
-            return Optional.of(ModelClientConfig.builder()
-                    .clientId(string(firstPresent(backendMap, new String[] {"client_id", "clientId"})))
-                    .clientProvider(provider)
-                    .apiKey(apiKey)
-                    .apiBase(apiBase)
-                    .timeout(doubleOrDefault(firstPresent(backendMap, new String[] {"timeout"}), 60.0))
-                    .build());
-        }
-        return Optional.empty();
+        return ModelConfigMapper.toClientConfig(backendObj);
     }
 
     private static Object firstPresent(Map<?, ?> source, String[] keys) {
@@ -1470,12 +1469,12 @@ public class DeepAgent implements AutoCloseable {
                 return CompletableFuture.failedFuture(rejected);
             }
         }
+        // The synchronous branch must surface failures through the future, exactly as the
+        // supplyAsync branch above does. A fixed exception whitelist cannot cover a full inner
+        // round (model, tools, rails), so catch the whole RuntimeException/Error range instead.
         try {
             return CompletableFuture.completedFuture(work.get());
-        } catch (BaseError | AgentInterrupt | CompletionException | IllegalArgumentException | IllegalStateException
-                | UnsupportedOperationException | ClassCastException | NullPointerException
-                | IndexOutOfBoundsException | NoSuchElementException | RejectedExecutionException
-                | UncheckedIOException | SecurityException ex) {
+        } catch (RuntimeException | Error ex) {
             invokeActive = false;
             return CompletableFuture.failedFuture(ex);
         }
@@ -1485,6 +1484,7 @@ public class DeepAgent implements AutoCloseable {
         Map<String, Object> normalized = new LinkedHashMap<>(inputs);
         normalized.putIfAbsent("conversation_id", card.getName() + "_session");
         normalized.putIfAbsent("query", "");
+        bindExecutionScope(normalized, session);
         return withDeepAgentInvokeLifecycle(normalized, () -> invokeInternal(normalized, session));
     }
 
@@ -1571,7 +1571,9 @@ public class DeepAgent implements AutoCloseable {
         if (config.isEnableTaskLoop()) {
             return invokeWithTaskLoop(normalized, session);
         }
-        return buildDisabledTaskLoopResult(normalized);
+        // Disabling the task loop degrades to a single inner round rather than doing nothing,
+        // matching Python's _run_single_round_invoke fallback.
+        return runSingleRoundInvoke(normalized, session);
     }
 
     private Map<String, Object> invokeWithTaskLoop(Map<String, Object> normalized, AgentSessionApi session) {
@@ -1593,18 +1595,6 @@ public class DeepAgent implements AutoCloseable {
         return result;
     }
 
-    private Map<String, Object> buildDisabledTaskLoopResult(Map<String, Object> normalized) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("type", "deep_agent_result");
-        result.put("agent_name", card.getName());
-        result.put("mode", currentMode == null ? AgentMode.NORMAL.name().toLowerCase(Locale.ROOT)
-                : currentMode.name().toLowerCase(Locale.ROOT));
-        result.put("workspace", workspaceRootString());
-        result.put("inputs", normalized);
-        result.put("input", normalized);
-        return result;
-    }
-
     private static boolean isResumeInput(Map<String, Object> inputs) {
         return inputs != null && inputs.get("query") instanceof InteractiveInput;
     }
@@ -1618,9 +1608,9 @@ public class DeepAgent implements AutoCloseable {
         effective.putIfAbsent("conversation_id", session != null && session.getSessionId() != null
                 ? session.getSessionId()
                 : card.getName() + "_session");
-        // Resume rounds bypass the task loop, so bind the loop steering queue explicitly:
-        // steer() enqueues there, and without this binding the resumed round would drain a
-        // fresh empty queue and silently drop steered messages.
+        // Single-round calls bypass the task loop, so bind the loop steering queue explicitly:
+        // steer() enqueues there, and without this binding the round would drain a fresh empty
+        // queue and silently drop steered messages.
         effective.putIfAbsent("_steering_queue", loopController().getInteractionQueues().steering());
         Map<String, Object> raw = unwrapInvokeResult(invokeResumeRound(effective, session));
         Map<String, Object> result = new LinkedHashMap<>();
@@ -1634,6 +1624,7 @@ public class DeepAgent implements AutoCloseable {
         if (raw != null) {
             result.putAll(raw);
         }
+        stripTrajectory(result);
         return result;
     }
 
@@ -1789,6 +1780,7 @@ public class DeepAgent implements AutoCloseable {
         if (config.isEnableTaskLoop() && !resumeInput) {
             normalized.put("_collect_inner_stream", true);
         }
+        bindExecutionScope(normalized, session);
         DeepAgentSession effectiveSession = newEffectiveSession(normalized, session, streamModes);
         applyEffectiveTenant(effectiveSession, session);
         if (session != null) {
@@ -1840,12 +1832,15 @@ public class DeepAgent implements AutoCloseable {
             DeepAgentSession effectiveSession,
             AgentSessionApi session
     ) {
+        AtomicBoolean lastRoundForwardedAnswer = new AtomicBoolean();
         try {
             Map<String, Object> result = withDeepAgentInvokeLifecycle(
                     normalized,
-                    () -> runTaskLoop(normalized, effectiveSession)
+                    () -> runTaskLoop(normalized, effectiveSession, lastRoundForwardedAnswer)
             );
-            writeTopLevelStreamResult(effectiveSession, 0, result, true);
+            if (!lastRoundForwardedAnswer.get() || !isPlainAnswerResult(result)) {
+                writeTopLevelStreamResult(effectiveSession, 0, result, true);
+            }
         } catch (Error error) {
             writeStreamError(effectiveSession, 0, error);
         } catch (BaseError | AgentInterrupt | CompletionException | IllegalArgumentException
@@ -1955,6 +1950,7 @@ public class DeepAgent implements AutoCloseable {
         if (raw != null) {
             result.putAll(raw);
         }
+        stripTrajectory(result);
         return result;
     }
 
@@ -1963,10 +1959,15 @@ public class DeepAgent implements AutoCloseable {
             return;
         }
         String output = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-        session.writeStream(new OutputSchema("error", index, Map.of(
-                "output", output,
-                "result_type", "error"
-        )));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("output", output);
+        payload.put("result_type", "error");
+        if (error instanceof SessionBusyException) {
+            // Retryable concurrency conflict: keep a machine-readable signal on the stream
+            // error frame, mirroring the typed exception the invoke path surfaces.
+            payload.put("error_type", "session_busy");
+        }
+        session.writeStream(new OutputSchema("error", index, payload));
     }
 
     private void finishStreamSession(DeepAgentSession effectiveSession, AgentSessionApi session) {
@@ -1980,7 +1981,7 @@ public class DeepAgent implements AutoCloseable {
     }
 
     /**
-     * Auto-generated for codecheck compliance.
+     * Requests abortion of every active task loop and inner streaming invocation.
      */
     public void requestAbort() {
         if (loopCoordinator != null) {
@@ -1989,10 +1990,13 @@ public class DeepAgent implements AutoCloseable {
         for (LoopCoordinator coordinator : sessionLoopCoordinators.values()) {
             coordinator.requestAbort();
         }
+        for (AgentSessionApi innerSession : activeInnerStreamingSessions.values()) {
+            ReActAgent.requestCancel(innerSession);
+        }
     }
 
     /**
-     * Abort the task loop of a specific session.
+     * Abort the task loop and inner streaming invocation of a specific session.
      *
      * @param sessionId session id; blank values abort all sessions
      */
@@ -2004,6 +2008,10 @@ public class DeepAgent implements AutoCloseable {
         LoopCoordinator coordinator = sessionLoopCoordinators.get(sessionId);
         if (coordinator != null) {
             coordinator.requestAbort();
+        }
+        AgentSessionApi innerSession = activeInnerStreamingSessions.get(sessionId);
+        if (innerSession != null) {
+            ReActAgent.requestCancel(innerSession);
         }
     }
 
@@ -2357,6 +2365,7 @@ public class DeepAgent implements AutoCloseable {
         }
         activeTaskLoopSessions.clear();
         sessionLoopCoordinators.clear();
+        activeInnerStreamingSessions.clear();
         if (taskManager != null) {
             taskManager.clearState();
         }
@@ -2387,6 +2396,11 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private Map<String, Object> runTaskLoop(Map<String, Object> normalized, AgentSessionApi session) {
+        return runTaskLoop(normalized, session, null);
+    }
+
+    private Map<String, Object> runTaskLoop(Map<String, Object> normalized, AgentSessionApi session,
+            AtomicBoolean lastRoundForwardedAnswer) {
         ensureTaskLoopRuntime();
         LoopCoordinator coordinator = coordinatorForSession(session);
         coordinator.reset();
@@ -2394,78 +2408,111 @@ public class DeepAgent implements AutoCloseable {
         String sessionId = session != null
                 ? session.getSessionId()
                 : String.valueOf(normalized.getOrDefault("conversation_id", card.getName() + "_session"));
-        Object baseQuery = normalized.getOrDefault("query", "");
-        Object currentQuery = baseQuery;
-        boolean isFollowUp = false;
-        List<Map<String, Object>> rounds = new ArrayList<>();
+        TaskLoopRun run = new TaskLoopRun(normalized, session, sessionId, coordinator, lastRoundForwardedAnswer);
         int maxRounds = Math.max(1, config.getMaxIterations());
 
         startTaskLoopRuntime(session);
         bindStepCheckpointTrigger(session);
         try {
-            while (coordinator.shouldContinue() && rounds.size() < maxRounds) {
-                DeepAgentState loopState = loadState(session);
-                loopState.addPendingFollowUps(loopController.drainFollowUp(sessionId));
-                // First outer round always runs the invoke query; follow-ups apply from round 2+.
-                if (!rounds.isEmpty() && loopState.hasPendingFollowUps()) {
-                    currentQuery = loopState.pollPendingFollowUp();
-                    isFollowUp = true;
-                }
-                saveState(session, loopState);
-
-                Object roundQuery = currentQuery;
-                if (taskCompletionRail != null && currentQuery instanceof String currentQueryText) {
-                    roundQuery = taskCompletionRail.applyTaskInstruction(currentQueryText, isFollowUp);
-                }
-                Map<String, Object> roundResult = new LinkedHashMap<>(executeCoreLoopRound(
-                        roundQuery,
-                        isFollowUp,
-                        session,
-                        Boolean.TRUE.equals(normalized.get("_collect_inner_stream")),
-                        normalized
-                ));
-                roundResult.put("query", currentQuery);
-                if (!Objects.equals(roundQuery, currentQuery)) {
-                    roundResult.put("task_instruction_query", roundQuery);
-                }
-                roundResult.put("mode", currentMode.name().toLowerCase(Locale.ROOT));
-                rounds.add(roundResult);
-
-                coordinator.incrementIteration();
-                coordinator.addTokenUsage(resolveTokenUsage(roundResult));
-                coordinator.setLastResult(roundResult);
-                recordTaskLoopStepBoundary(session, roundResult, "round-" + (rounds.size()));
-                if (isExplicitCompletionPolicy) {
-                    updateCompletionPromise(coordinator, roundResult);
-                    if (!coordinator.shouldContinue()) {
-                        break;
-                    }
-                }
-                if (coordinator.isAborted()) {
+            while (coordinator.shouldContinue() && run.rounds.size() < maxRounds) {
+                if (!runTaskLoopRound(run)) {
                     break;
                 }
-                if ("interrupt".equals(String.valueOf(roundResult.get("result_type")))) {
-                    break;
-                }
-
-                loopState = loadState(session);
-                loopState.addPendingFollowUps(loopController.drainFollowUp(sessionId));
-                saveState(session, loopState);
-                if (loopController.hasFollowUp() || loopState.hasPendingFollowUps()) {
-                    continue;
-                }
-                if (hasRemainingTasks(session)) {
-                    currentQuery = baseQuery;
-                    isFollowUp = false;
-                    continue;
-                }
-                break;
             }
         } finally {
             stopTaskLoopRuntime(session);
             // Keep loopCoordinator/loopController instances for abort/followUp between rounds.
         }
+        return buildTaskLoopResult(normalized, run.rounds, coordinator);
+    }
 
+    private boolean runTaskLoopRound(TaskLoopRun run) {
+        Object roundQuery = prepareRoundQuery(run);
+        Map<String, Object> roundResult = executeTaskLoopRound(run, roundQuery);
+        if (shouldEndTaskLoop(run, roundResult)) {
+            return false;
+        }
+        return advanceTaskLoop(run);
+    }
+
+    private Object prepareRoundQuery(TaskLoopRun run) {
+        DeepAgentState loopState = loadState(run.session);
+        loopState.addPendingFollowUps(loopController.drainFollowUp(run.sessionId));
+        // First outer round always runs the invoke query; follow-ups apply from round 2+.
+        if (!run.rounds.isEmpty() && loopState.hasPendingFollowUps()) {
+            run.currentQuery = loopState.pollPendingFollowUp();
+            run.isFollowUp = true;
+        }
+        saveState(run.session, loopState);
+        if (taskCompletionRail != null && run.currentQuery instanceof String currentQueryText) {
+            return taskCompletionRail.applyTaskInstruction(currentQueryText, run.isFollowUp);
+        }
+        return run.currentQuery;
+    }
+
+    private Map<String, Object> executeTaskLoopRound(TaskLoopRun run, Object roundQuery) {
+        Map<String, Object> roundResult = new LinkedHashMap<>(executeCoreLoopRound(
+                roundQuery,
+                run.isFollowUp,
+                run.session,
+                Boolean.TRUE.equals(run.normalized.get("_collect_inner_stream")),
+                run.normalized
+        ));
+        recordForwardedAnswer(roundResult, run.lastRoundForwardedAnswer);
+        roundResult.put("query", run.currentQuery);
+        if (!Objects.equals(roundQuery, run.currentQuery)) {
+            roundResult.put("task_instruction_query", roundQuery);
+        }
+        roundResult.put("mode", currentMode.name().toLowerCase(Locale.ROOT));
+        run.rounds.add(roundResult);
+
+        run.coordinator.incrementIteration();
+        run.coordinator.addTokenUsage(resolveTokenUsage(roundResult));
+        run.coordinator.setLastResult(roundResult);
+        recordTaskLoopStepBoundary(run.session, roundResult, "round-" + (run.rounds.size()));
+        return roundResult;
+    }
+
+    // The pause request that could not be persisted is discarded and the loop continues with the
+    // next round instead of ending with a paused shape that no resume can continue.
+    private boolean shouldEndTaskLoop(TaskLoopRun run, Map<String, Object> roundResult) {
+        Map<String, Object> pauseInfo = consumePauseIfRequested(run.session);
+        if (pauseInfo != null && pauseTaskLoopAtBoundary(run.session, roundResult, pauseInfo)) {
+            return true;
+        }
+        // The inner ReAct agent may have consumed the pause intent at its own iteration head (both
+        // loops share the registry key); its paused round result must end the task loop.
+        if (isInnerPausedRound(roundResult)) {
+            pauseTaskLoopAtInnerBoundary(run.session, roundResult);
+            return true;
+        }
+        if (isExplicitCompletionPolicy) {
+            updateCompletionPromise(run.coordinator, roundResult);
+            if (!run.coordinator.shouldContinue()) {
+                return true;
+            }
+        }
+        return run.coordinator.isAborted()
+                || "interrupt".equals(String.valueOf(roundResult.get("result_type")));
+    }
+
+    private boolean advanceTaskLoop(TaskLoopRun run) {
+        DeepAgentState loopState = loadState(run.session);
+        loopState.addPendingFollowUps(loopController.drainFollowUp(run.sessionId));
+        saveState(run.session, loopState);
+        if (loopController.hasFollowUp() || loopState.hasPendingFollowUps()) {
+            return true;
+        }
+        if (hasRemainingTasks(run.session)) {
+            run.currentQuery = run.baseQuery;
+            run.isFollowUp = false;
+            return true;
+        }
+        return false;
+    }
+
+    private Map<String, Object> buildTaskLoopResult(Map<String, Object> normalized,
+            List<Map<String, Object>> rounds, LoopCoordinator coordinator) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("type", "deep_agent_result");
         result.put("agent_name", card.getName());
@@ -2474,13 +2521,15 @@ public class DeepAgent implements AutoCloseable {
         result.put("workspace", workspaceRootString());
         result.put("inputs", normalized);
         result.put("input", normalized);
-        result.put("rounds", rounds);
+        List<Map<String, Object>> summaries = roundSummaries(rounds);
+        result.put("rounds", summaries);
         result.put("loop_state", coordinator.getState());
-        if (!rounds.isEmpty()) {
+        if (!summaries.isEmpty()) {
             Map<String, Object> finalRound = rounds.get(rounds.size() - 1);
-            result.put("final_result", finalRound);
+            result.put("final_result", summaries.get(summaries.size() - 1));
             copyIfPresent(finalRound, result, "output");
             copyIfPresent(finalRound, result, "result_type");
+            copyIfPresent(finalRound, result, "failure");
             copyIfPresent(finalRound, result, "state");
             copyIfPresent(finalRound, result, "interrupt_ids");
             copyIfPresent(finalRound, result, "usage_metadata");
@@ -2497,7 +2546,7 @@ public class DeepAgent implements AutoCloseable {
         }
         String sessionId = session.getSessionId();
         if (!activeTaskLoopSessions.add(sessionId)) {
-            throw new IllegalStateException("Task loop already active for session: " + sessionId);
+            throw new SessionBusyException(sessionId);
         }
         try {
             taskScheduler.getSessions().put(sessionId, session);
@@ -2515,6 +2564,8 @@ public class DeepAgent implements AutoCloseable {
         }
         String sessionId = session.getSessionId();
         activeTaskLoopSessions.remove(sessionId);
+        activeInnerStreamingSessions.remove(sessionId);
+        pendingInnerStreamCancellations.remove(sessionId);
         eventQueue.unsubscribe(card.getId(), sessionId);
         taskScheduler.getSessions().remove(sessionId);
         if (sessionId != null && !TaskLoopController.DEFAULT_SESSION_ID.equals(sessionId)) {
@@ -2673,6 +2724,14 @@ public class DeepAgent implements AutoCloseable {
                 return Map.of("status", "aborted", "task_id", taskId);
             }
         }
+        AgentSessionApi innerSession = activeInnerStreamingSessions.get(session.getSessionId());
+        if (innerSession != null) {
+            pendingInnerStreamCancellations.add(session.getSessionId());
+            ReActAgent.requestCancel(innerSession);
+            // Cancellation is cooperative. Wait for this round's terminal event so
+            // completed tools publish their results before the outer stream closes.
+            eventHandler.waitCompletion(null, session.getSessionId());
+        }
         return Map.of("error", "completion_timeout", "task_id", taskId);
     }
 
@@ -2750,7 +2809,7 @@ public class DeepAgent implements AutoCloseable {
                 sessionEnvs(session),
                 card,
                 List.of(StreamMode.OUTPUT)
-        );
+        ).withExecutionScope(executionId(effectiveInputs));
         TenantContext ctx = sessionTenantContext(session);
         if (ctx != null && ctx.isTenantAware()) {
             innerSession.withTenantContext(ctx);
@@ -2775,20 +2834,48 @@ public class DeepAgent implements AutoCloseable {
             AgentSessionApi innerSession,
             AgentSessionApi session
     ) {
-        List<Object> streamItems = new ArrayList<>();
-        agent.stream(effectiveInputs, innerSession, List.of(StreamMode.OUTPUT)).forEachRemaining(chunk -> {
-            streamItems.add(chunk);
-            if (chunk instanceof OutputSchema outputSchema) {
-                session.writeStream(outputSchema);
+        String sessionId = innerSession.getSessionId();
+        activeInnerStreamingSessions.put(sessionId, innerSession);
+        try {
+            java.util.Iterator<Object> stream = agent.stream(effectiveInputs, innerSession, List.of(StreamMode.OUTPUT));
+            cancelInnerStreamIfAborted(innerSession);
+            List<Object> streamItems = new ArrayList<>();
+            stream.forEachRemaining(chunk -> {
+                streamItems.add(chunk);
+                if (chunk instanceof OutputSchema outputSchema) {
+                    session.writeStream(outputSchema);
+                }
+            });
+            replaceSessionState(innerSession, session);
+            Map<String, Object> result = new LinkedHashMap<>(extractFinalStreamResult(streamItems));
+            List<Object> normalizedChunks = normalizeStreamChunks(streamItems);
+            if (!normalizedChunks.isEmpty()) {
+                result.put("stream_chunks", normalizedChunks);
             }
-        });
-        replaceSessionState(innerSession, session);
-        Map<String, Object> result = extractFinalStreamResult(streamItems);
-        List<Object> normalizedChunks = normalizeStreamChunks(streamItems);
-        if (!normalizedChunks.isEmpty()) {
-            result.put("stream_chunks", normalizedChunks);
+            result.put(INNER_ANSWER_FORWARDED_KEY, hasForwardedAnswer(streamItems));
+            return result;
+        } finally {
+            activeInnerStreamingSessions.remove(sessionId, innerSession);
         }
-        return result;
+    }
+
+    // Whether this round already delivered its answer as a forwarded answer frame; the outer task
+    // loop must not append the whole result package again when the last round did.
+    private static boolean hasForwardedAnswer(List<Object> streamItems) {
+        for (Object item : streamItems) {
+            if (item instanceof OutputSchema schema && "answer".equals(schema.getType())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void cancelInnerStreamIfAborted(AgentSessionApi innerSession) {
+        LoopCoordinator coordinator = sessionLoopCoordinators.get(innerSession.getSessionId());
+        if (coordinator != null && coordinator.isAborted()
+                || pendingInnerStreamCancellations.remove(innerSession.getSessionId())) {
+            ReActAgent.requestCancel(innerSession);
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -2873,10 +2960,29 @@ public class DeepAgent implements AutoCloseable {
         String requestLevelSessionId = String.valueOf(normalized.get("conversation_id"));
         Map<String, Object> envs = sessionEnvs(session);
         if (streamModes == null) {
-            return new DeepAgentSession(requestLevelSessionId, envs, card);
+            return new DeepAgentSession(requestLevelSessionId, envs, card)
+                    .withExecutionScope(executionId(normalized));
         }
         List<StreamMode> modes = streamModes.isEmpty() ? List.of(StreamMode.OUTPUT) : streamModes;
-        return new DeepAgentSession(requestLevelSessionId, envs, card, modes);
+        return new DeepAgentSession(requestLevelSessionId, envs, card, modes)
+                .withExecutionScope(executionId(normalized));
+    }
+
+    private static void bindExecutionScope(Map<String, Object> inputs, AgentSessionApi session) {
+        if (session != null) {
+            session.withExecutionScope(executionId(inputs));
+        }
+    }
+
+    private static String executionId(Map<String, Object> inputs) {
+        if (inputs == null || !inputs.containsKey("execution_id")) {
+            return null;
+        }
+        Object value = inputs.get("execution_id");
+        if (!(value instanceof String executionId) || executionId.isBlank()) {
+            throw new IllegalArgumentException("execution_id must be a non-blank string");
+        }
+        return executionId;
     }
 
     private void applyEffectiveTenant(DeepAgentSession effectiveSession, AgentSessionApi session) {
@@ -2887,6 +2993,21 @@ public class DeepAgent implements AutoCloseable {
         if (effectiveCtx != null && effectiveCtx.isTenantAware()) {
             effectiveSession.withTenantContext(effectiveCtx);
         }
+    }
+
+    // The outer package repeats an answer the inner round already forwarded. Only a plain answer
+    // result may be dropped: failure, error, interrupt and cancellation shapes still go out so
+    // downstream keeps final_result.error, structured failure and interrupt states.
+    private static boolean isPlainAnswerResult(Map<String, Object> result) {
+        if (result == null || !"answer".equals(String.valueOf(result.get("result_type")))) {
+            return false;
+        }
+        if (result.containsKey("failure") || result.containsKey("error")) {
+            return false;
+        }
+        Object finalResult = result.get("final_result");
+        return !(finalResult instanceof Map<?, ?> finalRound
+                && (finalRound.containsKey("failure") || finalRound.containsKey("error")));
     }
 
     private void writeTopLevelStreamResult(AgentSessionApi session, int index, Map<String, Object> result,
@@ -2908,20 +3029,24 @@ public class DeepAgent implements AutoCloseable {
             }
             return;
         }
+        String resultType = result != null && "cancelled".equals(String.valueOf(result.get("result_type")))
+                ? "cancelled" : "answer";
         session.writeStream(new OutputSchema("answer", index, Map.of(
                 "output", result,
-                "result_type", "answer"
+                "result_type", resultType
         )));
     }
 
     private Map<String, Object> normalizeInnerRoundResult(Map<String, Object> rawResult, Map<String, Object> inputs) {
         Map<String, Object> result = new LinkedHashMap<>();
         Map<String, Object> source = rawResult == null ? Map.of() : rawResult;
-        result.put("status", "completed");
+        String status = "cancelled".equals(String.valueOf(source.get("result_type"))) ? "cancelled" : "completed";
+        result.put("status", status);
         result.put("round", resolveInnerRound(inputs));
         result.put("is_follow_up", Boolean.TRUE.equals(inputs.get("is_follow_up")));
         result.put("output", resolveOutput(source));
         copyIfPresent(source, result, "result_type");
+        copyIfPresent(source, result, "failure");
         copyIfPresent(source, result, "interrupt_ids");
         copyIfPresent(source, result, "usage_metadata");
         copyIfPresent(source, result, "usage");
@@ -2934,6 +3059,7 @@ public class DeepAgent implements AutoCloseable {
         copyIfPresent(source, result, "streamChunks");
         copyIfPresent(source, result, "chunks");
         copyIfPresent(source, result, "inner_stream");
+        copyIfPresent(source, result, INNER_ANSWER_FORWARDED_KEY);
         return result;
     }
 
@@ -3047,6 +3173,34 @@ public class DeepAgent implements AutoCloseable {
         if (source != null && source.get(key) != null) {
             target.put(key, source.get(key));
         }
+    }
+
+    // Whether this round forwarded an inner answer frame: read for the outer stream decision and
+    // removed right away so the marker never reaches rails, step boundaries or a result package.
+    private static void recordForwardedAnswer(Map<String, Object> roundResult,
+            AtomicBoolean lastRoundForwardedAnswer) {
+        boolean hasForwardedAnswer = Boolean.TRUE.equals(roundResult.remove(INNER_ANSWER_FORWARDED_KEY));
+        if (lastRoundForwardedAnswer != null) {
+            lastRoundForwardedAnswer.set(hasForwardedAnswer);
+        }
+    }
+
+    // The round result keeps its trajectory for the executor and the rails; the package that leaves
+    // core carries only what callers and downstream judgements read.
+    private static Map<String, Object> roundSummary(Map<String, Object> round) {
+        Map<String, Object> summary = new LinkedHashMap<>(round);
+        ROUND_TRAJECTORY_KEYS.forEach(summary::remove);
+        return summary;
+    }
+
+    private static List<Map<String, Object>> roundSummaries(List<Map<String, Object>> rounds) {
+        List<Map<String, Object>> summaries = new ArrayList<>(rounds.size());
+        rounds.forEach(round -> summaries.add(roundSummary(round)));
+        return summaries;
+    }
+
+    private static void stripTrajectory(Map<String, Object> result) {
+        ROUND_TRAJECTORY_KEYS.forEach(result::remove);
     }
     private static <T> T nullValue() {
         return null;
@@ -3470,7 +3624,10 @@ public class DeepAgent implements AutoCloseable {
         if (config.isEnableTaskLoop() && !containsRailType(rails, TaskCompletionRail.class)) {
             rails.add(new TaskCompletionRail());
         }
-        boolean hasSkills = (config.getSkillDirectories() != null && !config.getSkillDirectories().isEmpty())
+        boolean hasRemoteSkills = config.getRemoteSkillRepositories() != null
+                && !config.getRemoteSkillRepositories().isEmpty();
+        boolean hasSkills = hasRemoteSkills
+                || (config.getSkillDirectories() != null && !config.getSkillDirectories().isEmpty())
                 || (config.getSkills() != null && !config.getSkills().isEmpty())
                 || config.isEnableSkillDiscovery();
         if (hasSkills && !containsSkillUseRail(rails)) {
@@ -3966,6 +4123,56 @@ public class DeepAgent implements AutoCloseable {
                 .toList();
     }
 
+    /**
+     * Initializes skill discovery if needed and prepares the Rail.
+     *
+     * @return completion when the Rail can use the selected skills
+     */
+    public CompletionStage<Void> prepareSkillsAsync() {
+        return prepareRemoteSkills(false);
+    }
+
+    /**
+     * Checks and installs remote changes at an application-controlled idle point.
+     *
+     * @return completion after the Rail adopts the updated selection
+     */
+    public CompletionStage<Void> refreshSkillsAsync() {
+        return prepareRemoteSkills(true);
+    }
+
+    /**
+     * Installs prepared skills in the authorized sandbox.
+     *
+     * @param target concrete sandbox authorized by the application
+     * @return completion after target files are verified
+     */
+    public CompletionStage<Void> ensureSkillsInstalledAsync(SkillSandboxTarget target) {
+        return CompletableFuture.completedStage(null).thenCompose(ignored -> {
+            ensureInitialized();
+            SkillUseRail rail = findFirstSkillUseRail();
+            return rail == null ? CompletableFuture.failedStage(new IllegalStateException("No skill Rail configured"))
+                    : rail.ensureSkillsInstalledAsync(target);
+        });
+    }
+
+    private CompletionStage<Void> prepareRemoteSkills(boolean shouldRefresh) {
+        return CompletableFuture.completedStage(null).thenCompose(ignored -> {
+            ensureInitialized();
+            SkillUseRail rail = findFirstSkillUseRail();
+            return rail == null ? CompletableFuture.completedStage(null) : rail.prepareRemoteSkills(shouldRefresh);
+        });
+    }
+
+    /**
+     * Looks up the Skill sandbox operation for the current session.
+     *
+     * @return the operation when a Skill Rail has an authorized, installed target
+     */
+    public Optional<SysOperation> currentSkillSandboxOperation() {
+        return Optional.ofNullable(findFirstSkillUseRail()).flatMap(SkillUseRail::currentSandboxOperation);
+    }
+
     private SkillUseRail findFirstSkillUseRail() {
         for (DeepAgentRail rail : getRails()) {
             if (rail instanceof SkillUseRail skillUseRail) {
@@ -4131,12 +4338,25 @@ public class DeepAgent implements AutoCloseable {
         }
         StepCheckpointPolicy effectivePolicy = config.getStepCheckpointPolicy();
         stepCheckpointTrigger = new StepCheckpointTrigger(checkpointer, journal, effectivePolicy);
+        if (checkpointer != null && baseSession != null) {
+            StepCursor last = checkpointer.lastCompletedStep(baseSession);
+            if (last != null) {
+                stepCheckpointTrigger.seedSeq(last.getSeq());
+            }
+            // Pause evidence left by a previous process holds a seq beyond
+            // the resume point; seeding past it keeps the next pauseNow above
+            // the stale-seq guard instead of being silently rejected.
+            StepCursor lastPaused = checkpointer.lastPausedStep(baseSession);
+            if (lastPaused != null) {
+                stepCheckpointTrigger.seedSeq(lastPaused.getSeq());
+            }
+        }
     }
 
     /**
-     * Record one DeepAgent task-loop round boundary: the round result type
-     * decides the step status - interrupt stays RUNNING (awaiting resume),
-     * error becomes FAILED (evidence record, never a resume point), anything
+     * Record one successful DeepAgent task-loop round boundary: cancelled
+     * rounds are skipped, interrupt stays RUNNING (awaiting resume), error
+     * becomes FAILED (evidence record, never a resume point), and anything
      * else is COMPLETED; the trigger handles policy, cursor persistence, and
      * audit.
      *
@@ -4146,10 +4366,10 @@ public class DeepAgent implements AutoCloseable {
      */
     private void recordTaskLoopStepBoundary(AgentSessionApi session, Map<String, Object> roundResult,
                                             String stepName) {
-        if (session == null) {
+        Object resultType = roundResult == null ? null : roundResult.get("result_type");
+        if (session == null || "cancelled".equals(String.valueOf(resultType))) {
             return;
         }
-        Object resultType = roundResult == null ? null : roundResult.get("result_type");
         boolean hasInterrupt = "interrupt".equals(String.valueOf(resultType));
         // Task-failed rounds resolve with only an "error" key (no result_type),
         // so the error evidence must be derived from both shapes.
@@ -4162,6 +4382,97 @@ public class DeepAgent implements AutoCloseable {
         }
         stepCheckpointTrigger.stepCompleted(baseSession, null, null,
                 new StepBoundary("PHASE", stepName, status, 0L));
+    }
+
+    /**
+     * Consumes the pending pause intent of the task-loop session, if any.
+     *
+     * @param session loop session carrying the pause intent
+     * @return the consumed pause metadata, or null when no pause was requested
+     */
+    private static Map<String, Object> consumePauseIfRequested(AgentSessionApi session) {
+        if (session == null) {
+            return null;
+        }
+        return PauseRequestRegistry.consumePauseRequest(session.getSessionId());
+    }
+
+    /**
+     * Persists the user-pause boundary at the finished round: the PAUSED step
+     * cursor and the pause metadata flush through the checkpoint save path on
+     * top of the just-completed round state. A round without its own outcomStepCheckpointRecoveryServicee
+     * (answer) is marked {@code paused} so the task loop result carries the
+     * pause outcome; a round that already ended as {@code interrupt} or
+     * {@code error} keeps that shape and records the pause through
+     * {@code pause_info} alone, so the outcome evidence stays visible.
+     *
+     * @param session loop session being paused
+     * @param roundResult result map of the finished round, mutated in place
+     * @param pauseInfo consumed pause metadata (operator, reason), may be null
+     * @return true when the pause evidence was persisted and the round result
+     *         carries the pause outcome; false when the cursor could not be
+     *         persisted, leaving the round result in its own shape so no
+     *         resume will be attempted
+     */
+    private boolean pauseTaskLoopAtBoundary(AgentSessionApi session, Map<String, Object> roundResult,
+                                            Map<String, Object> pauseInfo) {
+        BaseSession baseSession = taskLoopBaseSession(session);
+        boolean isPausePersisted = stepCheckpointTrigger.pauseNow(baseSession, "PHASE", "user-pause", pauseInfo);
+        if (!isPausePersisted) {
+            Loggers.AGENT.warning("User pause requested but the paused cursor could not be persisted for session {};"
+                    + " the round result keeps its own shape so no resume will be attempted",
+                    session == null ? null : session.getSessionId());
+            return false;
+        }
+        if (roundResult != null) {
+            // A round that already carries its own outcome (interrupt, error)
+            // keeps that shape: overwriting result_type/output would erase the
+            // evidence the caller and the resume flow need, so the pause is
+            // recorded through pause_info alone. Any other round is marked
+            // paused so the task-loop result carries the pause outcome.
+            Object roundOutcome = roundResult.get("result_type");
+            boolean hasOwnOutcome = "interrupt".equals(String.valueOf(roundOutcome))
+                    || "error".equals(String.valueOf(roundOutcome))
+                    || roundResult.containsKey("error");
+            if (hasOwnOutcome) {
+                if (pauseInfo != null && !pauseInfo.isEmpty()) {
+                    roundResult.putIfAbsent("pause_info", pauseInfo);
+                }
+            } else {
+                roundResult.put("result_type", "paused");
+                roundResult.put("output", "Paused by user request");
+                if (pauseInfo != null && !pauseInfo.isEmpty()) {
+                    roundResult.put("pause_info", pauseInfo);
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether the finished round was paused by the inner ReAct agent: the
+     * inner loop consumed the pause intent at its iteration head and ended
+     * with the paused result shape.
+     *
+     * @param roundResult result map of the finished round, may be null
+     * @return true when the round carries the inner paused outcome
+     */
+    private static boolean isInnerPausedRound(Map<String, Object> roundResult) {
+        return roundResult != null && "paused".equals(String.valueOf(roundResult.get("result_type")));
+    }
+
+    /**
+     * Ends the task loop on a round the inner agent already paused: the PAUSED
+     * cursor and pause metadata are already persisted by the inner loop, so
+     * only the round result is normalized to carry the pause outcome.
+     *
+     * @param session loop session paused by the inner agent
+     * @param roundResult result map of the inner paused round, mutated in place
+     */
+    private void pauseTaskLoopAtInnerBoundary(AgentSessionApi session, Map<String, Object> roundResult) {
+        if (roundResult != null && !roundResult.containsKey("pause_info")) {
+            roundResult.put("pause_info", Map.of("source", "inner-agent"));
+        }
     }
 
     /**
@@ -4375,5 +4686,42 @@ public class DeepAgent implements AutoCloseable {
          * initialization); every registration has been released.
          */
         DESTROYED
+    }
+
+    /**
+     * Per-run state of one task loop execution: the rounds collected so far and the query the next
+     * round runs with.
+     *
+     * @since 0.1.19
+     */
+    private static final class TaskLoopRun {
+        private final Map<String, Object> normalized;
+
+        private final AgentSessionApi session;
+
+        private final String sessionId;
+
+        private final LoopCoordinator coordinator;
+
+        private final List<Map<String, Object>> rounds = new ArrayList<>();
+
+        private final Object baseQuery;
+
+        private final AtomicBoolean lastRoundForwardedAnswer;
+
+        private Object currentQuery;
+
+        private boolean isFollowUp;
+
+        private TaskLoopRun(Map<String, Object> normalized, AgentSessionApi session, String sessionId,
+                LoopCoordinator coordinator, AtomicBoolean lastRoundForwardedAnswer) {
+            this.normalized = normalized;
+            this.session = session;
+            this.sessionId = sessionId;
+            this.coordinator = coordinator;
+            this.baseQuery = normalized.getOrDefault("query", "");
+            this.currentQuery = this.baseQuery;
+            this.lastRoundForwardedAnswer = lastRoundForwardedAnswer;
+        }
     }
 }

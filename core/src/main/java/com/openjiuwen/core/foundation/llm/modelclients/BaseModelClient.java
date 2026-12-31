@@ -79,6 +79,20 @@ public abstract class BaseModelClient implements Model.ModelClient {
     }
 
     /**
+     * Whether this client applies request-level headers to the outbound request.
+     *
+     * <p>Clients that override {@link #invocationExtraFields(ModelInvokeOptions)} to carry
+     * {@code requestHeaders} return {@code true}; the default {@code false} lets callers drop
+     * advisory headers (for example automatic trace propagation) instead of failing the call.</p>
+     *
+     * @return true when request-level headers are supported
+     * @since 0.1.19
+     */
+    public boolean supportsRequestHeaders() {
+        return false;
+    }
+
+    /**
      * Java equivalent of Python subclass registration. Java has no
      * {@code __init_subclass__} hook, so subclasses call this from static
      * initializers when they need registry parity.
@@ -176,6 +190,24 @@ public abstract class BaseModelClient implements Model.ModelClient {
      */
     @SuppressWarnings("unchecked")
     protected static List<Map<String, Object>> convertMessagesToDict(Object messages) {
+        return convertMessagesToDict(messages, null);
+    }
+
+    /**
+     * Convert messages to OpenAI-compatible maps with an optional history-reasoning switch.
+     *
+     * <p>Reasoning models return their chain-of-thought as {@code reasoning_content}. When
+     * such assistant messages (with {@code tool_calls}) accumulate in the agent context,
+     * echoing that content back on every subsequent request grows tokens per turn. When
+     * {@code modelClientConfig} excludes history reasoning content, the outgoing
+     * {@code reasoning_content} field is omitted for assistant messages.</p>
+     *
+     * @param messages string, list of messages, or list of maps
+     * @param config client configuration controlling the history reasoning echo, nullable
+     * @return converted message maps
+     */
+    @SuppressWarnings("unchecked")
+    protected static List<Map<String, Object>> convertMessagesToDict(Object messages, ModelClientConfig config) {
         if (!isPythonTruthy(messages)) {
             throw ErrorHelper.buildError(
                     StatusCode.MODEL_INVOKE_PARAM_ERROR,
@@ -192,9 +224,43 @@ public abstract class BaseModelClient implements Model.ModelClient {
             throw new ClassCastException("Unsupported message type: " + messages.getClass().getName());
         }
         if (list.stream().allMatch(Map.class::isInstance)) {
-            return normalizeMapList((List<Map<?, ?>>) messages);
+            List<Map<String, Object>> normalized = normalizeMapList((List<Map<?, ?>>) messages);
+            stripHistoryReasoningContent(normalized, config);
+            return normalized;
         }
+        return convertBaseMessages(list, config);
+    }
 
+    /**
+     * Drop non-empty {@code reasoning_content} from assistant entries when the switch is on.
+     *
+     * @param messages normalized message maps, mutated in place
+     * @param config client configuration, nullable
+     */
+    private static void stripHistoryReasoningContent(List<Map<String, Object>> messages, ModelClientConfig config) {
+        if (config == null || !config.shouldExcludeHistoryReasoningContent()) {
+            return;
+        }
+        for (Map<String, Object> message : messages) {
+            if (!"assistant".equals(message.get("role"))) {
+                continue;
+            }
+            Object reasoningContent = message.get("reasoning_content");
+            boolean isEmptyPlaceholder = reasoningContent instanceof CharSequence sequence && sequence.isEmpty();
+            if (reasoningContent != null && !isEmptyPlaceholder) {
+                message.remove("reasoning_content");
+            }
+        }
+    }
+
+    /**
+     * Convert {@link BaseMessage} instances to OpenAI-compatible maps.
+     *
+     * @param list message items
+     * @param config client configuration, nullable
+     * @return converted message maps
+     */
+    private static List<Map<String, Object>> convertBaseMessages(List<?> list, ModelClientConfig config) {
         List<Map<String, Object>> result = new ArrayList<>();
         for (Object item : list) {
             BaseMessage msg = (BaseMessage) item;
@@ -205,30 +271,43 @@ public abstract class BaseModelClient implements Model.ModelClient {
             if (msg instanceof AssistantMessage assistantMessage
                     && assistantMessage.getToolCalls() != null
                     && !assistantMessage.getToolCalls().isEmpty()) {
-                List<Map<String, Object>> toolCallsList = new ArrayList<>();
-                for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-                    Map<String, Object> function = new LinkedHashMap<>();
-                    function.put("name", toolCall.getName());
-                    function.put("arguments", toolCall.getArguments());
-
-                    Map<String, Object> toolCallMap = new LinkedHashMap<>();
-                    toolCallMap.put("id", toolCall.getId());
-                    toolCallMap.put("type", toolCall.getType());
-                    toolCallMap.put("function", function);
-                    toolCallsList.add(toolCallMap);
-                }
-                msgDict.put("tool_calls", toolCallsList);
-                if (isPythonTruthy(assistantMessage.getReasoningContent())) {
-                    msgDict.put("reasoning_content", assistantMessage.getReasoningContent());
-                }
+                appendAssistantToolCalls(msgDict, assistantMessage, config);
             }
-
             if (msg instanceof ToolMessage toolMessage) {
                 msgDict.put("tool_call_id", toolMessage.getToolCallId());
             }
             result.add(msgDict);
         }
         return result;
+    }
+
+    /**
+     * Write {@code tool_calls} and optionally {@code reasoning_content} for an assistant message.
+     *
+     * @param msgDict target message map
+     * @param assistantMessage source assistant message
+     * @param config client configuration, nullable
+     */
+    private static void appendAssistantToolCalls(Map<String, Object> msgDict, AssistantMessage assistantMessage,
+                                                 ModelClientConfig config) {
+        List<Map<String, Object>> toolCallsList = new ArrayList<>();
+        for (ToolCall toolCall : assistantMessage.getToolCalls()) {
+            Map<String, Object> function = new LinkedHashMap<>();
+            function.put("name", toolCall.getName());
+            function.put("arguments", toolCall.getArguments());
+
+            Map<String, Object> toolCallMap = new LinkedHashMap<>();
+            toolCallMap.put("id", toolCall.getId());
+            toolCallMap.put("type", toolCall.getType());
+            toolCallMap.put("function", function);
+            toolCallsList.add(toolCallMap);
+        }
+        msgDict.put("tool_calls", toolCallsList);
+        boolean shouldExcludeHistoryReasoning =
+                config != null && config.shouldExcludeHistoryReasoningContent();
+        if (!shouldExcludeHistoryReasoning && isPythonTruthy(assistantMessage.getReasoningContent())) {
+            msgDict.put("reasoning_content", assistantMessage.getReasoningContent());
+        }
     }
 
     /**
@@ -297,7 +376,7 @@ public abstract class BaseModelClient implements Model.ModelClient {
         }
 
         List<Map<String, Object>> messagesDict =
-                fallbackInvalidToolCallArguments(convertMessagesToDict(messages));
+                fallbackInvalidToolCallArguments(convertMessagesToDict(messages, modelClientConfig));
         String resolvedModel = isPythonTruthy(model)
                 ? model
                 : modelConfig == null ? null : modelConfig.getModelName();

@@ -4,10 +4,17 @@
 
 package com.openjiuwen.core.singleagent.skills;
 
+import com.openjiuwen.core.common.utils.IsolatedActions;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.singleagent.skills.repository.PreparedSkill;
+import com.openjiuwen.core.singleagent.skills.repository.PreparedSkills;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillInstallation.Source;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillInstallation;
+import com.openjiuwen.core.singleagent.skills.repository.RemoteSkillRepository;
 import com.openjiuwen.core.singleagent.skills.repository.SkillRepository;
 import com.openjiuwen.core.singleagent.skills.repository.WorkspaceSkillRepository;
 import com.openjiuwen.core.sysop.BaseFsOperation;
+import com.openjiuwen.core.sysop.local.LocalFsOperation;
 import com.openjiuwen.core.sysop.protocal.BaseFsProtocal;
 import com.openjiuwen.core.sysop.result.FileSystemData;
 import com.openjiuwen.core.sysop.result.FileSystemItem;
@@ -33,6 +40,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -56,8 +64,10 @@ public class SkillManager {
     private final List<String> skillOrder = new ArrayList<>();
     private final Function<String, BaseFsOperation> fsResolver;
     private volatile List<SkillRepository> injectedRepositories;
+    private List<PreparedSkills> installedRemoteRepositories = List.of();
     private volatile boolean isProtectedOverrideBlocked = true;
     private volatile SkillConfig skillConfig = SkillConfig.fromEnvironment();
+    private volatile SkillLifecycleListener lifecycleListener;
     private String sysOperationId;
     private String description = "";
 
@@ -96,6 +106,10 @@ public class SkillManager {
      */
     public List<SkillRepository> getRepositories() {
         return injectedRepositories == null ? List.of() : injectedRepositories;
+    }
+
+    public void setSkillLifecycleListener(SkillLifecycleListener listener) {
+        this.lifecycleListener = listener;
     }
 
     public void setProtectedOverrideBlocked(boolean isBlocked) {
@@ -270,7 +284,9 @@ public class SkillManager {
     }
 
     public void unregister(String name) {
-        registry.remove(name);
+        if (registry.remove(name) != null) {
+            notifySkillsRemoved(List.of(name));
+        }
     }
 
     public Skill get(String name) {
@@ -303,7 +319,7 @@ public class SkillManager {
         refreshFromRepositories();
         Set<String> protectedNames = new LinkedHashSet<>();
         List<Skill> candidates = new ArrayList<>();
-        for (SkillRepository repository : repositories) {
+        for (SkillRepository repository : effectiveRepositories()) {
             for (Skill skill : repository.loadAll()) {
                 if (skill == null || skill.getName() == null || skill.getName().isBlank()) {
                     continue;
@@ -454,6 +470,163 @@ public class SkillManager {
                 registry.size());
     }
 
+    private List<SkillRepository> effectiveRepositories() {
+        List<SkillRepository> repos = new ArrayList<>(getRepositories());
+        repos.addAll(installedRemoteRepositories);
+        return repos;
+    }
+
+    /**
+     * Installs the selection at an application-controlled idle point.
+     *
+     * @param previous currently registered remote selection
+     * @param candidate verified selection to install
+     * @param isSandbox whether execution uses a sandbox
+     * @param registerNew callback to register a new host skill
+     * @throws IOException if registration cannot be completed
+     */
+    public void installRemoteSkills(List<Source> previous, List<Source> candidate, boolean isSandbox,
+                                    java.util.function.Consumer<PreparedSkill> registerNew) throws IOException {
+        Map<String, PreparedSkill> old = RemoteSkillInstallation.index(previous);
+        Map<String, PreparedSkill> next = RemoteSkillInstallation.index(candidate);
+        Set<String> retained = retainedRegistrations(previous, candidate, old);
+        validateRemoteRegistrations(old, next, isSandbox);
+        Set<String> removed = new LinkedHashSet<>(old.keySet());
+        removed.removeAll(retained);
+        replaceRemoteRegistrations(candidate, isSandbox, registerNew, next, removed);
+    }
+
+    private static Set<String> retainedRegistrations(List<Source> previous, List<Source> candidate,
+            Map<String, PreparedSkill> old) {
+        Map<String, RemoteSkillRepository> previousOwners = new LinkedHashMap<>();
+        previous.forEach(source -> source.prepared().skills().forEach(item ->
+                previousOwners.put(item.name(), source.repository())));
+        Set<String> retained = new LinkedHashSet<>();
+        for (Source source : candidate) {
+            for (PreparedSkill item : source.prepared().skills()) {
+                PreparedSkill before = old.get(item.name());
+                if (previousOwners.get(item.name()) == source.repository()
+                        && before.sourceSkillId().equals(item.sourceSkillId())) {
+                    retained.add(item.name());
+                }
+            }
+        }
+        return retained;
+    }
+
+    private void validateRemoteRegistrations(Map<String, PreparedSkill> old, Map<String, PreparedSkill> next,
+            boolean isSandbox) throws IOException {
+        for (PreparedSkill skill : old.values()) {
+            Skill actual = get(skill.name());
+            if (actual != null && !skill.directory().equals(actual.getDirectory())) {
+                throw RemoteSkillInstallation.conflict(skill, actual.getDirectory());
+            }
+        }
+        for (PreparedSkill skill : next.values()) {
+            Skill actual = get(skill.name());
+            if (actual != null && !old.containsKey(skill.name())) {
+                throw RemoteSkillInstallation.conflict(skill, actual.getDirectory());
+            }
+            if (!isSandbox && getFsOperation().getMode() == com.openjiuwen.core.sysop.OperationMode.SANDBOX) {
+                throw new IOException("Configure an authorized skill sandbox target");
+            }
+        }
+    }
+
+    private void applyRemoteRegistrations(boolean isSandbox, java.util.function.Consumer<PreparedSkill> registerNew,
+            Map<String, PreparedSkill> next, Set<String> removed) throws IOException {
+        removed.forEach(this::unregister);
+        Map<String, Skill> hostSkills = new LinkedHashMap<>();
+        if (isSandbox) {
+            installedRemoteRepositories.forEach(root -> root.loadAll()
+                    .forEach(skill -> hostSkills.put(skill.getName(), skill)));
+        }
+        for (PreparedSkill item : next.values()) {
+            Skill current = get(item.name());
+            if (isSandbox) {
+                addToRegistry(hostSkills.get(item.name()), true);
+            } else if (current == null) {
+                registerNew.accept(item);
+            } else {
+                if (!item.directory().equals(current.getDirectory())) {
+                    register(item.name(), item.directory().getParent(), true, false);
+                }
+            }
+        }
+    }
+
+    private void replaceRemoteRegistrations(List<Source> candidate, boolean isSandbox,
+            java.util.function.Consumer<PreparedSkill> registerNew, Map<String, PreparedSkill> next,
+            Set<String> removedNames) throws IOException {
+        RegistrationSnapshot snapshot = new RegistrationSnapshot();
+        var failure = IsolatedActions.runIsolated(() -> {
+            registerSelection(candidate, isSandbox, registerNew, next, removedNames);
+            return null;
+        });
+        if (failure.isPresent()) {
+            Throwable error = failure.get();
+            if (error instanceof Error fatal) {
+                throw fatal;
+            }
+            snapshot.restore(error);
+            if (error instanceof RuntimeException unchecked) {
+                throw unchecked;
+            }
+            if (error instanceof IOException io) {
+                throw io;
+            }
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private void registerSelection(List<Source> candidate, boolean isSandbox,
+            java.util.function.Consumer<PreparedSkill> registerNew, Map<String, PreparedSkill> next,
+            Set<String> removedNames) throws IOException {
+        installedRemoteRepositories = candidate.stream().map(Source::prepared).toList();
+        if (getRepositories().isEmpty()) {
+            applyRemoteRegistrations(isSandbox, registerNew, next, removedNames);
+        } else {
+            refreshFromRepositories();
+        }
+        for (PreparedSkill item : next.values()) {
+            Skill actual = get(item.name());
+            if (actual == null || !item.directory().equals(actual.getDirectory())) {
+                throw new IllegalStateException("Registration missing for " + item.name()
+                        + " at " + item.directory());
+            }
+        }
+    }
+
+    private final class RegistrationSnapshot {
+        private final Map<String, Skill> skills = new LinkedHashMap<>(registry);
+        private final List<PreparedSkills> roots = installedRemoteRepositories;
+        private final List<String> order = List.copyOf(skillOrder);
+        private final Map<String, Long> times = new LinkedHashMap<>(updateAtCache);
+
+        private void restore(Throwable error) {
+            Set<String> removed = new LinkedHashSet<>(registry.keySet());
+            removed.removeAll(skills.keySet());
+            Set<String> restored = new LinkedHashSet<>(skills.keySet());
+            restored.removeAll(registry.keySet());
+            registry.clear();
+            registry.putAll(skills);
+            installedRemoteRepositories = roots;
+            skillOrder.clear();
+            skillOrder.addAll(order);
+            updateAtCache.clear();
+            updateAtCache.putAll(times);
+            IsolatedActions.runIsolated(() -> {
+                notifySkillsRemoved(removed);
+                notifySkillsAdded(restored);
+            }).ifPresent(recovery -> {
+                var failure = new IllegalStateException(
+                        "Agent not ready: skill registration rollback failed", recovery);
+                failure.addSuppressed(error);
+                throw failure;
+            });
+        }
+    }
+
     private void refreshFromRepositories() {
         Map<String, Skill> merged = new LinkedHashMap<>();
         for (SkillRepository repository : injectedRepositories) {
@@ -461,6 +634,21 @@ public class SkillManager {
                     repository.source() == null ? "unknown" : repository.source().value();
             mergeRepositorySkills(merged, repository, repositorySource);
         }
+        for (PreparedSkills remote : installedRemoteRepositories) {
+            for (PreparedSkill item : remote.skills()) {
+                Skill existing = merged.get(item.name());
+                if (existing != null) {
+                    throw RemoteSkillInstallation.conflict(item, existing.getDirectory());
+                }
+            }
+            mergeRepositorySkills(merged, remote, remote.source().value());
+        }
+        Set<String> previousNames = Set.copyOf(registry.keySet());
+        Set<String> refreshedNames = Set.copyOf(merged.keySet());
+        Set<String> removedNames = new LinkedHashSet<>(previousNames);
+        removedNames.removeAll(refreshedNames);
+        Set<String> addedNames = new LinkedHashSet<>(refreshedNames);
+        addedNames.removeAll(previousNames);
         registry.clear();
         updateAtCache.clear();
         skillOrder.clear();
@@ -468,6 +656,8 @@ public class SkillManager {
             registry.put(skill.getName(), skill);
             skillOrder.add(skill.getName());
         }
+        notifySkillsRemoved(removedNames);
+        notifySkillsAdded(addedNames);
         Loggers.AGENT.debug("refreshFromRepositories completed, skills count: {}", registry.size());
     }
 
@@ -535,6 +725,7 @@ public class SkillManager {
                 Skill registered = skill.get();
                 registered.setUpdateAt(mtime);
                 Skill existing = registry.get(registered.getName());
+                boolean isAdded = existing == null;
                 if (existing == null
                         || (existing.getDirectory() != null
                                 && existing.getDirectory()
@@ -545,6 +736,9 @@ public class SkillManager {
                     registry.put(registered.getName(), registered);
                 }
                 updateAtCache.put(key, mtime);
+                if (isAdded) {
+                    notifySkillsAdded(List.of(registered.getName()));
+                }
             }
         } catch (IOException | RuntimeException error) {
             Loggers.AGENT.warning("Failed to refresh skill at {}: {}", key, error.getMessage());
@@ -639,13 +833,50 @@ public class SkillManager {
     }
 
     public void clear() {
+        Set<String> removedNames = Set.copyOf(registry.keySet());
         registry.clear();
         updateAtCache.clear();
         skillOrder.clear();
+        notifySkillsRemoved(removedNames);
     }
 
     public int count() {
         return registry.size();
+    }
+
+    /**
+     * Observes the lifecycle changes of skills managed by {@link SkillManager}.
+     */
+    public interface SkillLifecycleListener {
+        /**
+         * Called after one or more skills become available.
+         *
+         * @param skillNames names of the added skills
+         */
+        default void onSkillsAdded(Collection<String> skillNames) {
+        }
+
+        /**
+         * Called after one or more skills stop being available.
+         *
+         * @param skillNames names of the removed skills
+         */
+        default void onSkillsRemoved(Collection<String> skillNames) {
+        }
+    }
+
+    private void notifySkillsAdded(Collection<String> skillNames) {
+        SkillLifecycleListener listener = lifecycleListener;
+        if (listener != null && skillNames != null && !skillNames.isEmpty()) {
+            listener.onSkillsAdded(skillNames.stream().filter(Objects::nonNull).toList());
+        }
+    }
+
+    private void notifySkillsRemoved(Collection<String> skillNames) {
+        SkillLifecycleListener listener = lifecycleListener;
+        if (listener != null && skillNames != null && !skillNames.isEmpty()) {
+            listener.onSkillsRemoved(skillNames.stream().filter(Objects::nonNull).toList());
+        }
     }
 
     public String getSysOperationId() {
@@ -721,6 +952,40 @@ public class SkillManager {
     private SkillDocument loadSkillDocument(BaseFsOperation fs, Path path, boolean shouldUseMetadataName)
             throws IOException {
         description = "";
+        Optional<SkillDocumentCache.CacheKey> cacheKey = SkillDocumentCache.cacheKeyFor(fs, path);
+        if (cacheKey.isPresent()) {
+            Optional<SkillDocumentCache.CachedDocument> cached = SkillDocumentCache.lookup(cacheKey.get());
+            if (cached.isPresent()) {
+                return applyDocument(cached.get().description(), cached.get().metadataName(),
+                        shouldUseMetadataName);
+            }
+        }
+        Optional<SkillDocumentCache.Stamp> before =
+                cacheKey.isEmpty() ? Optional.empty() : SkillDocumentCache.stampOf(cacheKey.get());
+        String text = readSkillText(fs, path);
+        Map<String, Object> yamlData = loadYamlFrontMatter(text);
+        if (yamlData == null || !yamlData.containsKey("description")) {
+            throw new IllegalArgumentException(
+                    "Skill.md file does not contain a description field");
+        }
+        Object rawMetadataName = yamlData.get("name");
+        String metadataName =
+                rawMetadataName instanceof String value && !value.isBlank() ? value : null;
+        String descriptionText = String.valueOf(yamlData.get("description"));
+        cacheParsedDocument(cacheKey, before, descriptionText, metadataName);
+        return applyDocument(descriptionText, metadataName, shouldUseMetadataName);
+    }
+
+    /**
+     * Reads the raw text of a skill document through the file-system channel.
+     *
+     * @param fs file-system channel to read from
+     * @param path SKILL.md path to read
+     * @return the document text
+     * @throws IOException if the channel rejects the read
+     * @throws FileNotFoundException if the channel reports a failure or returns no content
+     */
+    private String readSkillText(BaseFsOperation fs, Path path) throws IOException {
         ReadFileResult result =
                 join(
                         fs.readFile(
@@ -740,23 +1005,48 @@ public class SkillManager {
         if (content == null) {
             throw new FileNotFoundException("read_file is None: " + path);
         }
+        return content instanceof String value ? value : String.valueOf(content);
+    }
 
-        String text = content instanceof String value ? value : String.valueOf(content);
-        Map<String, Object> yamlData = loadYamlFrontMatter(text);
-        if (yamlData == null || !yamlData.containsKey("description")) {
-            throw new IllegalArgumentException(
-                    "Skill.md file does not contain a description field");
-        }
-        Object rawMetadataName = yamlData.get("name");
-        if (shouldUseMetadataName
-                && (!(rawMetadataName instanceof String metadataName) || metadataName.isBlank())) {
+    /**
+     * Applies a parsed document to this manager, preserving the metadata-name contract.
+     *
+     * @param descriptionText description parsed from the front matter
+     * @param metadataName front-matter name, or null when absent or blank
+     * @param shouldUseMetadataName whether the front-matter name is required
+     * @return the document to register
+     * @throws IllegalArgumentException if the name is required but missing
+     */
+    private SkillDocument applyDocument(
+            String descriptionText, String metadataName, boolean shouldUseMetadataName) {
+        if (shouldUseMetadataName && metadataName == null) {
             throw new IllegalArgumentException(
                     "Skill.md file does not contain a valid string name field");
         }
-        description = String.valueOf(yamlData.get("description"));
-        String metadataName =
-                rawMetadataName instanceof String value && !value.isBlank() ? value : null;
-        return new SkillDocument(description, metadataName);
+        description = descriptionText;
+        return new SkillDocument(descriptionText, metadataName);
+    }
+
+    /**
+     * Admits a parsed document to the process-level cache when the file did not change while it
+     * was being read.
+     *
+     * @param cacheKey real-path cache key, empty when the read is not cacheable
+     * @param before revision stamp observed before the read
+     * @param descriptionText description parsed from the front matter
+     * @param metadataName front-matter name, or null when absent or blank
+     */
+    private static void cacheParsedDocument(Optional<SkillDocumentCache.CacheKey> cacheKey,
+            Optional<SkillDocumentCache.Stamp> before, String descriptionText, String metadataName) {
+        if (cacheKey.isEmpty() || before.isEmpty()) {
+            return;
+        }
+        Optional<SkillDocumentCache.Stamp> after = SkillDocumentCache.stampOf(cacheKey.get());
+        if (after.isEmpty() || !before.get().isSameAs(after.get())) {
+            return;
+        }
+        SkillDocumentCache.store(cacheKey.get(), after.get(),
+                new SkillDocumentCache.CachedDocument(descriptionText, metadataName));
     }
 
     private static Map<String, Object> loadYamlFrontMatter(String text) {
@@ -827,19 +1117,27 @@ public class SkillManager {
         if (!shouldOverwrite && registry.containsKey(skill.getName())) {
             throw new IllegalArgumentException("Skill already exists: " + skill.getName());
         }
+        boolean isAdded = registry.get(skill.getName()) == null;
         registry.put(skill.getName(), skill);
+        if (isAdded) {
+            notifySkillsAdded(List.of(skill.getName()));
+        }
     }
 
     private void removeStaleSkills(Set<String> discoveredKeys) {
         Set<String> staleKeys = new LinkedHashSet<>(updateAtCache.keySet());
         staleKeys.removeAll(discoveredKeys);
+        Set<String> removedNames = new LinkedHashSet<>();
         for (String key : staleKeys) {
             Skill stale = findSkillByDirectory(key);
             if (stale != null) {
-                registry.remove(stale.getName());
+                if (registry.remove(stale.getName()) != null) {
+                    removedNames.add(stale.getName());
+                }
             }
             updateAtCache.remove(key);
         }
+        notifySkillsRemoved(removedNames);
     }
 
     private List<DiscoveredSkill> discoverSkillDirs(BaseFsOperation fs, Path root) {

@@ -18,6 +18,7 @@ public enum AgentCallbackEvent {
     AFTER_INVOKE("after_invoke"),
     BEFORE_TASK_ITERATION("before_task_iteration"),
     AFTER_TASK_ITERATION("after_task_iteration"),
+    ON_USER_MESSAGE("on_user_message"),
     BEFORE_MODEL_CALL("before_model_call"),
     AFTER_MODEL_CALL("after_model_call"),
     ON_MODEL_EXCEPTION("on_model_exception"),

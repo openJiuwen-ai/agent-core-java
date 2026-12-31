@@ -11,6 +11,7 @@ import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.security.UrlUtils;
 import com.openjiuwen.core.common.security.UserConfig;
+import com.openjiuwen.core.foundation.llm.HeadersHelper;
 import com.openjiuwen.core.foundation.llm.classification.ClassifiedModelErrors;
 import com.openjiuwen.core.foundation.llm.classification.ErrorBodyParser;
 import com.openjiuwen.core.foundation.llm.classification.FirstSegmentRetryIterator;
@@ -58,6 +59,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -361,13 +363,15 @@ public class SiliconFlowModelClient extends BaseModelClient {
         String content = message.get("content") == null ? "" : String.valueOf(message.get("content"));
         String reasoningContent = asString(message.get("reasoning_content"));
         List<ToolCall> toolCalls = parseToolCalls(message.get("tool_calls"));
-        UsageMetadata usageMetadata = parseUsageMetadata(response.get("usage"), true);
+        String responseModel = asString(response.get("model"));
+        UsageMetadata usageMetadata = parseUsageMetadata(response.get("usage"), responseModel);
         Object parserContent = parseContent(parser, content);
 
         return AssistantMessage.builder()
                 .content(content)
                 .toolCalls(toolCalls.isEmpty() ? null : toolCalls)
                 .usageMetadata(usageMetadata)
+                .responseModel(responseModel)
                 .finishReason(isPythonTruthy(choice.get("finish_reason"))
                         ? String.valueOf(choice.get("finish_reason"))
                         : (toolCalls.isEmpty() ? "stop" : "tool_calls"))
@@ -389,10 +393,40 @@ public class SiliconFlowModelClient extends BaseModelClient {
         if (line == null) {
             return null;
         }
-        String dataString = line;
-        if (dataString.startsWith("data: ")) {
-            dataString = dataString.substring("data: ".length());
+        return parseStreamPayload(sseDataPayload(line));
+    }
+
+    /**
+     * Extracts the payload of a single server-sent-events line.
+     *
+     * <p>The SSE specification makes the single space after the field separator optional,
+     * so {@code data:{"a":1}} and {@code data: {"a":1}} denote the same frame and must
+     * yield the identical payload. Leading and trailing whitespace of the line and of the
+     * payload is stripped as well, so callers that already hand over a bare payload — the
+     * stream iterator passes the de-prefixed data of the frame it just classified — observe
+     * the same result. A line that does not start with the {@code data:} field is returned
+     * as-is except for its surrounding whitespace, which keeps bare JSON payloads working.</p>
+     *
+     * @param line raw SSE line, must not be null
+     * @return frame payload without the {@code data:} prefix and without surrounding whitespace
+     */
+    private static String sseDataPayload(String line) {
+        String stripped = line.strip();
+        if (!stripped.startsWith("data:")) {
+            return stripped;
         }
+        // The space after the colon is optional in SSE framing.
+        return stripped.substring("data:".length()).strip();
+    }
+
+    /**
+     * Parses one already de-prefixed SSE payload into a chunk.
+     *
+     * @param dataString frame payload without the {@code data:} prefix, must not be null
+     * @return parsed chunk, or null when the payload is the stream terminator or carries no
+     *         usable content
+     */
+    private AssistantMessageChunk parseStreamPayload(String dataString) {
         if ("[DONE]".equals(dataString.strip())) {
             return null;
         }
@@ -405,8 +439,10 @@ public class SiliconFlowModelClient extends BaseModelClient {
             String content = delta.get("content") == null ? "" : String.valueOf(delta.get("content"));
             String reasoningContent = asString(delta.get("reasoning_content"));
             List<ToolCall> toolCalls = parseToolCalls(delta.get("tool_calls"));
-            UsageMetadata usageMetadata = parseUsageMetadata(chunkData.get("usage"), false);
-            if (!isPythonTruthy(content) && !isPythonTruthy(reasoningContent) && toolCalls.isEmpty()) {
+            String responseModel = asString(chunkData.get("model"));
+            UsageMetadata usageMetadata = parseUsageMetadata(chunkData.get("usage"), responseModel);
+            if (!isPythonTruthy(content) && !isPythonTruthy(reasoningContent) && toolCalls.isEmpty()
+                    && usageMetadata == null && responseModel == null) {
                 return null;
             }
 
@@ -415,6 +451,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
                     .reasoningContent(reasoningContent)
                     .toolCalls(toolCalls.isEmpty() ? null : toolCalls)
                     .usageMetadata(usageMetadata)
+                    .responseModel(responseModel)
                     .finishReason(isPythonTruthy(choice.get("finish_reason"))
                             ? String.valueOf(choice.get("finish_reason"))
                             : "null")
@@ -468,8 +505,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
         String apiUrl = resolveApiUrl();
         HttpRequest request = requestBuilder(apiUrl, payload).build();
         double idleSeconds = ModelTimeoutResolver.resolvePerCallIdleSeconds(timeout, modelClientConfig);
-        HttpResponse<InputStream> response = createHttpClient(apiUrl)
-                .send(request, IdleBoundInputStream.bodyHandler(idleSeconds));
+        HttpResponse<InputStream> response = sendWithClientEviction(apiUrl, request, idleSeconds);
         String body = IdleGuardedBodyReader.readFully(response.body(), idleSeconds, false);
         return new HttpResult(response.statusCode(), body);
     }
@@ -490,7 +526,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
         validateApiBaseUrl();
         String apiUrl = resolveApiUrl();
         HttpRequest request = requestBuilder(apiUrl, payload).build();
-        return createHttpClient(apiUrl).send(request, IdleBoundInputStream.bodyHandler(idleSeconds));
+        return sendWithClientEviction(apiUrl, request, idleSeconds);
     }
 
     protected void validateApiBaseUrl() {
@@ -557,7 +593,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
 
     private HttpRequest.Builder requestBuilder(String apiUrl, Map<String, Object> payload)
             throws JsonProcessingException {
-        return HttpRequest.newBuilder()
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(apiUrl))
                 .timeout(ModelTimeoutResolver.toDuration(
                         ModelTimeoutResolver.resolveHeaderWaitSeconds(modelClientConfig)))
@@ -565,6 +601,11 @@ public class SiliconFlowModelClient extends BaseModelClient {
                 .header("Authorization", "Bearer " + modelClientConfig.getApiKey())
                 .POST(HttpRequest.BodyPublishers.ofString(OBJECT_MAPPER.writeValueAsString(payload),
                         StandardCharsets.UTF_8));
+        for (Map.Entry<String, String> header : HeadersHelper.buildBaseHeaders(
+                modelClientConfig.getCustomHeaders()).entrySet()) {
+            builder.setHeader(header.getKey(), header.getValue());
+        }
+        return builder;
     }
 
     HttpClient createHttpClient(String apiUrl) {
@@ -572,6 +613,25 @@ public class SiliconFlowModelClient extends BaseModelClient {
                 .withSsl()
                 .withProxy()
                 .build();
+    }
+
+    private HttpResponse<InputStream> sendWithClientEviction(String apiUrl, HttpRequest request,
+            double idleSeconds) throws IOException, InterruptedException {
+        HttpClient client = createHttpClient(apiUrl);
+        try {
+            HttpResponse<InputStream> response = client.send(request,
+                    IdleBoundInputStream.bodyHandler(idleSeconds));
+            ModelHttpClients.noteSendSuccess(client);
+            return response;
+        } catch (IOException exception) {
+            // A dead verdict evicts (and threshold-registers) the client, then the failure
+            // surfaces. No in-call resend: the official selector-closed signal can also fire
+            // after the request bytes reached the wire (JDK 17 SocketTube post-write check),
+            // so resending could duplicate a call the server may have billed. The next call
+            // (or a retryable classification's new attempt) runs on a fresh client.
+            ModelHttpClients.evictIfDead(client, exception);
+            throw exception;
+        }
     }
 
     private Map<String, Object> requestLogMetadata(Map<String, Object> params, boolean stream) {
@@ -647,26 +707,24 @@ public class SiliconFlowModelClient extends BaseModelClient {
         return toolCalls;
     }
 
-    private UsageMetadata parseUsageMetadata(Object usageValue, boolean includeCacheTokens) {
+    private UsageMetadata parseUsageMetadata(Object usageValue, String responseModel) {
         if (!(usageValue instanceof Map<?, ?> usageMap)) {
             return null;
         }
         Map<String, Object> usage = toObjectMap(usageMap);
-        int cacheTokens = 0;
-        if (includeCacheTokens && usage.get("prompt_tokens_details") instanceof Map<?, ?> promptDetails) {
-            cacheTokens = intValue(toObjectMap(promptDetails).get("cached_tokens"));
-        }
         CostInfo costInfo = extractCostInfo(usage);
-        return UsageMetadata.builder()
-                .modelName(modelConfig.getModelName())
-                .inputTokens(intValue(usage.get("prompt_tokens")))
-                .outputTokens(intValue(usage.get("completion_tokens")))
-                .totalTokens(intValue(usage.get("total_tokens")))
-                .cacheTokens(cacheTokens)
+        var metadata = UsageMetadata.builder()
+                .modelName(responseModel)
                 .inputCost(costInfo.inputCost())
                 .outputCost(costInfo.outputCost())
-                .totalCost(costInfo.totalCost())
-                .build();
+                .totalCost(costInfo.totalCost());
+        if (usage.get("prompt_tokens_details") instanceof Map<?, ?> promptDetails) {
+            optionalIntValue(toObjectMap(promptDetails).get("cached_tokens")).ifPresent(metadata::cacheTokens);
+        }
+        optionalIntValue(usage.get("prompt_tokens")).ifPresent(metadata::inputTokens);
+        optionalIntValue(usage.get("completion_tokens")).ifPresent(metadata::outputTokens);
+        optionalIntValue(usage.get("total_tokens")).ifPresent(metadata::totalTokens);
+        return metadata.build();
     }
 
     private Map<String, Object> parseJsonObject(String json) throws JsonProcessingException {
@@ -768,6 +826,10 @@ public class SiliconFlowModelClient extends BaseModelClient {
 
     private static String asString(Object value) {
         return value == null ? null : String.valueOf(value);
+    }
+
+    private static OptionalInt optionalIntValue(Object value) {
+        return value == null ? OptionalInt.empty() : OptionalInt.of(intValue(value));
     }
 
     private static int intValue(Object value) {
@@ -877,7 +939,9 @@ public class SiliconFlowModelClient extends BaseModelClient {
                         continue;
                     }
                     isFirstSegmentReceived = true;
-                    String data = line.substring("data:".length()).strip();
+                    // One prefix-stripping rule for both the frame classification below and
+                    // the chunk parser: the payload is derived once and handed over as-is.
+                    String data = sseDataPayload(line);
                     if (!data.contains("choices") && ErrorBodyParser.hasErrorObject(data)) {
                         throw errorFrameException(data);
                     }
@@ -885,7 +949,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
                         isTerminated = true;
                         break;
                     }
-                    AssistantMessageChunk chunk = parseStreamChunk(line);
+                    AssistantMessageChunk chunk = parseStreamChunk(data);
                     if (chunk != null) {
                         markTerminatedIfFinished(chunk);
                         shouldKeepOpen = true;
@@ -1045,6 +1109,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
                     .reasoningContent(chunkItem.getReasoningContent())
                     .toolCalls(chunkItem.getToolCalls())
                     .usageMetadata(chunkItem.getUsageMetadata())
+                    .responseModel(chunkItem.getResponseModel())
                     .finishReason(chunkItem.getFinishReason())
                     .parserContent(parserContent)
                     .build();

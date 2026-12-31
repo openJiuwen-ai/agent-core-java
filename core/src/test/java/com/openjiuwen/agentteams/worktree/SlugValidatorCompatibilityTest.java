@@ -58,6 +58,16 @@ class SlugValidatorCompatibilityTest {
     }
 
     @Test
+    void shouldRejectSlugsThatAreNotValidGitBranchNames() {
+        for (String slug : new String[]{"release..1", "feature.lock", "trailing."}) {
+            assertThatThrownBy(() -> SlugValidator.validateSlug(slug))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("git branch name");
+        }
+        assertThat(SlugValidator.worktreeBranchName("feature.lock.v2")).isEqualTo("worktree-feature.lock.v2");
+    }
+
+    @Test
     void shouldGenerateBranchName() {
         String branch = SlugValidator.worktreeBranchName("feature-auth");
         assertThat(branch).isEqualTo("worktree-feature-auth");

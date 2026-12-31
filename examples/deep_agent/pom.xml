@@ -30,9 +30,9 @@
 
     <dependencies>
         <!--
-          agent-core-java must be installed to the local Maven repo first:
-              cd /path/to/agent-core-java
-              mvn install -DskipTests
+          默认使用 Maven 中央仓库里的已发布版本，无需下载和安装本仓库源码。
+          想用本仓库的最新代码，先在仓库根目录执行 mvn clean install -DskipTests，
+          再把 agent-core-java.version 改成本仓库的版本号。
         -->
         <dependency>
             <groupId>com.openjiuwen</groupId>

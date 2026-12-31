@@ -330,7 +330,14 @@ public class AsyncCallbackFramework implements DecoratorFramework {
                 .callbackType(callbackType != null ? callbackType : "")
                 .build();
 
-        callbacks.computeIfAbsent(event, ignored -> Collections.synchronizedList(new ArrayList<>())).add(callbackInfo);
+        // 取表与写入在同一次 compute 内完成：与 dropEventIfEmpty 的摘键互斥，
+        // 避免回调被写进已被摘除的孤儿列表而静默丢失
+        callbacks.compute(event, (key, existing) -> {
+            List<CallbackInfo> target = existing != null ? existing
+                    : Collections.synchronizedList(new ArrayList<>());
+            target.add(callbackInfo);
+            return target;
+        });
         sortCallbacks(event);
 
         if (eventFilters != null && !eventFilters.isEmpty()) {
@@ -393,12 +400,14 @@ public class AsyncCallbackFramework implements DecoratorFramework {
     }
 
     public void unregisterSync(String event, Function<Map<String, Object>, Object> callback) {
-        if (event == null || callback == null || !callbacks.containsKey(event)) {
+        // 事件表只取一次：并发注销把最后一条回调摘掉并摘键后，不再二次取表（避免空指针）
+        List<CallbackInfo> eventCallbacks = event == null || callback == null ? null : callbacks.get(event);
+        if (eventCallbacks == null) {
             return;
         }
 
         Function<Map<String, Object>, Object> callbackToRemove = null;
-        for (CallbackInfo callbackInfo : snapshot(callbacks.get(event))) {
+        for (CallbackInfo callbackInfo : snapshot(eventCallbacks)) {
             if (callbackInfo.getCallback() == callback || callbackInfo.getWrapper() == callback) {
                 callbackToRemove = callbackInfo.getCallback();
                 break;
@@ -410,13 +419,22 @@ public class AsyncCallbackFramework implements DecoratorFramework {
         }
 
         Function<Map<String, Object>, Object> removeTarget = callbackToRemove;
-        callbacks.get(event).removeIf(info -> info.getCallback() == removeTarget);
+        List<CallbackInfo> removed = new ArrayList<>();
+        eventCallbacks.removeIf(info -> {
+            boolean isSameCallback = info.getCallback() == removeTarget;
+            if (isSameCallback) {
+                removed.add(info);
+            }
+            return isSameCallback;
+        });
         callbackFilters.remove(removeTarget);
         CallbackChain chain = chains.get(event);
         if (chain != null) {
             chain.remove(removeTarget);
         }
         circuitBreakers.remove(circuitBreakerKey(event, removeTarget));
+        dropUnusedMetrics(event, removed);
+        dropEventIfEmpty(event);
 
         if (enableLogging) {
             logger.info("Unregistered callback: {} -> {}", event, callbackName(removeTarget));
@@ -1250,6 +1268,30 @@ public class AsyncCallbackFramework implements DecoratorFramework {
             CallbackChain chain = chains.get(event);
             if (chain != null) {
                 chain.remove(callback);
+            }
+        }
+        dropUnusedMetrics(event, removed);
+        dropEventIfEmpty(event);
+    }
+
+    // 事件下已无回调时摘掉事件键：否则每个「执行体 id + 事件」键留一条空列表，随执行体数只增不减
+    private void dropEventIfEmpty(String event) {
+        callbacks.computeIfPresent(event, (key, remaining) -> remaining.isEmpty() ? null : remaining);
+    }
+
+    // 注销后清掉已无同名回调的指标项：剩余回调名只算一遍，批量注销不再逐条全量快照
+    private void dropUnusedMetrics(String event, List<CallbackInfo> removed) {
+        if (removed.isEmpty()) {
+            return;
+        }
+        Set<String> remainingNames = new HashSet<>();
+        for (CallbackInfo info : snapshot(callbacks.get(event))) {
+            remainingNames.add(callbackName(info.getCallback()));
+        }
+        for (CallbackInfo callbackInfo : removed) {
+            String name = callbackName(callbackInfo.getCallback());
+            if (!remainingNames.contains(name)) {
+                metrics.remove(event + ":" + name);
             }
         }
     }

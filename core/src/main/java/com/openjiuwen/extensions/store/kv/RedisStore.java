@@ -704,6 +704,25 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
 
     private List<String> scanKeys(String prefix) {
         String pattern = prefix + "*";
+        // Prefer cursor-based SCAN (Jedis 7 UnifiedJedis/JedisCluster expose scanIteration for both
+        // standalone and cluster clients) before any KEYS fallback: KEYS walks the whole keyspace
+        // and blocks the server, and JedisPooled matches keys(String) before any SCAN variant.
+        InvocationOutcome iterationOutcome;
+        try {
+            iterationOutcome = tryInvoke(redisClient, new String[]{"scanIteration"}, 100, pattern);
+        } catch (IllegalStateException e) {
+            // Log the failed cursor SCAN attempt instead of silently swallowing it, then keep
+            // falling back to the remaining prefix scan strategies below.
+            logger.warn("Redis scanIteration failed, falling back to alternative prefix scan strategies: {}",
+                    e.getMessage());
+            iterationOutcome = InvocationOutcome.notHandled();
+        }
+        if (iterationOutcome.handled() && iterationOutcome.value() != null) {
+            Optional<List<String>> iterationKeys = collectIterationKeys(iterationOutcome.value());
+            if (iterationKeys.isPresent()) {
+                return extractKeys(iterationKeys.get(), prefix);
+            }
+        }
         // Use the falling-back variant: a matched method may reject the call at runtime
         // (e.g. JedisCluster forbids KEYS without a hash-tag). Treat that as unsupported so
         // the cluster-aware fallback below can run instead of aborting the whole prefix scan.
@@ -740,7 +759,8 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
         // Jedis 7.x UnifiedJedis/JedisCluster expose scanIteration(count, pattern) which performs a
         // cross-node SCAN and is the cluster-safe replacement for KEYS, which JedisCluster rejects
         // unless the pattern carries a hash-tag. Prefer it before the legacy per-node fallback.
-        InvocationOutcome iterationOutcome = tryInvoke(redisClient, new String[]{"scanIteration"}, 100, pattern);
+        InvocationOutcome iterationOutcome = tryInvokeFallingBack(redisClient,
+                new String[]{"scanIteration"}, 100, pattern);
         if (iterationOutcome.handled() && iterationOutcome.value() != null) {
             Optional<List<String>> iterationKeys = collectIterationKeys(iterationOutcome.value());
             if (iterationKeys.isPresent()) {
@@ -785,24 +805,31 @@ public class RedisStore extends BaseKVStore implements AutoCloseable, ExpirableK
 
     /**
      * Drains a Jedis {@code ScanIteration} by reflectively calling {@code nextBatchList()} until
-     * {@code isIterationCompleted()} returns true. Returns an empty Optional when the object does not
-     * expose those methods, letting the caller continue with another fallback.
+     * {@code isIterationCompleted()} returns true. Returns the collected keys only when the iteration
+     * completed normally. Returns an empty Optional both when the object does not expose those methods
+     * and when the iteration terminated abnormally (e.g. {@code nextBatchList()} is unavailable/null or
+     * the completion flag can no longer be read), so callers never mistake a truncated batch sequence
+     * for the authoritative key set and can continue with another fallback.
      */
     private Optional<List<String>> collectIterationKeys(Object iteration) {
-        InvocationOutcome completed = tryInvoke(iteration, new String[]{"isIterationCompleted"});
+        InvocationOutcome completed = tryInvokeFallingBack(iteration, new String[]{"isIterationCompleted"});
         if (!completed.handled()) {
             return Optional.empty();
         }
         List<String> allKeys = new ArrayList<>();
         while (!Boolean.TRUE.equals(completed.value())) {
-            InvocationOutcome batch = tryInvoke(iteration, new String[]{"nextBatchList"});
+            InvocationOutcome batch = tryInvokeFallingBack(iteration, new String[]{"nextBatchList"});
             if (!batch.handled() || batch.value() == null) {
-                break;
+                logger.warn("Redis scan iteration terminated before completion; discarding {} partial key(s)",
+                        allKeys.size());
+                return Optional.empty();
             }
             allKeys.addAll(extractKeys(batch.value(), ""));
-            completed = tryInvoke(iteration, new String[]{"isIterationCompleted"});
+            completed = tryInvokeFallingBack(iteration, new String[]{"isIterationCompleted"});
             if (!completed.handled()) {
-                break;
+                logger.warn("Redis scan iteration status unavailable after {} key(s); "
+                        + "discarding partial result", allKeys.size());
+                return Optional.empty();
             }
         }
         return Optional.of(allKeys);

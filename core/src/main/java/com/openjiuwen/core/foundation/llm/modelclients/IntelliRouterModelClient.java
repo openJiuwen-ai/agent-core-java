@@ -99,7 +99,7 @@ public class IntelliRouterModelClient extends BaseModelClient {
                                    Float timeout,
                                    Map<String, Object> kwargs) {
         try {
-            List<Map<String, Object>> convertedMessages = convertMessagesToDict(messages);
+            List<Map<String, Object>> convertedMessages = convertMessagesToDict(messages, modelClientConfig);
             String modelName = resolveModelName(model);
             Map<String, Object> requestParams = buildIntelliRouterRequestParams(
                     convertedMessages,
@@ -136,7 +136,7 @@ public class IntelliRouterModelClient extends BaseModelClient {
                                                   Float timeout,
                                                   Map<String, Object> kwargs) {
         try {
-            List<Map<String, Object>> convertedMessages = convertMessagesToDict(messages);
+            List<Map<String, Object>> convertedMessages = convertMessagesToDict(messages, modelClientConfig);
             String modelName = resolveModelName(model);
             Map<String, Object> requestParams = buildIntelliRouterRequestParams(
                     convertedMessages,
@@ -337,7 +337,7 @@ public class IntelliRouterModelClient extends BaseModelClient {
                 ? temperature.doubleValue()
                 : modelConfig == null ? null : modelConfig.getTemperature();
         Double finalTopP = topP != null
-                ? topP.doubleValue()
+                ? Double.valueOf(topP.doubleValue())
                 : modelConfig == null ? null : modelConfig.getTopP();
         Integer finalMaxTokens = maxTokens != null
                 ? maxTokens

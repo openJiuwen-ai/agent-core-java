@@ -8,6 +8,7 @@ import com.openjiuwen.core.multitenant.TenantContext;
 
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Agent-facing product session.
@@ -45,6 +46,32 @@ public interface AgentSessionApi {
 
     default AgentSessionApi preRun(Map<String, Object> kwargs) {
         return this;
+    }
+
+    /**
+     * Bind the logical execution identity used for request-scoped tool pending state.
+     *
+     * <p>Clearing the binding is a compatible no-op. Custom sessions that do not implement
+     * request-scoped state reject an explicit identity instead of silently sharing state.</p>
+     *
+     * @param executionId execution identity, or {@code null} to clear the current binding
+     * @return this session
+     * @throws UnsupportedOperationException when this session cannot bind an execution identity
+     */
+    default AgentSessionApi withExecutionScope(String executionId) {
+        if (executionId != null) {
+            throw new UnsupportedOperationException("Execution scope is not supported by this session");
+        }
+        return this;
+    }
+
+    /**
+     * Return the logical execution identity bound to the current request.
+     *
+     * @return execution identity, or empty for the unscoped behavior
+     */
+    default Optional<String> executionScope() {
+        return Optional.empty();
     }
 
     /**

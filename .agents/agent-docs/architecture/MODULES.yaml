@@ -1,0 +1,42 @@
+# Source · openJiuwen contributors, GitCode, 2026 (code repositories)
+# https://gitcode.com/openJiuwen/agent-core-java/tree/ae528ab3a2e3eba3c9ad422a334bea7ee7025b69
+# https://gitcode.com/openJiuwen/agent-core/tree/68ffe58161ad0d38fdf4c3a1bcfda21d22ea551c/.agents
+version: 1
+repository: agent-core-java
+modules:
+  core-runtime:
+    name: Core runtime
+    description: Runner, agent calls, session recovery, workflows, tools and model clients.
+    parent: null
+  agent-teams:
+    name: Agent teams
+    description: Team declarations, member runtimes, coordination and recovery.
+    parent: null
+  harness:
+    name: Harness
+    description: DeepAgent assembly, task loops, rails, workspaces and child sessions.
+    parent: null
+  agent-evolving:
+    name: Agent evolution
+    description: Approval, skill projections, trajectories and evaluation.
+    parent: null
+  retrieval:
+    name: Retrieval
+    description: Index compatibility, document ingestion and query merging.
+    parent: null
+  memory:
+    name: Memory
+    description: Scope configuration, migrations, message ingestion and graph episodes.
+    parent: null
+  auto-harness:
+    name: Auto harness
+    description: Optimization workspace setup and pipeline selection.
+    parent: null
+  dev-tools:
+    name: Developer tools
+    description: Agent builders and generated skill output.
+    parent: null
+  extensions:
+    name: Extensions
+    description: Checkpoint adapters and store provider discovery.
+    parent: null

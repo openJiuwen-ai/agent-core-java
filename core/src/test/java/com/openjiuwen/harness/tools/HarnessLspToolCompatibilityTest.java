@@ -1,5 +1,6 @@
 package com.openjiuwen.harness.tools;
 
+import com.openjiuwen.harness.lsp.core.utils.FileUriUtils;
 import com.openjiuwen.harness.tools.lsp.LspInputs;
 import com.openjiuwen.harness.tools.lsp.LspOperation;
 import com.openjiuwen.harness.tools.lsp.LspToolSupport;
@@ -72,6 +73,16 @@ class HarnessLspToolCompatibilityTest {
         assertThat(definition).contains("Defined in").contains("/path/to/file.py");
         assertThat(refs).contains("/a.py").contains("/b.py");
         assertThat(docSymbols).contains("Class: MyClass").contains("Method: my_method");
+    }
+
+    @Test
+    void lspFormatterShouldPreservePlusAndDecodeSpaceInFileUris() {
+        String uri = "file:///tmp/c%2B%2B/a+b%20file.py";
+        String expected = "/tmp/c++/a+b file.py";
+        assertThat(LspToolSupport.formatUri(uri)).isEqualTo(expected);
+        assertThat(LspToolSupport.formatUri(uri))
+                .isEqualTo(FileUriUtils.fileUriToPath(uri).replace('\\', '/'));
+        assertThat(LspToolSupport.formatUri(null)).isEmpty();
     }
 
     @Test

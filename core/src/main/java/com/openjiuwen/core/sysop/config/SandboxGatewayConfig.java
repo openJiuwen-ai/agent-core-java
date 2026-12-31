@@ -54,4 +54,50 @@ public class SandboxGatewayConfig {
     @Builder.Default
     @JsonProperty("params")
     private Map<String, Object> params = new LinkedHashMap<>();
+
+    @Override
+    public String toString() {
+        return "SandboxGatewayConfig("
+                + "isolation=" + isolation
+                + ", launcherConfig=" + launcherConfig
+                + ", timeoutSeconds=" + timeoutSeconds
+                + ", authHeaders=" + maskHeaderValues(authHeaders)
+                + ", authQueryParams=" + maskHeaderValues(authQueryParams)
+                + ", gatewayUrl='" + gatewayUrl + '\''
+                + ", params=" + maskedParams()
+                + ')';
+    }
+
+    private static String maskHeaderValues(Map<String, String> headers) {
+        if (headers == null) {
+            return "null";
+        }
+        Map<String, String> masked = new LinkedHashMap<>();
+        headers.forEach((name, value) -> masked.put(name, "***"));
+        return masked.toString();
+    }
+
+    private String maskedParams() {
+        if (params == null) {
+            return "null";
+        }
+        Map<String, Object> masked = new LinkedHashMap<>();
+        params.forEach((name, value) -> {
+            if ("_ojw_auth_headers".equalsIgnoreCase(name)) {
+                masked.put(name, maskNestedHeaders(value));
+            } else {
+                masked.put(name, value);
+            }
+        });
+        return masked.toString();
+    }
+
+    private static Object maskNestedHeaders(Object value) {
+        if (!(value instanceof Map<?, ?> headers)) {
+            return "***";
+        }
+        Map<Object, Object> masked = new LinkedHashMap<>();
+        headers.forEach((name, headerValue) -> masked.put(name, "***"));
+        return masked;
+    }
 }

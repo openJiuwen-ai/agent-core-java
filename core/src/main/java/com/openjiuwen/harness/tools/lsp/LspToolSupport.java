@@ -4,8 +4,9 @@
 
 package com.openjiuwen.harness.tools.lsp;
 
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
+import com.openjiuwen.harness.lsp.core.utils.FileUriUtils;
+
+import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -135,8 +136,9 @@ public final class LspToolSupport {
         if (uri == null) {
             return "";
         }
-        String normalized = uri.startsWith("file://") ? uri.substring("file://".length()) : uri;
-        return URLDecoder.decode(normalized, StandardCharsets.UTF_8);
+        String path = FileUriUtils.fileUriToPath(uri);
+        // Keep the forward-slash path format previously exposed by formatter output.
+        return uri.startsWith("file://") && File.separatorChar == '\\' ? path.replace('\\', '/') : path;
     }
 
     /**

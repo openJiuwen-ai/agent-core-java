@@ -169,6 +169,17 @@ public final class LlmClientFactory {
         config.setMaxRetries(intValue(first(values, "max_retries", "maxRetries"), config.getMaxRetries()));
         config.setVerifySsl(booleanValue(first(values, "verify_ssl", "verifySsl"), config.isVerifySsl()));
         config.setSslCert(stringValue(first(values, "ssl_cert", "sslCert")));
+        Object excludeHistoryReasoning = first(values,
+                "exclude_history_reasoning_content", "excludeHistoryReasoningContent");
+        if (excludeHistoryReasoning != null) {
+            config.setExcludeHistoryReasoningContent(
+                    booleanValue(excludeHistoryReasoning, config.isExcludeHistoryReasoningContent()));
+        }
+        Object includeHistoryReasoning = first(values,
+                "include_history_reasoning_content", "includeHistoryReasoningContent");
+        if (includeHistoryReasoning != null && !booleanValue(includeHistoryReasoning, true)) {
+            config.setIncludeHistoryReasoningContent(false);
+        }
         Object headers = first(values, "custom_headers", "customHeaders", "default_headers", "defaultHeaders");
         if (headers instanceof Map<?, ?> map) {
             Map<String, Object> customHeaders = new LinkedHashMap<>();

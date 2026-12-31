@@ -83,7 +83,7 @@ public final class SchemaUtils {
 
         try {
             Map<String, Object> newData = skipNoneValue ? removeNoneValues(data) : data;
-            Map<String, Object> dataWithDefaults = applyDefaults(newData, schema);
+            Map<String, Object> dataWithDefaults = applyDefaults(newData == null ? Map.of() : newData, schema);
 
             if (!skipValidate) {
                 validateWithSchema(dataWithDefaults, schema);

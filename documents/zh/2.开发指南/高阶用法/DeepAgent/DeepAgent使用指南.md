@@ -21,6 +21,7 @@ DeepAgent 是 openjiuwen Java Harness 层的高阶智能体封装，在核心 `R
   - [6. 模型调用超时分层](#6-模型调用超时分层连接--响应头等待--流式空闲)
   - [7. 模型调用错误分类与弹性重试](#7-模型调用错误分类与弹性重试)
   - [8. 多租户隔离](#8-多租户隔离)
+  - [9. 模型 HttpClient 共享缓存](#9-模型-httpclient-共享缓存)
 - [Demo 命令速查](#demo-命令速查)
 - [多租户隔离](#多租户隔离)
 - [Stream 并发与线程池](#stream-并发与线程池)
@@ -448,11 +449,52 @@ DeepAgentConfig.builder()
 |------|------|------|------|------|
 | 连接 | 建立 TCP/TLS 连接 | `connectTimeoutSeconds` / `connect_timeout_seconds` | 10s（可被系统属性 `openjiuwen.llm.http.connect-timeout-seconds` 覆盖） | [5, 15]s |
 | 响应头等待 | 请求发出后等待响应头到达 | 沿用旧 `timeout` 字段（显式设置时作为本层取值） | 未显式设置时回落为流式空闲层的解析值 | 旧语义不变 |
-| 流式空闲 | 对端沉默（无任何数据段）超过窗口即掐断 | `streamIdleSeconds` / `stream_idle_seconds` | 600s | [300, 900]s |
+| 流式空闲 | 对端沉默（无任何数据段）超过窗口即掐断 | `streamIdleSeconds` / `stream_idle_seconds` | 600s（可被系统属性 `openjiuwen.llm.http.stream-idle-seconds` 覆盖） | [300, 900]s |
 
 没有「全程总时长」上限：长生成只要持续有数据返回就不会被掐断，只有对端沉默才会触发流式空闲层。
 
-配置示例：
+配置示例（`DeepAgentsFactory.createDeepAgent(path)` 加载 YAML）：
+
+```yaml
+model:
+  model: your-model
+backend:
+  client_provider: openai
+  api_key: your-key
+  api_base: https://your-model-endpoint/v1
+  connect_timeout_seconds: 10
+  stream_idle_seconds: 600
+  max_retries: 2
+  retry_on_rate_limit: true
+  retry_on_temporary: true
+```
+
+这些字段也可写入 `DeepAgentConfig.backend` 的 Map。未声明的超时与重试字段沿用
+`ModelClientConfig` 默认值。旧 `timeout` 仅在显式声明时覆盖响应头等待，不改变流式空闲层。
+`openjiuwen.timeout.blocking-queue-ms` 属于会话输出队列等待，不属于这里的模型调用分层。
+
+只使用 jar 的应用也可以在 `java -jar` 前传入 JVM 系统属性。显式 Java 对象或 YAML 字段优先；属性只在对应字段未声明时提供默认值。非法数值、越界值或非法布尔值会告警并沿用 core 默认值。
+
+| JVM 系统属性 | 对应配置 | 缺省 |
+|------|------|------|
+| `openjiuwen.llm.http.connect-timeout-seconds` | `connect_timeout_seconds` | 10 |
+| `openjiuwen.llm.http.stream-idle-seconds` | `stream_idle_seconds` | 600 |
+| `openjiuwen.llm.http.timeout-seconds` | 旧 `timeout`，仅响应头等待 | 未设置时继承流式空闲值 |
+| `openjiuwen.llm.retry.max-retries` | `max_retries` | 2 |
+| `openjiuwen.llm.retry.on-rate-limit` | `retry_on_rate_limit` | true |
+| `openjiuwen.llm.retry.on-temporary` | `retry_on_temporary` | true |
+
+例如把 chunk 空闲窗口设为 600 秒，并保留最多两次重试：
+
+```bash
+java -Dopenjiuwen.llm.http.stream-idle-seconds=600 \
+     -Dopenjiuwen.llm.retry.max-retries=2 \
+     -jar your-app.jar
+```
+
+JVM 属性不影响 Java 单次调用的 `ModelInvokeOptions.timeout` 覆盖语义。
+
+Java 对象配置示例：
 
 ```java
 ModelClientConfig clientConfig = ModelClientConfig.builder()
@@ -537,3 +579,26 @@ agent.invoke(inputs, session);
 - DeepAgent 实现 `AutoCloseable`，`close()` 会停止 `TmpFileCleaner`，适合 try-with-resources 管理生命周期。
 
 完整的隔离资源清单、目录结构、KV 前缀、安全防护与清理接口，见 [多租户数据隔离](../多租户数据隔离.md)。
+
+### 9. 模型 HttpClient 共享缓存
+
+同一进程内的模型 HTTP 客户端按「连接身份」共享复用：目标 URL、HTTP 版本、连接超时、TLS 配置与代理完全一致的客户端共用同一个底层 `HttpClient`（连接池与 selector 线程），避免每个 Agent 任务都新建一套连接资源。共享客户端保持无状态（不配置 CookieHandler / Authenticator，凭据随请求携带），因此多租户共用是安全的。
+
+生命周期行为：
+
+- **空闲回收**：自最近一次命中起连续 `shared-client-idle-seconds` 未被再次命中的条目，会在新的缓存未命中发生时被顺带清扫回收（惰性回收，无后台线程，不保证即时释放容量）。清扫只解除缓存引用：正在使用中的调用不受影响，已持有该客户端的模型实例后续仍可继续使用，后续按该连接身份重新申请客户端时才会新建。
+- **死亡驱逐**：底层 selector 线程已死亡（官方关闭信号可识别）的共享客户端会被逐出缓存；连续 3 次出现无法识别死亡原因的发送失败时，同样判死回收。判死路径不向已失效的共享客户端重发；上浮的失败是否重试由[第 7 节](#7-模型调用错误分类与弹性重试)的错误分类与重试策略决定——仅当错误被判为可重试且策略与预算允许时才会发起新尝试。
+- **容量溢出降级**：缓存条目数达到 `max-shared-clients` 后，新连接身份不再共享，改为构建独立客户端（同一 key 只告警一次），调用本身不受影响。
+
+| 系统属性 | 语义 | 缺省 | 说明 |
+|------|------|------|------|
+| `openjiuwen.llm.http.max-shared-clients` | 共享缓存容量上限 | 100 | 0 关闭共享（每个客户端独立构建）；负数与非法值回落缺省 |
+| `openjiuwen.llm.http.shared-client-idle-seconds` | 空闲回收阈值（秒） | 1800 | 0 关闭空闲回收；负数与非法值回落缺省 |
+
+配置示例（JVM 系统属性，在构建客户端与空闲清扫时读取：运行期修改对后续对应操作生效，但不构成受支持的热变更语义，建议按启动参数配置）：
+
+```bash
+java -Dopenjiuwen.llm.http.max-shared-clients=200 \
+     -Dopenjiuwen.llm.http.shared-client-idle-seconds=3600 \
+     -jar your-app.jar
+```

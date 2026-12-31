@@ -17,6 +17,7 @@ import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
+import com.openjiuwen.core.singleagent.interrupt.ToolExecutionState;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptEntry;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptionState;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
@@ -665,7 +666,7 @@ public class StreamController {
         if (session == null) {
             return Set.of();
         }
-        Object state = session.getState(InterruptConstants.INTERRUPTION_KEY);
+        Object state = ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY).orElse(null);
         if (!(state instanceof ToolInterruptionState interruptionState)
                 || interruptionState.getInterruptedTools() == null
                 || interruptionState.getInterruptedTools().isEmpty()) {

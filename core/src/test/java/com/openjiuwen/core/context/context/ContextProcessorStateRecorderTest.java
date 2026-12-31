@@ -5,9 +5,16 @@
 package com.openjiuwen.core.context.context;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.withSettings;
 
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.stream.OutputSchema;
+import com.openjiuwen.harness.deep_agent.DeepAgentSession;
 
 import org.junit.jupiter.api.Test;
 
@@ -128,6 +135,83 @@ class ContextProcessorStateRecorderTest {
     }
 
     @Test
+    void emit_deepAgentSession_writesCompressionStateToRealStream() {
+        // Given a production session exposing the standard Object stream contract.
+        DeepAgentSession session = new DeepAgentSession("session-stream");
+        ContextProcessorStateRecorder recorder = new ContextProcessorStateRecorder(
+                session.getSessionId(), "ctx-a", () -> session, new RecordingTokenCounter(), 100, null);
+        ContextProcessorStateRecorder.ContextCompressionState state = completedState(recorder);
+
+        // When the recorder emits through the production session.
+        recorder.emit(new Object(), state);
+        session.closeStream();
+        List<Object> outputs = new ArrayList<>();
+        session.streamIterator().forEachRemaining(outputs::add);
+
+        // Then the compressed state reaches the real output queue intact.
+        assertThat(outputs).hasSize(1);
+        assertThat(outputs.get(0)).isInstanceOf(OutputSchema.class);
+        OutputSchema output = (OutputSchema) outputs.get(0);
+        assertThat(output.getType()).isEqualTo(ContextProcessorStateRecorder.CONTEXT_COMPRESSION_STATE_TYPE);
+        assertThat(output.getPayload()).isInstanceOf(Map.class);
+        Map<?, ?> payload = (Map<?, ?>) output.getPayload();
+        assertThat(payload.get("operation_id")).isEqualTo("op-stream");
+        assertThat(payload.get("compact_summary")).isEqualTo("compressed context");
+        assertThat(payload.get("after")).isInstanceOf(Map.class);
+        assertThat(((Map<?, ?>) payload.get("after")).get("tokens")).isEqualTo(10);
+    }
+
+    @Test
+    void emit_dualContractSession_prefersSessionStreamPort() {
+        AgentSessionApi session = mock(AgentSessionApi.class,
+                withSettings().extraInterfaces(ContextProcessorStateRecorder.SessionStreamPort.class));
+        ContextProcessorStateRecorder.SessionStreamPort streamPort =
+                (ContextProcessorStateRecorder.SessionStreamPort) session;
+        ContextProcessorStateRecorder recorder = new ContextProcessorStateRecorder(
+                "session-dual", "ctx-dual", () -> session);
+
+        recorder.emit(new Object(), completedState(recorder));
+
+        verify(streamPort).writeStream(any(OutputSchema.class));
+        verify(session, never()).writeStream(any());
+    }
+
+    @Test
+    void emit_legacyWriteStreamSession_usesCompatibilityFallback() {
+        LegacyWriteStreamSession session = new LegacyWriteStreamSession();
+        ContextProcessorStateRecorder recorder = new ContextProcessorStateRecorder(
+                "session-legacy", "ctx-legacy", () -> session);
+
+        recorder.emit(new Object(), completedState(recorder));
+
+        assertThat(session.outputs).hasSize(1);
+        assertThat(session.outputs.get(0).getType())
+                .isEqualTo(ContextProcessorStateRecorder.CONTEXT_COMPRESSION_STATE_TYPE);
+    }
+
+    @Test
+    void emit_legacySnakeCaseSession_usesCompatibilityFallback() {
+        LegacySnakeCaseSession session = new LegacySnakeCaseSession();
+        ContextProcessorStateRecorder recorder = new ContextProcessorStateRecorder(
+                "session-snake", "ctx-snake", () -> session);
+
+        recorder.emit(new Object(), completedState(recorder));
+
+        assertThat(session.outputs).hasSize(1);
+        assertThat(session.outputs.get(0).getType())
+                .isEqualTo(ContextProcessorStateRecorder.CONTEXT_COMPRESSION_STATE_TYPE);
+    }
+
+    private static ContextProcessorStateRecorder.ContextCompressionState completedState(
+            ContextProcessorStateRecorder recorder) {
+        return recorder.buildState(new ContextProcessorStateInput(
+                "op-stream", "completed", "active_compress", "passive", null,
+                "processor_completed", List.of(new BaseMessage("user", "before")),
+                List.of(new BaseMessage("assistant", "summary")), 1.0d, 2.0d, null,
+                List.of(1), true, 100, "compressed context", null));
+    }
+
+    @Test
     void loadHistoryAndRecordRespectHistoryLimit() {
         ContextProcessorStateRecorder recorder = new ContextProcessorStateRecorder(
                 "session-a", "ctx-a", () -> null, null, 2, null);
@@ -157,6 +241,22 @@ class ContextProcessorStateRecorderTest {
         )));
 
         assertThat(recorder.history()).extracting(item -> item.get("operation_id")).containsExactly("old-3", "new");
+    }
+
+    static final class LegacyWriteStreamSession {
+        private final List<OutputSchema> outputs = new ArrayList<>();
+
+        public void writeStream(OutputSchema output) {
+            outputs.add(output);
+        }
+    }
+
+    static final class LegacySnakeCaseSession {
+        private final List<OutputSchema> outputs = new ArrayList<>();
+
+        public void write_stream(OutputSchema output) {
+            outputs.add(output);
+        }
     }
 
     /**

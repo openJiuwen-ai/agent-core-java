@@ -208,6 +208,20 @@ class SentenceSplitterMissingTest {
     }
 
     @Test
+    void detectChineseShortAsciiTextIsEnglish() {
+        assertEquals("en", SentenceSplitter.detectChinese("abcdef123"));
+        assertEquals("en", SentenceSplitter.detectChinese("Hello AI"));
+        assertEquals("en", SentenceSplitter.detectChinese("abc"));
+        assertEquals("en", SentenceSplitter.detectChinese("12345"));
+    }
+
+    @Test
+    void detectChineseShortTextWithChineseIsChinese() {
+        assertEquals("zh", SentenceSplitter.detectChinese("abcdefgh\u4E2D"));
+        assertEquals("zh", SentenceSplitter.detectChinese("\u4E2D"));
+    }
+
+    @Test
     void detectChineseMostlyChineseTextIsChinese() {
         String text = "\u8FD9\u662F\u4E2D\u6587\u53E5\u5B50\u3002"
                 + "\u5B83\u5E94\u8BE5\u88AB\u68C0\u6D4B\u4E3A\u4E2D\u6587\u3002";

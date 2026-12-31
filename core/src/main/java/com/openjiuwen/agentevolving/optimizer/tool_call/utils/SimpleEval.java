@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 
 /**
  * Improved evaluation wrapper for tool optimization.
@@ -323,8 +324,22 @@ Respond with only a number between 0 and 100. Do not include explainations.
             Class<?> ritsClass = Class.forName(
                     "com.openjiuwen.agentevolving.optimizer.tool_call.utils.RitsUtils"
             );
-            Method method = ritsClass.getMethod("getRitsResponse", String.class, String.class, String.class);
-            return String.valueOf(method.invoke(null, modelId, prompt, stringValue(config.get("llm_api_key"))));
+            Method method = ritsClass.getMethod(
+                    "getRitsResponse",
+                    String.class,
+                    String.class,
+                    String.class,
+                    Function.class,
+                    boolean.class,
+                    Map.class
+            );
+            Map<String, Object> kwargs = new LinkedHashMap<>();
+            Object reasoningEffort = config.get("reasoning_effort");
+            if (reasoningEffort != null) {
+                kwargs.put("reasoning_effort", reasoningEffort);
+            }
+            return String.valueOf(method.invoke(
+                    null, modelId, prompt, stringValue(config.get("llm_api_key")), null, false, kwargs));
         } catch (ClassNotFoundException exception) {
             throw new IllegalStateException("RitsUtils dependency is unavailable", exception);
         } catch (InvocationTargetException exception) {

@@ -74,12 +74,35 @@ public class DeepSeekModelClient extends BaseModelClient {
      */
     protected static List<Map<String, Object>> convertMessagesToDict(Object messages) {
         List<Map<String, Object>> newMessages = BaseModelClient.convertMessagesToDict(messages);
+        return applyDeepSeekReasoningDefaults(newMessages);
+    }
+
+    /**
+     * Convert messages honoring the client config's history-reasoning switch, then apply
+     * the DeepSeek-required empty reasoning field for assistant messages.
+     *
+     * @param messages string, list of messages, or list of maps
+     * @param config client configuration controlling the history reasoning echo, nullable
+     * @return converted message maps
+     */
+    protected List<Map<String, Object>> convertMessagesToDictWithConfig(
+            Object messages, ModelClientConfig config) {
+        List<Map<String, Object>> newMessages = BaseModelClient.convertMessagesToDict(messages, config);
+        return applyDeepSeekReasoningDefaults(newMessages);
+    }
+
+    private static List<Map<String, Object>> applyDeepSeekReasoningDefaults(
+            List<Map<String, Object>> newMessages) {
         for (Map<String, Object> message : newMessages) {
             if ("assistant".equals(message.get("role")) && !message.containsKey("reasoning_content")) {
                 message.put("reasoning_content", "");
             }
         }
         return newMessages;
+    }
+
+    private List<Map<String, Object>> convertMessagesToDictWithClientConfig(Object messages) {
+        return convertMessagesToDictWithConfig(messages, modelClientConfig);
     }
 
     @Override
@@ -94,7 +117,7 @@ public class DeepSeekModelClient extends BaseModelClient {
             boolean stream,
             Map<String, Object> kwargs) {
         return super.buildRequestParams(
-                convertMessagesToDict(messages),
+                convertMessagesToDictWithClientConfig(messages),
                 tools,
                 temperature,
                 topP,
@@ -117,7 +140,7 @@ public class DeepSeekModelClient extends BaseModelClient {
                                    Float timeout,
                                    Map<String, Object> kwargs) {
         return openAiDelegate().invoke(
-                convertMessagesToDict(messages),
+                convertMessagesToDictWithClientConfig(messages),
                 tools,
                 temperature,
                 topP,
@@ -141,7 +164,7 @@ public class DeepSeekModelClient extends BaseModelClient {
                                                   Float timeout,
                                                   Map<String, Object> kwargs) {
         return openAiDelegate().stream(
-                convertMessagesToDict(messages),
+                convertMessagesToDictWithClientConfig(messages),
                 tools,
                 temperature,
                 topP,

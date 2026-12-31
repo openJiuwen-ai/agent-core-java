@@ -79,6 +79,7 @@ public final class HarnessFactory {
         ensureCardIdentity(effectiveCard);
         String ownerToken = newOwnerToken(effectiveCard);
         AtomicReference<DeepAgentConfig> enrichedConfig = new AtomicReference<>();
+        AtomicReference<DeepAgent> candidate = new AtomicReference<>();
         IsolatedActions.IsolatedOutcome<DeepAgent> outcome = IsolatedActions.callIsolated(() -> {
             DeepAgentConfig effectiveConfig = enrichConfig(effectiveCard, config, workspace, ownerToken);
             enrichedConfig.set(effectiveConfig);
@@ -89,20 +90,25 @@ public final class HarnessFactory {
             Workspace effectiveWorkspace = resolveWorkspace(effectiveConfig, workspace);
             registerToolInstances(effectiveConfig.getTools(), ownerToken);
             DeepAgent agent = new DeepAgent(effectiveCard, effectiveConfig, effectiveWorkspace, ownerToken);
+            candidate.set(agent);
             injectKvStore(agent, effectiveConfig);
             // Register tools/rails eagerly so getTools()/getRails() work before first invoke.
             agent.ensureInitialized();
             return agent;
         });
         if (outcome.hasFailure()) {
-            // The creation claimed global entries under ownerToken (the
-            // default sys_operation, the configured tool instances); a
-            // creation that ends without delivering the agent must release
-            // those claims or they stay pinned in the ownership registry
-            // forever. Releasing a never-made claim is a no-op, so this
-            // covers a failure at any step.
-            releaseOwnershipClaims(effectiveCard, enrichedConfig.get(), ownerToken);
             Throwable failure = outcome.failure();
+            DeepAgent failedAgent = candidate.get();
+            if (failedAgent != null) {
+                // The candidate tracks tools dynamically registered during Rail initialization.
+                IsolatedActions.runIsolated(failedAgent::close).ifPresent(cleanup -> {
+                    if (cleanup != failure) {
+                        failure.addSuppressed(cleanup);
+                    }
+                });
+            }
+            // Configured tools and sys_operation can be claimed before a candidate exists.
+            releaseOwnershipClaims(effectiveCard, enrichedConfig.get(), ownerToken);
             if (failure instanceof Error error) {
                 throw error;
             }
@@ -279,6 +285,9 @@ public final class HarnessFactory {
         return baseConfigBuilder(source, parts)
                 .extraPromptSections(new ArrayList<>(
                         source.getExtraPromptSections() != null ? source.getExtraPromptSections() : List.of()))
+                .skillSandbox(source.getSkillSandbox())
+                .remoteSkillRepositories(source.getRemoteSkillRepositories() == null
+                        ? List.of() : List.copyOf(source.getRemoteSkillRepositories()))
                 .skillDirectories(new ArrayList<>(
                         source.getSkillDirectories() != null ? source.getSkillDirectories() : List.of()))
                 .skillMode(source.getSkillMode())
@@ -502,7 +511,11 @@ public final class HarnessFactory {
                 .isTaskLoopEnabled(source.isEnableTaskLoop())
                 .tools(new ArrayList<>(tools))
                 .rails(subagentRails)
+                .remoteSkillRepositories(source.getRemoteSkillRepositories() == null
+                        ? List.of() : List.copyOf(source.getRemoteSkillRepositories()))
+                .skillSandbox(source.getSkillSandbox())
                 .mcps(new ArrayList<>(source.getMcps() != null ? source.getMcps() : List.of()))
+                .skillMode(source.getSkillMode())
                 .skillDirectories(new ArrayList<>(
                         source.getSkillDirectories() != null ? source.getSkillDirectories() : List.of()))
                 .skills(new ArrayList<>(source.getSkills() != null ? source.getSkills() : List.of()))
@@ -563,7 +576,8 @@ public final class HarnessFactory {
      * @since 0.1.7
      */
     private static boolean hasConfiguredSkills(DeepAgentConfig source) {
-        return (source.getSkillDirectories() != null && !source.getSkillDirectories().isEmpty())
+        return (source.getRemoteSkillRepositories() != null && !source.getRemoteSkillRepositories().isEmpty())
+                || (source.getSkillDirectories() != null && !source.getSkillDirectories().isEmpty())
                 || (source.getSkills() != null && !source.getSkills().isEmpty());
     }
 

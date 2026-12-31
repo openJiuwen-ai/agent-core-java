@@ -96,6 +96,19 @@ class WorktreeCompatibilityTest {
     }
 
     @Test
+    void worktreeManagerShouldRejectSlugsThatAreNotValidGitBranchNames() {
+        WorktreeManager manager = new WorktreeManager(WorktreeConfig.builder().build(), List.of());
+        for (String slug : new String[]{"release..1", "feature.lock", "trailing."}) {
+            assertThatThrownBy(() -> manager.enter(slug, tempDir.toString(), "member1", "teamA"))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("git branch name");
+            assertThatThrownBy(() -> manager.createAgentWorktree(slug, tempDir.toString()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("git branch name");
+        }
+    }
+
+    @Test
     void worktreeRailShouldDispatchAllPythonLifecycleHooksAndReturnLastNonNull() {
         WorktreeSession session = WorktreeSession.builder().originalCwd("/repo").worktreePath("/repo/.worktrees/member")
                 .worktreeName("member").build();

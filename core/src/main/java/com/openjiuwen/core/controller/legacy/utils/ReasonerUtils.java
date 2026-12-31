@@ -79,7 +79,7 @@ public final class ReasonerUtils {
     }
 
     static Model createModel(String modelId, ModelConfig modelConfig, BaseModelInfo modelInfo) {
-        ModelClientConfig modelClientConfig = ModelClientConfig.builder()
+        ModelClientConfig.Builder clientBuilder = ModelClientConfig.builder()
                 .clientId(modelId)
                 .clientProvider(modelConfig.getModelProvider())
                 .apiKey(modelInfo.getApiKey())
@@ -89,17 +89,56 @@ public final class ReasonerUtils {
                 .sslCert(null)
                 .customHeaders(modelInfo.getCustomHeaders() == null
                         ? new LinkedHashMap<>()
-                        : new LinkedHashMap<>(modelInfo.getCustomHeaders()))
-                .build();
+                        : new LinkedHashMap<>(modelInfo.getCustomHeaders()));
+        Map<String, Object> requestExtraFields = modelInfo.getExtraFields() == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(modelInfo.getExtraFields());
+        applyHistoryReasoningSwitch(clientBuilder, requestExtraFields);
         ModelRequestConfig modelRequestConfig = ModelRequestConfig.builder()
                 .modelName(modelInfo.getModelName())
                 .temperature(modelInfo.getTemperature())
                 .topP(modelInfo.getTopP())
-                .extraFields(modelInfo.getExtraFields() == null
-                        ? new LinkedHashMap<>()
-                        : new LinkedHashMap<>(modelInfo.getExtraFields()))
+                .extraFields(requestExtraFields)
                 .build();
-        return new Model(modelClientConfig, modelRequestConfig);
+        return new Model(clientBuilder.build(), modelRequestConfig);
+    }
+
+    /**
+     * Moves the history reasoning content switch from BaseModelInfo extra fields to the
+     * client configuration, so the switch controls message conversion instead of leaking
+     * into the outgoing request parameters.
+     *
+     * @param clientBuilder client configuration builder to update
+     * @param requestExtraFields mutable extra fields map from BaseModelInfo
+     */
+    private static void applyHistoryReasoningSwitch(
+            ModelClientConfig.Builder clientBuilder, Map<String, Object> requestExtraFields) {
+        Object excludeHistoryReasoning = requestExtraFields.remove(
+                ModelClientConfig.EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT);
+        Object camelExcludeHistoryReasoning = requestExtraFields.remove("excludeHistoryReasoningContent");
+        Object includeHistoryReasoning = requestExtraFields.remove("include_history_reasoning_content");
+        Object camelIncludeHistoryReasoning = requestExtraFields.remove("includeHistoryReasoningContent");
+        boolean hasExcludeTruthy = isTruthySwitch(excludeHistoryReasoning)
+                || isTruthySwitch(camelExcludeHistoryReasoning);
+        boolean hasIncludeFalse = isExplicitFalse(includeHistoryReasoning)
+                || isExplicitFalse(camelIncludeHistoryReasoning);
+        if (hasExcludeTruthy || hasIncludeFalse) {
+            clientBuilder.excludeHistoryReasoningContent(true);
+        }
+    }
+
+    private static boolean isTruthySwitch(Object value) {
+        if (value instanceof Boolean isBoolValue) {
+            return isBoolValue;
+        }
+        return value != null && Boolean.parseBoolean(String.valueOf(value));
+    }
+
+    private static boolean isExplicitFalse(Object value) {
+        if (value instanceof Boolean isBoolValue) {
+            return !isBoolValue;
+        }
+        return value != null && "false".equalsIgnoreCase(String.valueOf(value));
     }
 
     /**

@@ -15,6 +15,7 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import lombok.AccessLevel;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
@@ -43,6 +44,13 @@ public class ModelClientConfig {
      * legacy-timeout explicitness checks also compare against this value.
      */
     public static final double DEFAULT_TIMEOUT_SECONDS = 60.0;
+
+    /**
+     * Extra-field key accepted via {@link #setExtraField} that maps to
+     * {@code excludeHistoryReasoningContent}, so key-value configuration sources can
+     * enable the switch without code changes.
+     */
+    public static final String EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT = "exclude_history_reasoning_content";
 
     private static final Set<String> DEFERRED_PARITY_PROVIDERS = Set.of(
             "qwen",
@@ -84,6 +92,18 @@ public class ModelClientConfig {
     @JsonIgnore
     private int maxRetries = 2;
 
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private boolean isMaxRetriesExplicit;
+
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private boolean isRetryOnRateLimitExplicit;
+
+    @JsonIgnore
+    @EqualsAndHashCode.Exclude
+    private boolean isRetryOnTemporaryExplicit;
+
     @JsonProperty("retry_on_rate_limit")
     private boolean isRetryOnRateLimit = true;
 
@@ -92,6 +112,26 @@ public class ModelClientConfig {
 
     @JsonProperty("verify_ssl")
     private boolean verifySsl = true;
+
+    /**
+     * Whether to exclude the {@code reasoning_content} of history assistant messages from
+     * outgoing model requests. Default {@code false} keeps the legacy behavior of echoing
+     * stored chain-of-thought back to the model on every tool-calling turn.
+     */
+    @JsonProperty("exclude_history_reasoning_content")
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private boolean isExcludeHistoryReasoningContent;
+
+    /**
+     * Alias switch with the reversed polarity of {@code isExcludeHistoryReasoningContent}:
+     * {@code include_history_reasoning_content=false} excludes history reasoning content.
+     * Explicit {@code true} on either switch wins over a default {@code false} on the other.
+     */
+    @JsonProperty("include_history_reasoning_content")
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private Boolean isIncludeHistoryReasoningContent;
 
     @JsonProperty("ssl_cert")
     private String sslCert;
@@ -114,6 +154,7 @@ public class ModelClientConfig {
         this.timeout = validatePositiveTimeout(timeout);
         this.isTimeoutExplicit = isNonDefaultLegacyTimeout(timeout);
         this.maxRetries = validateMaxRetries(maxRetries);
+        this.isMaxRetriesExplicit = true;
         this.verifySsl = verifySsl;
         this.sslCert = sslCert;
         this.customHeaders = customHeaders;
@@ -244,6 +285,47 @@ public class ModelClientConfig {
     @JsonProperty("max_retries")
     public void setMaxRetries(int maxRetries) {
         this.maxRetries = validateMaxRetries(maxRetries);
+        this.isMaxRetriesExplicit = true;
+    }
+
+    /**
+     * Indicates whether the retry count was explicitly configured.
+     *
+     * @return true when the setting was explicitly declared
+     */
+    @JsonIgnore
+    public boolean isMaxRetriesExplicit() {
+        return isMaxRetriesExplicit;
+    }
+
+    public void setRetryOnRateLimit(boolean isRetryOnRateLimit) {
+        this.isRetryOnRateLimit = isRetryOnRateLimit;
+        this.isRetryOnRateLimitExplicit = true;
+    }
+
+    /**
+     * Indicates whether rate-limit retry was explicitly configured.
+     *
+     * @return true when the switch was explicitly declared
+     */
+    @JsonIgnore
+    public boolean isRetryOnRateLimitExplicit() {
+        return isRetryOnRateLimitExplicit;
+    }
+
+    public void setRetryOnTemporary(boolean isRetryOnTemporary) {
+        this.isRetryOnTemporary = isRetryOnTemporary;
+        this.isRetryOnTemporaryExplicit = true;
+    }
+
+    /**
+     * Indicates whether temporary-failure retry was explicitly configured.
+     *
+     * @return true when the switch was explicitly declared
+     */
+    @JsonIgnore
+    public boolean isRetryOnTemporaryExplicit() {
+        return isRetryOnTemporaryExplicit;
     }
 
     /**
@@ -259,6 +341,60 @@ public class ModelClientConfig {
             throw new IllegalArgumentException("maxRetries must be >= 0, got: " + retries);
         }
         return retries;
+    }
+
+    /**
+     * Sets whether history assistant {@code reasoning_content} is excluded from outgoing
+     * requests.
+     *
+     * @param isExcludeHistoryReasoningContent true to stop echoing stored chain-of-thought
+     */
+    @JsonProperty("exclude_history_reasoning_content")
+    public void setExcludeHistoryReasoningContent(boolean isExcludeHistoryReasoningContent) {
+        this.isExcludeHistoryReasoningContent = isExcludeHistoryReasoningContent;
+    }
+
+    /**
+     * Alias setter for {@code include_history_reasoning_content=false}, mirroring the
+     * natural "keep reasoning unless told otherwise" polarity.
+     *
+     * @param isIncludeHistoryReasoningContent false to exclude history reasoning content
+     */
+    @JsonProperty("include_history_reasoning_content")
+    public void setIncludeHistoryReasoningContent(Boolean isIncludeHistoryReasoningContent) {
+        this.isIncludeHistoryReasoningContent = isIncludeHistoryReasoningContent;
+    }
+
+    /**
+     * Raw value of the {@code exclude_history_reasoning_content} switch.
+     *
+     * @return raw switch value without the include-alias applied
+     */
+    @JsonProperty("exclude_history_reasoning_content")
+    public boolean isExcludeHistoryReasoningContent() {
+        return isExcludeHistoryReasoningContent;
+    }
+
+    /**
+     * Alias switch value, or null when the alias was not configured.
+     *
+     * @return raw include-alias value, nullable
+     */
+    @JsonProperty("include_history_reasoning_content")
+    public Boolean getIncludeHistoryReasoningContent() {
+        return isIncludeHistoryReasoningContent;
+    }
+
+    /**
+     * Whether history assistant {@code reasoning_content} should be excluded from outgoing
+     * requests. An explicit {@code include_history_reasoning_content=false} also enables
+     * the exclusion.
+     *
+     * @return true when history reasoning content must not be echoed back
+     */
+    @JsonIgnore
+    public boolean shouldExcludeHistoryReasoningContent() {
+        return isExcludeHistoryReasoningContent || Boolean.FALSE.equals(isIncludeHistoryReasoningContent);
     }
 
     public boolean isVerifySsl() {
@@ -349,10 +485,21 @@ public class ModelClientConfig {
 
     @JsonAnySetter
     public void setExtraField(String key, Object value) {
+        if (EXTRA_EXCLUDE_HISTORY_REASONING_CONTENT.equals(key)) {
+            this.isExcludeHistoryReasoningContent = isTruthySwitch(value);
+            return;
+        }
         if (extraFields == null) {
             extraFields = new LinkedHashMap<>();
         }
         extraFields.put(key, value);
+    }
+
+    private static boolean isTruthySwitch(Object value) {
+        if (value instanceof Boolean isBoolValue) {
+            return isBoolValue;
+        }
+        return value != null && Boolean.parseBoolean(String.valueOf(value));
     }
 
     public static class ModelClientConfigBuilder {
@@ -364,10 +511,14 @@ public class ModelClientConfig {
         private Double connectTimeoutSeconds;
         private Double streamIdleSeconds;
         private boolean isTimeoutExplicit;
+        private boolean isMaxRetriesExplicit;
+        private boolean isRetryOnRateLimitExplicit;
+        private boolean isRetryOnTemporaryExplicit;
         private int maxRetries = 2;
         private boolean isRetryOnRateLimit = true;
         private boolean isRetryOnTemporary = true;
         private boolean verifySsl = true;
+        private boolean isExcludeHistoryReasoningContent;
         private String sslCert;
         private Map<String, Object> customHeaders = new LinkedHashMap<>();
         private ModelHttpVersion httpVersion;
@@ -440,6 +591,7 @@ public class ModelClientConfig {
          */
         public ModelClientConfigBuilder maxRetries(int maxRetries) {
             this.maxRetries = validateMaxRetries(maxRetries);
+            this.isMaxRetriesExplicit = true;
             return this;
         }
 
@@ -452,6 +604,7 @@ public class ModelClientConfig {
          */
         public ModelClientConfigBuilder retryOnRateLimit(boolean isRetryOnRateLimit) {
             this.isRetryOnRateLimit = isRetryOnRateLimit;
+            this.isRetryOnRateLimitExplicit = true;
             return this;
         }
 
@@ -464,11 +617,24 @@ public class ModelClientConfig {
          */
         public ModelClientConfigBuilder retryOnTemporary(boolean isRetryOnTemporary) {
             this.isRetryOnTemporary = isRetryOnTemporary;
+            this.isRetryOnTemporaryExplicit = true;
             return this;
         }
 
         public ModelClientConfigBuilder verifySsl(boolean verifySsl) {
             this.verifySsl = verifySsl;
+            return this;
+        }
+
+        /**
+         * Sets whether history assistant {@code reasoning_content} is excluded from
+         * outgoing model requests.
+         *
+         * @param isExcludeHistoryReasoningContent true to stop echoing stored reasoning
+         * @return this builder
+         */
+        public ModelClientConfigBuilder excludeHistoryReasoningContent(boolean isExcludeHistoryReasoningContent) {
+            this.isExcludeHistoryReasoningContent = isExcludeHistoryReasoningContent;
             return this;
         }
 
@@ -519,9 +685,13 @@ public class ModelClientConfig {
                     : validateStreamIdleSeconds(streamIdleSeconds);
             config.isTimeoutExplicit = isTimeoutExplicit;
             config.maxRetries = validateMaxRetries(maxRetries);
+            config.isMaxRetriesExplicit = isMaxRetriesExplicit;
             config.isRetryOnRateLimit = isRetryOnRateLimit;
             config.isRetryOnTemporary = isRetryOnTemporary;
+            config.isRetryOnRateLimitExplicit = isRetryOnRateLimitExplicit;
+            config.isRetryOnTemporaryExplicit = isRetryOnTemporaryExplicit;
             config.verifySsl = verifySsl;
+            config.isExcludeHistoryReasoningContent = isExcludeHistoryReasoningContent;
             config.sslCert = sslCert;
             config.customHeaders = customHeaders == null ? null : new LinkedHashMap<>(customHeaders);
             config.httpVersion = httpVersion;

@@ -20,7 +20,6 @@ import java.util.Map;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class AgentCard extends BaseCard {
-
     @JsonProperty("input_params")
     private Object inputParams;
 

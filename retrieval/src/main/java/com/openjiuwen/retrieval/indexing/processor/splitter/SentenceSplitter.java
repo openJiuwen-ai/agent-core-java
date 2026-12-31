@@ -8,6 +8,7 @@ import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.logging.LoggerProtocol;
 
 import java.lang.reflect.Array;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -131,7 +132,9 @@ public class SentenceSplitter extends Splitter {
             return "en";
         }
         int totalChars = text.codePointCount(0, text.length());
-        int thresholdValue = (int) (threshold * totalChars);
+        int thresholdValue = Math.max(1, BigDecimal.valueOf(threshold)
+                .multiply(BigDecimal.valueOf(totalChars))
+                .intValue());
         int chineseCount = 0;
         for (int offset = 0; offset < text.length(); ) {
             int codePoint = text.codePointAt(offset);

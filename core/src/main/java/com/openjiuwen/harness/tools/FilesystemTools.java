@@ -6,20 +6,47 @@ package com.openjiuwen.harness.tools;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.openjiuwen.core.sysop.BaseFsOperation;
+import com.openjiuwen.core.sysop.OperationMode;
+import com.openjiuwen.core.sysop.SysOperation;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
 
 /**
  * Local filesystem tool helpers and lightweight tool facades.
@@ -30,6 +57,7 @@ import java.util.stream.Stream;
  */
 public final class FilesystemTools {
     public static final int MAX_HISTORY_PER_FILE = 100;
+    private static final Logger LOGGER = LoggerFactory.getLogger(FilesystemTools.class);
     private static final Object HISTORY_LOCK = new Object();
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final TypeReference<LinkedHashMap<String, List<LinkedHashMap<String, Object>>>> HISTORY_TYPE =
@@ -224,19 +252,50 @@ public final class FilesystemTools {
 
     /**
      * Mirrors Python's read_file tool in {@code openjiuwen/harness/tools/filesystem.py}.
+     *
+     * <p>Image files follow Python's {@code ReadFileTool._read_image}: the tool result
+     * text carries metadata only, while the image travels in {@code data.multimodal} as
+     * a {@code data:image/...;base64} URI that {@code ReActAgent} injects into the next
+     * model request (see {@code AbilityManager.buildToolMessageContent} for the
+     * no-duplicate contract).</p>
      */
     public static class ReadFileTool extends AbstractHarnessTool {
+        /** Extensions dispatched to the image branch; mirrors Python's _IMAGE_EXTENSIONS. */
+        private static final Set<String> IMAGE_EXTENSIONS = Set.of(
+                "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff");
+
+        /** Tier-1 cap on the longest edge, matching Python's 1536x1536 thumbnail. */
+        private static final int MAX_IMAGE_DIMENSION = 1536;
+
+        /** Token budget for the base64 payload; mirrors Python's MAX_TOKENS = 25_000. */
+        private static final int MAX_IMAGE_TOKENS = 25_000;
+
         private final String workspaceRoot;
         private final boolean enableImageMultimodal;
+
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public ReadFileTool(String workspaceRoot) {
             this(workspaceRoot, true);
         }
 
         public ReadFileTool(String workspaceRoot, boolean enableImageMultimodal) {
+            this(workspaceRoot, enableImageMultimodal, () -> null);
+        }
+
+        /**
+         * Reads from the active skill sandbox when available.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param isImageMultimodalEnabled whether to attach image inputs
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public ReadFileTool(String workspaceRoot, boolean isImageMultimodalEnabled,
+                            java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("read_file", "ReadFileTool", "Read a UTF-8 file from the workspace."));
             this.workspaceRoot = workspaceRoot;
-            this.enableImageMultimodal = enableImageMultimodal;
+            this.enableImageMultimodal = isImageMultimodalEnabled;
+            this.sandbox = sandbox;
         }
 
         public boolean isEnableImageMultimodal() {
@@ -245,9 +304,363 @@ public final class FilesystemTools {
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
-            Path path = resolveWorkspacePath(workspaceRoot, requiredString(inputs, "file_path"));
+            String requested = requiredString(inputs, "file_path");
+            try {
+                var target = sandbox.get();
+                if (target != null) {
+                    return readSandboxFile(target, requested);
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException | IOException failure) {
+                return ToolOutput.failure("Sandbox read failed: " + requested + " (" + failure + ")");
+            }
+            Path path = resolveWorkspacePath(workspaceRoot, requested);
+            String extension = fileExtension(path);
+            if (IMAGE_EXTENSIONS.contains(extension)) {
+                return readImage(path, extension);
+            }
             String content = Files.readString(path, StandardCharsets.UTF_8);
             return ToolOutput.success(Map.of("file_path", path.toString(), "content", content));
+        }
+
+        private Object readSandboxFile(SysOperation target, String requested) throws IOException {
+            var fs = target.fs();
+            if (fs == null || fs.getMode() != OperationMode.SANDBOX) {
+                return ToolOutput.failure("Sandbox filesystem is unavailable");
+            }
+            String extension = fileExtension(Path.of(requested));
+            boolean isImage = IMAGE_EXTENSIONS.contains(extension);
+            var mode = isImage ? BaseFsOperation.FileMode.BYTES
+                    : BaseFsOperation.FileMode.TEXT;
+            var result = fs.readFile(requested, mode, null, null, null, null, 0, null).join();
+            if (result == null || result.getCode() != 0 || result.getData() == null
+                    || result.getData().getContent() == null) {
+                return ToolOutput.failure("Sandbox read failed: " + requested);
+            }
+            Object content = result.getData().getContent();
+            if (isImage) {
+                if (content instanceof byte[] bytes) {
+                    return renderImage(Path.of(requested), extension, bytes);
+                }
+                if (content instanceof String encoded) {
+                    return renderImage(Path.of(requested), extension, Base64.getDecoder().decode(encoded));
+                }
+                return ToolOutput.failure("Unexpected sandbox image content: " + requested);
+            }
+            return ToolOutput.success(Map.of("file_path", requested, "content", content));
+        }
+
+        /**
+         * Mirrors Python's {@code ReadFileTool._read_image}: shrink within the token
+         * budget, then return metadata plus a {@code data.multimodal} item for
+         * {@code ReActAgent} to inject. The image bytes never enter the tool text.
+         *
+         * <p>Decoding is best-effort, matching Python's Pillow fallback: when no decoder
+         * is available (for example JDK ImageIO ships no WebP plugin) or decoding fails,
+         * the raw file bytes are transmitted and the MIME type is inferred from the file
+         * extension instead of failing the whole tool call.</p>
+         *
+         * @param path image file path inside the workspace
+         * @param extension lower-case file extension used as the format fallback
+         * @return a successful tool output carrying metadata and the multimodal item;
+         *     when native image multimodal is disabled the metadata is still returned
+         *     with an empty multimodal list and a hint to use a vision tool
+         * @throws IOException when the file cannot be read
+         */
+        private Object readImage(Path path, String extension) throws IOException {
+            return renderImage(path, extension, Files.readAllBytes(path));
+        }
+
+        private Object renderImage(Path path, String extension, byte[] raw) throws IOException {
+            if (raw.length == 0) {
+                // 对齐 Python：空文件才是真正的错误，解码失败一律退回原始字节。
+                return ToolOutput.failure("Image file is empty: " + path);
+            }
+            Optional<DecodedImage> decoded = decodeImage(raw, path);
+            // 解码成功以真实格式为准，失败才按扩展名兜底（如 JDK 无 WebP 解码器时的 webp）。
+            String imageType = decoded.map(DecodedImage::formatName).orElseGet(() -> sourceFormat(extension));
+            EncodedImage encoded = decoded.map(value -> shrinkImage(value.image(), raw, imageType))
+                    .orElseGet(() -> new EncodedImage(raw, imageType));
+            List<String> parts = imageMetadata(path, raw, encoded);
+            decoded.map(value -> value.image().getWidth() + "x" + value.image().getHeight())
+                    .ifPresent(dimensions -> parts.add("dimensions: " + dimensions));
+            return buildImageOutput(path, encoded, parts);
+        }
+
+        /**
+         * Decodes the first frame and reports the format detected from the byte stream,
+         * mirroring how Python prefers {@code PIL.Image.format} over the file extension.
+         *
+         * @param raw image bytes read from the workspace file
+         * @param path workspace path used for debug logging only
+         * @return the decoded image with its normalized format name, or an empty optional
+         *     when no decoder accepts the bytes or decoding fails
+         */
+        private static Optional<DecodedImage> decodeImage(byte[] raw, Path path) {
+            try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(raw))) {
+                if (input == null) {
+                    return Optional.empty();
+                }
+                Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+                if (!readers.hasNext()) {
+                    return Optional.empty();
+                }
+                ImageReader reader = readers.next();
+                try {
+                    reader.setInput(input, true, true);
+                    Optional<String> formatName = normalizeFormatName(reader.getFormatName());
+                    if (formatName.isEmpty()) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(new DecodedImage(reader.read(0), formatName.get()));
+                } finally {
+                    reader.dispose();
+                }
+            } catch (IOException | RuntimeException exception) {
+                // 对齐 Python：解码失败只记录调试日志，仍退回原始字节，不判整个工具调用失败。
+                LOGGER.debug("Failed to parse image metadata ({}): {}", path, exception.toString());
+                return Optional.empty();
+            }
+        }
+
+        /**
+         * Shrinks the decoded image within the token budget, mirroring Python's Tier 1/2/3
+         * degradation: same-format resize first, then JPEG compression only while over budget.
+         *
+         * @param source decoded source image
+         * @param raw original file bytes kept when re-encoding does not make the payload smaller
+         * @param imageType decoded format name used for the Tier 1 re-encode
+         * @return the encoded payload, or the original bytes when no tier produces a smaller result
+         */
+        private static EncodedImage shrinkImage(BufferedImage source, byte[] raw, String imageType) {
+            EncodedImage encoded = new EncodedImage(raw, imageType);
+            // Tier 1：按解码出的真实格式做尺寸归一化。重编码没有变小就保留原始字节，避免二次有损和体积膨胀。
+            Optional<EncodedImage> tier1 = tryEncodeImage(source, MAX_IMAGE_DIMENSION, imageType, 0.75f);
+            if (tier1.isPresent() && tier1.get().bytes().length < raw.length) {
+                encoded = tier1.get();
+            }
+            if (estimateImageTokens(encoded.bytes()) <= MAX_IMAGE_TOKENS) {
+                return encoded;
+            }
+            // Tier 2/3：仍超预算才继续压缩，且只有压进预算才采纳（对齐 Python 的降级条件）。
+            Optional<EncodedImage> compressed = tryEncodeImage(source, 800, "jpeg", 0.4f);
+            if (compressed.isPresent() && estimateImageTokens(compressed.get().bytes()) <= MAX_IMAGE_TOKENS) {
+                return compressed.get();
+            }
+            return tryEncodeImage(source, 400, "jpeg", 0.2f).orElse(encoded);
+        }
+
+        /**
+         * Builds the metadata lines shared by the multimodal and disabled branches.
+         *
+         * @param path workspace path of the image file
+         * @param raw original file bytes
+         * @param encoded payload that will be transmitted
+         * @return mutable metadata lines in the same order as Python's {@code parts}
+         */
+        private static List<String> imageMetadata(Path path, byte[] raw, EncodedImage encoded) {
+            List<String> parts = new ArrayList<>();
+            parts.add("Image file read: " + path);
+            parts.add("format: " + encoded.formatName());
+            parts.add("size_bytes: " + raw.length);
+            parts.add("transmitted_size_bytes: " + encoded.bytes().length);
+            return parts;
+        }
+
+        /**
+         * Builds the tool output, honoring the native image multimodal switch.
+         *
+         * @param path workspace path of the image file
+         * @param encoded payload that will be transmitted
+         * @param parts metadata lines already collected for the content field
+         * @return a successful tool output with an empty multimodal list when disabled,
+         *     or with the {@code data:} URL item when enabled
+         */
+        private Object buildImageOutput(Path path, EncodedImage encoded, List<String> parts) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("file_path", path.toString());
+            if (!enableImageMultimodal) {
+                // 对齐 Python：多模态关闭仍返回成功，让模型拿到元数据并被引导改用视觉工具。
+                parts.add("Image bytes are not attached because read_file native image multimodal input is disabled.");
+                parts.add("If a vision tool is configured, call image_ocr or visual_question_answering "
+                        + "with this file path.");
+                data.put("content", String.join("\n", parts));
+                data.put("multimodal", List.of());
+                return ToolOutput.success(data);
+            }
+
+            String mimeType = "image/" + encoded.formatName();
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("type", "image");
+            item.put("source", "read_file");
+            item.put("source_path", path.toString());
+            item.put("mime_type", mimeType);
+            item.put("data_url", "data:" + mimeType + ";base64,"
+                    + Base64.getEncoder().encodeToString(encoded.bytes()));
+            parts.add("Image bytes are attached as multimodal input and omitted from this tool result.");
+            data.put("content", String.join("\n", parts));
+            data.put("multimodal", List.of(item));
+            return ToolOutput.success(data);
+        }
+
+        private static long estimateImageTokens(byte[] bytes) {
+            // 对齐 Python 的 _estimate_base64_tokens：先算精确 base64 长度（3 字节 -> 4 字符），再按 8 字符约 1 token 估算。
+            long encodedLength = ((long) bytes.length + 2) / 3 * 4;
+            return Math.max(1, encodedLength / 8);
+        }
+
+        /**
+         * Encodes a resized copy of the decoded image in the given format, treating encoder
+         * failures as an absent result so callers keep the raw bytes (Python's fallback).
+         *
+         * @param source decoded source image
+         * @param maxDimension longest edge cap applied before encoding
+         * @param format target format name, for example {@code png} or {@code jpeg}
+         * @param quality JPEG compression quality, ignored by lossless formats
+         * @return the encoded image, or an empty optional when no writer is available or
+         *     the encoder rejects the image
+         */
+        private static Optional<EncodedImage> tryEncodeImage(BufferedImage source, int maxDimension, String format,
+                float quality) {
+            try {
+                return encodeImage(source, maxDimension, format, quality);
+            } catch (IOException | RuntimeException exception) {
+                // 对齐 Python：重编码失败只记录调试日志，继续使用原始字节。
+                LOGGER.debug("Failed to encode image as {}: {}", format, exception.toString());
+                return Optional.empty();
+            }
+        }
+
+        /**
+         * Encodes a resized copy in the given format.
+         *
+         * @param source decoded source image
+         * @param maxDimension longest edge cap applied before encoding
+         * @param format target format name, for example {@code png} or {@code jpeg}
+         * @param quality JPEG compression quality, ignored by lossless formats
+         * @return the encoded image, or an empty optional when ImageIO has no writer for the format
+         * @throws IOException when the encoder fails while writing the image
+         */
+        private static Optional<EncodedImage> encodeImage(BufferedImage source, int maxDimension, String format,
+                float quality) throws IOException {
+            BufferedImage scaled = scaleToFit(source, maxDimension);
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            // JPEG 需要转 RGB 并显式控制质量；其他格式按解码出的真实格式写回（如 png/gif/bmp/tiff）。
+            if ("jpeg".equals(format) || "jpg".equals(format)) {
+                writeJpeg(toRgb(scaled), buffer, quality);
+                return Optional.of(new EncodedImage(buffer.toByteArray(), "jpeg"));
+            }
+            if (!ImageIO.write(scaled, format, buffer)) {
+                return Optional.empty();
+            }
+            return Optional.of(new EncodedImage(buffer.toByteArray(), format));
+        }
+
+        private static BufferedImage scaleToFit(BufferedImage source, int maxDimension) {
+            int longest = Math.max(source.getWidth(), source.getHeight());
+            if (longest <= maxDimension) {
+                return source;
+            }
+            double ratio = (double) maxDimension / (double) longest;
+            int width = Math.max(1, (int) Math.round(source.getWidth() * ratio));
+            int height = Math.max(1, (int) Math.round(source.getHeight() * ratio));
+            // 保留源图 alpha，PNG 分支才能维持透明；JPEG 分支在 encodeImage 里再转 RGB。
+            int type = source.getColorModel().hasAlpha()
+                    ? BufferedImage.TYPE_INT_ARGB
+                    : BufferedImage.TYPE_INT_RGB;
+            BufferedImage scaled = new BufferedImage(width, height, type);
+            Graphics2D graphics = scaled.createGraphics();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                        RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                graphics.drawImage(source, 0, 0, width, height, null);
+            } finally {
+                graphics.dispose();
+            }
+            return scaled;
+        }
+
+        private static BufferedImage toRgb(BufferedImage source) {
+            if (source.getType() == BufferedImage.TYPE_INT_RGB) {
+                return source;
+            }
+            BufferedImage rgb = new BufferedImage(source.getWidth(), source.getHeight(),
+                    BufferedImage.TYPE_INT_RGB);
+            Graphics2D graphics = rgb.createGraphics();
+            try {
+                graphics.drawImage(source, 0, 0, null);
+            } finally {
+                graphics.dispose();
+            }
+            return rgb;
+        }
+
+        private static void writeJpeg(BufferedImage image, OutputStream output, float quality) throws IOException {
+            Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
+            if (!writers.hasNext()) {
+                throw new NoSuchElementException("No JPEG writer available");
+            }
+            ImageWriter writer = writers.next();
+            try (ImageOutputStream stream = ImageIO.createImageOutputStream(output)) {
+                writer.setOutput(stream);
+                ImageWriteParam params = writer.getDefaultWriteParam();
+                params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                params.setCompressionQuality(quality);
+                writer.write(null, new IIOImage(image, null, null), params);
+            } finally {
+                writer.dispose();
+            }
+        }
+
+        /**
+         * Maps a file extension to the format name used in {@code mime_type} when the
+         * bytes cannot be decoded. When decoding succeeds the format detected from the
+         * stream takes precedence, mirroring Python's {@code img.format}.
+         *
+         * @param extension lower-case file extension of the source image
+         * @return the format name reported in {@code mime_type}
+         */
+        private static String sourceFormat(String extension) {
+            return switch (extension) {
+                case "png" -> "png";
+                case "jpg", "jpeg" -> "jpeg";
+                case "tif", "tiff" -> "tiff";
+                default -> extension;
+            };
+        }
+
+        /**
+         * Normalizes a decoder-reported format name to the lower-case token used in
+         * {@code mime_type}; ImageIO may report names such as {@code JPEG}.
+         *
+         * @param formatName format name returned by the decoder, possibly {@code null}
+         * @return the normalized format name, or an empty optional when it is unknown
+         */
+        private static Optional<String> normalizeFormatName(String formatName) {
+            if (formatName == null || formatName.isBlank()) {
+                return Optional.empty();
+            }
+            String normalized = formatName.toLowerCase(Locale.ROOT);
+            return Optional.of("jpg".equals(normalized) ? "jpeg" : normalized);
+        }
+
+        private static String fileExtension(Path path) {
+            Path fileName = path.getFileName();
+            if (fileName == null) {
+                return "";
+            }
+            String name = fileName.toString();
+            int dot = name.lastIndexOf('.');
+            // No extension, hidden file (.gitignore), or trailing dot yields no extension.
+            if (dot <= 0 || dot == name.length() - 1) {
+                return "";
+            }
+            return name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        }
+
+        private record DecodedImage(BufferedImage image, String formatName) {
+        }
+
+        private record EncodedImage(byte[] bytes, String formatName) {
         }
     }
 
@@ -256,20 +669,55 @@ public final class FilesystemTools {
      */
     public static class WriteFileTool extends AbstractHarnessTool {
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public WriteFileTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Writes through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public WriteFileTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("write_file", "WriteFileTool", "Write UTF-8 content into a workspace file."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
-            Path path = resolveWorkspacePath(workspaceRoot, requiredString(inputs, "file_path"));
-            Files.createDirectories(path.getParent());
+            String requested = requiredString(inputs, "file_path");
             String content = stringValue(inputs == null ? null : inputs.get("content"));
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    return writeSandboxFile(target, requested, content);
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox write failed: " + requested + " (" + failure + ")");
+            }
+            Path path = resolveWorkspacePath(workspaceRoot, requested);
+            Files.createDirectories(path.getParent());
             Files.writeString(path, content, StandardCharsets.UTF_8);
             return ToolOutput.success(Map.of("file_path", path.toString(),
                     "bytes_written", content.getBytes(StandardCharsets.UTF_8).length));
+        }
+
+        private static Object writeSandboxFile(SysOperation target, String requested, String content) {
+            var result = SandboxFilesystemAccess.writeText(
+                    SandboxFilesystemAccess.requireFs(target), requested, content);
+            if (result == null || result.getCode() != 0) {
+                return ToolOutput.failure(sandboxWriteFailure(
+                        "Sandbox write failed: " + requested,
+                        result == null ? null : result.getMessage()));
+            }
+            int bytesWritten = result.getData() == null
+                    ? content.getBytes(StandardCharsets.UTF_8).length
+                    : result.getData().getSize();
+            return ToolOutput.success(Map.of("file_path", requested, "bytes_written", bytesWritten));
         }
     }
 
@@ -279,17 +727,38 @@ public final class FilesystemTools {
      */
     public static class EditFileTool extends AbstractHarnessTool {
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public EditFileTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Edits through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public EditFileTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("edit_file", "EditFileTool", "Replace text inside a workspace file."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
-            Path path = resolveWorkspacePath(workspaceRoot, requiredString(inputs, "file_path"));
+            String requested = requiredString(inputs, "file_path");
             String oldText = requiredString(inputs, "old_string");
             String newText = stringValue(inputs == null ? null : inputs.get("new_string"));
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    return editSandboxFile(target, requested, oldText, newText);
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox edit failed: " + requested + " (" + failure + ")");
+            }
+            Path path = resolveWorkspacePath(workspaceRoot, requested);
             String content = Files.readString(path, StandardCharsets.UTF_8);
             if (!content.contains(oldText)) {
                 return ToolOutput.failure("old_string not found");
@@ -298,6 +767,22 @@ public final class FilesystemTools {
             Files.writeString(path, updated, StandardCharsets.UTF_8);
             return ToolOutput.success(Map.of("file_path", path.toString(), "replacements", 1));
         }
+
+        private static Object editSandboxFile(SysOperation target, String requested, String oldText, String newText) {
+            var fs = SandboxFilesystemAccess.requireFs(target);
+            String content = SandboxFilesystemAccess.readText(fs, requested);
+            if (!content.contains(oldText)) {
+                return ToolOutput.failure("old_string not found");
+            }
+            String updated = content.replace(oldText, newText);
+            var writeResult = SandboxFilesystemAccess.writeText(fs, requested, updated);
+            if (writeResult == null || writeResult.getCode() != 0) {
+                return ToolOutput.failure(sandboxWriteFailure(
+                        "Sandbox edit failed: " + requested,
+                        writeResult == null ? null : writeResult.getMessage()));
+            }
+            return ToolOutput.success(Map.of("file_path", requested, "replacements", 1));
+        }
     }
 
     /**
@@ -305,15 +790,37 @@ public final class FilesystemTools {
      */
     public static class GlobTool extends AbstractHarnessTool {
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public GlobTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Searches through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public GlobTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("glob", "GlobTool", "List files under the workspace matching a glob suffix."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
             String pattern = requiredString(inputs, "pattern").replace("\\", "/");
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    List<String> matches = SandboxFilesystemAccess.search(
+                            SandboxFilesystemAccess.requireFs(target), ".", pattern);
+                    return ToolOutput.success(Map.of("matches", matches));
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox glob failed: " + pattern + " (" + failure + ")");
+            }
             String suffix = pattern.startsWith("**/*") ? pattern.substring(4) : pattern.replace("*", "");
             Path root = resolveWorkspacePath(workspaceRoot, "");
             try (Stream<Path> stream = Files.walk(root)) {
@@ -334,15 +841,39 @@ public final class FilesystemTools {
      */
     public static class ListDirTool extends AbstractHarnessTool {
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public ListDirTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Lists through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public ListDirTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("list_files", "ListDirTool", "List a workspace directory."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
-            Path path = resolveWorkspacePath(workspaceRoot, stringValue(inputs == null ? null : inputs.get("path")));
+            String requested = stringValue(inputs == null ? null : inputs.get("path"));
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    List<Map<String, Object>> entries = SandboxFilesystemAccess.listEntries(
+                            SandboxFilesystemAccess.requireFs(target),
+                            SandboxFilesystemAccess.sandboxPath(requested));
+                    return ToolOutput.success(Map.of("entries", entries));
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox list failed: " + requested + " (" + failure + ")");
+            }
+            Path path = resolveWorkspacePath(workspaceRoot, requested);
             try (Stream<Path> stream = Files.list(path)) {
                 List<Map<String, Object>> entries = stream.sorted(Comparator.comparing(Path::toString))
                         .map(entry -> {
@@ -367,14 +898,40 @@ public final class FilesystemTools {
                 List.of(".git", ".svn", ".hg", ".bzr", ".jj", ".sl");
 
         private final String workspaceRoot;
+        private final java.util.function.Supplier<SysOperation> sandbox;
 
         public GrepTool(String workspaceRoot) {
+            this(workspaceRoot, () -> null);
+        }
+
+        /**
+         * Searches through the active sandbox when the agent is in sandbox mode.
+         *
+         * @param workspaceRoot local workspace used when no sandbox is active
+         * @param sandbox supplies the active sandbox operation when configured
+         */
+        public GrepTool(String workspaceRoot, java.util.function.Supplier<SysOperation> sandbox) {
             super(toolCard("grep", "GrepTool", "Search text files in the workspace."));
             this.workspaceRoot = workspaceRoot;
+            this.sandbox = sandbox == null ? () -> null : sandbox;
         }
 
         @Override
         protected Object invokeInternal(Map<String, Object> inputs, Map<String, Object> kwargs) throws IOException {
+            String requestedPattern = requiredString(inputs, "pattern");
+            String requestedPath = stringValue(inputs == null ? null : inputs.get("path"));
+            try {
+                SysOperation target = sandbox.get();
+                if (target != null) {
+                    List<String> matches = SandboxFilesystemAccess.grep(
+                            SandboxFilesystemAccess.requireFs(target),
+                            SandboxFilesystemAccess.sandboxPath(requestedPath),
+                            Pattern.compile(requestedPattern));
+                    return ToolOutput.success(Map.of("matches", matches));
+                }
+            } catch (IllegalStateException | IllegalArgumentException | CompletionException failure) {
+                return ToolOutput.failure("Sandbox grep failed: " + requestedPattern + " (" + failure + ")");
+            }
             if (!hasRipgrep() && isWindows()) {
                 if (inputs != null && inputs.get("type") != null) {
                     return ToolOutput.failure("type filter requires ripgrep (rg) to be installed");
@@ -543,6 +1100,13 @@ public final class FilesystemTools {
         Path tmp = Path.of(historyPath.toString() + ".tmp");
         OBJECT_MAPPER.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), history);
         Files.move(tmp, historyPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private static String sandboxWriteFailure(String fallback, String message) {
+        if (message != null && !message.isBlank()) {
+            return fallback + " (" + message + ")";
+        }
+        return fallback;
     }
 
     private static boolean exists(String path) {

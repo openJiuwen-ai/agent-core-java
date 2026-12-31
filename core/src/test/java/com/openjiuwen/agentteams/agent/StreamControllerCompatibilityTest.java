@@ -17,6 +17,7 @@ import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
+import com.openjiuwen.core.singleagent.interrupt.ToolExecutionState;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptEntry;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptionState;
 
@@ -116,6 +117,26 @@ class StreamControllerCompatibilityTest {
         assertThat(controller.isValidInterruptResume(valid)).isTrue();
         assertThat(controller.isValidInterruptResume(stale)).isFalse();
         assertThat(controller.dequeueValidInterruptResume()).isSameAs(valid);
+    }
+
+    @Test
+    void interruptResume_scopedState_usesCurrentExecution() {
+        AgentSessionApi session = AgentSession.createAgentSession("sess-scoped", null, null);
+        session.withExecutionScope("execution-A");
+        ToolExecutionState.save(session, InterruptConstants.INTERRUPTION_KEY, interruptionState("call-1"));
+        StreamController controller = new StreamController(Object::new, () -> "leader", ignored -> {
+        }, ignored -> {
+        }, () -> session, null, (agent, inputs, sessionId) -> List.<Object>of().iterator(),
+                () -> MemberStatus.READY);
+        InteractiveInput valid = new InteractiveInput();
+        valid.update("call-1", Map.of("approved", true));
+        InteractiveInput stale = new InteractiveInput();
+        stale.update("call-other", Map.of("approved", true));
+
+        assertThat(controller.hasPendingInterrupt()).isTrue();
+        assertThat(controller.isValidInterruptResume(valid)).isTrue();
+        assertThat(controller.isValidInterruptResume(stale)).isFalse();
+        assertThat(session.getState(InterruptConstants.INTERRUPTION_KEY)).isNull();
     }
 
     @Test

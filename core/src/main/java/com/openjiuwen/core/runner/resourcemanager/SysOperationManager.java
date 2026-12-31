@@ -20,6 +20,7 @@ public class SysOperationManager {
     private final ThreadSafeDict<String, SysOperation> sysOperations = new ThreadSafeDict<>();
     private final ThreadSafeDict<String, Object> compatibilityOperations = new ThreadSafeDict<>();
     private final Map<String, String> sandboxKeyOwnerMap = new LinkedHashMap<>();
+    private final Object registrationLock = new Object();
 
     public void addSysOperation(String sysOperationId, SysOperation sysOperationInstance) {
         if (sysOperationId == null) {
@@ -31,30 +32,32 @@ public class SysOperationManager {
                     "sys_operation_id can not be none"
             );
         }
-        if (sysOperations.containsKey(sysOperationId)) {
-            throw ErrorHelper.buildError(
-                    StatusCode.SYS_OPERATION_MANAGER_PROCESS_ERROR,
-                    "process",
-                    "add",
-                    "error_msg",
-                    "already exists sys_operation_card " + sysOperationId
-            );
-        }
-        String isolationKeyTemplate = sysOperationInstance.getIsolationKeyTemplate();
-        if (isolationKeyTemplate != null && !isolationKeyTemplate.isEmpty()) {
-            if (sandboxKeyOwnerMap.containsKey(isolationKeyTemplate)) {
-                String existingOperationId = sandboxKeyOwnerMap.get(isolationKeyTemplate);
-                if (!existingOperationId.equals(sysOperationId)) {
-                    throw new IllegalArgumentException(
-                            "Isolation key template '" + isolationKeyTemplate + "' is already registered "
-                                    + "by operation '" + existingOperationId + "'. Cannot register operation '"
-                                    + sysOperationId + "' with the same sandbox configuration."
-                    );
-                }
+        synchronized (registrationLock) {
+            if (sysOperations.containsKey(sysOperationId)) {
+                throw ErrorHelper.buildError(
+                        StatusCode.SYS_OPERATION_MANAGER_PROCESS_ERROR,
+                        "process",
+                        "add",
+                        "error_msg",
+                        "already exists sys_operation_card " + sysOperationId
+                );
             }
-            sandboxKeyOwnerMap.put(isolationKeyTemplate, sysOperationId);
+            String isolationKeyTemplate = sysOperationInstance.getIsolationKeyTemplate();
+            if (isolationKeyTemplate != null && !isolationKeyTemplate.isEmpty()) {
+                if (sandboxKeyOwnerMap.containsKey(isolationKeyTemplate)) {
+                    String existingOperationId = sandboxKeyOwnerMap.get(isolationKeyTemplate);
+                    if (!existingOperationId.equals(sysOperationId)) {
+                        throw new IllegalArgumentException(
+                                "Isolation key template '" + isolationKeyTemplate + "' is already registered "
+                                        + "by operation '" + existingOperationId + "'. Cannot register operation '"
+                                        + sysOperationId + "' with the same sandbox configuration."
+                        );
+                    }
+                }
+                sandboxKeyOwnerMap.put(isolationKeyTemplate, sysOperationId);
+            }
+            sysOperations.put(sysOperationId, sysOperationInstance);
         }
-        sysOperations.put(sysOperationId, sysOperationInstance);
     }
 
     public SysOperation removeSysOperation(String sysOperationId) {
@@ -67,15 +70,17 @@ public class SysOperationManager {
                     "sys_operation_id can not be none"
             );
         }
-        SysOperation sysOperation = sysOperations.pop(sysOperationId, null);
-        if (sysOperation == null) {
-            compatibilityOperations.pop(sysOperationId, null);
+        synchronized (registrationLock) {
+            SysOperation sysOperation = sysOperations.pop(sysOperationId, null);
+            if (sysOperation == null) {
+                compatibilityOperations.pop(sysOperationId, null);
+            }
+            if (sysOperation != null && sysOperation.getIsolationKeyTemplate() != null
+                    && !sysOperation.getIsolationKeyTemplate().isEmpty()) {
+                sandboxKeyOwnerMap.remove(sysOperation.getIsolationKeyTemplate());
+            }
+            return sysOperation;
         }
-        if (sysOperation != null && sysOperation.getIsolationKeyTemplate() != null
-                && !sysOperation.getIsolationKeyTemplate().isEmpty()) {
-            sandboxKeyOwnerMap.remove(sysOperation.getIsolationKeyTemplate());
-        }
-        return sysOperation;
     }
 
     public SysOperation getSysOperation(String sysOperationId) {
@@ -109,6 +114,8 @@ public class SysOperationManager {
     }
 
     Map<String, String> getSandboxKeyOwnerSnapshot() {
-        return new LinkedHashMap<>(sandboxKeyOwnerMap);
+        synchronized (registrationLock) {
+            return new LinkedHashMap<>(sandboxKeyOwnerMap);
+        }
     }
 }

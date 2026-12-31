@@ -6,6 +6,7 @@ package com.openjiuwen.agentevolving.optimizer.tool_call.utils;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -128,7 +129,8 @@ You must strictly follow the output format. You can begin your task now.""".form
                     boolean.class,
                     Map.class
             );
-            return method.invoke(null, modelId, prompt, llmApiKey, verifyFn, verbose, kwargs);
+            return method.invoke(null, modelId, prompt, llmApiKey, verifyFn, verbose,
+                    withReasoningEffort(kwargs));
         } catch (ClassNotFoundException exception) {
             throw new IllegalStateException("RitsUtils dependency is unavailable", exception);
         } catch (InvocationTargetException exception) {
@@ -136,6 +138,18 @@ You must strictly follow the output format. You can begin your task now.""".form
         } catch (ReflectiveOperationException exception) {
             throw new IllegalStateException("RitsUtils dependency could not be invoked", exception);
         }
+    }
+
+    private Map<String, Object> withReasoningEffort(Map<String, Object> kwargs) {
+        Object configuredEffort = config.get("reasoning_effort");
+        if (configuredEffort == null) {
+            return kwargs;
+        }
+        Map<String, Object> merged = kwargs == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(kwargs);
+        merged.put("reasoning_effort", configuredEffort);
+        return merged;
     }
 
     private static boolean truthy(Object value) {

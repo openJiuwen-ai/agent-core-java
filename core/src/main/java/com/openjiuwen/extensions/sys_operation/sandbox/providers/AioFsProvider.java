@@ -242,7 +242,17 @@ public class AioFsProvider extends BaseFsProvider {
             String permissions,
             String encoding,
             Map<String, Object> options) {
-        return writeText(path, content, mode, prependNewline, appendNewline, append);
+        String effectiveMode = mode == null || mode.isBlank() ? MODE_TEXT : mode;
+        String text = content == null ? "" : content;
+        if (MODE_TEXT.equals(effectiveMode)) {
+            if (prependNewline) {
+                text = "\n" + text;
+            }
+            if (appendNewline) {
+                text += "\n";
+            }
+        }
+        return writeText(path, text, effectiveMode, append, permissions);
     }
 
     @Override
@@ -258,11 +268,11 @@ public class AioFsProvider extends BaseFsProvider {
             String encoding,
             Map<String, Object> options) {
         if (MODE_BYTES.equals(mode)) {
-            return writeBytes(path, content == null ? new byte[0] : content, append);
+            return writeBytesInternal(path, content, append, permissions);
         }
         Charset charset = Charset.forName(encoding == null || encoding.isBlank() ? DEFAULT_ENCODING : encoding);
-        return writeText(path, new String(content == null ? new byte[0] : content, charset),
-                mode, prependNewline, appendNewline, append);
+        return writeFile(path, new String(content == null ? new byte[0] : content, charset), mode,
+                prependNewline, appendNewline, append, createIfNotExist, permissions, encoding, options);
     }
 
     @Override
@@ -415,7 +425,7 @@ public class AioFsProvider extends BaseFsProvider {
                     int end = Math.min(content.length, start + effectiveChunkSize);
                     byte[] piece = java.util.Arrays.copyOfRange(content, start, end);
                     boolean first = chunkIndex == 0;
-                    writeBytesInternal(targetPath, piece, !first).join();
+                    writeBytesInternal(targetPath, piece, !first, null).join();
                     UploadFileStreamResult streamResult = new UploadFileStreamResult();
                     streamResult.setCode(StatusCode.SUCCESS.getCode());
                     streamResult.setMessage(StatusCode.SUCCESS.getErrmsg());
@@ -608,41 +618,27 @@ public class AioFsProvider extends BaseFsProvider {
         return result;
     }
 
-    private CompletableFuture<WriteFileResult> writeText(
-            String path,
-            String content,
-            String mode,
-            boolean prependNewline,
-            boolean appendNewline,
-            boolean append) {
+    private CompletableFuture<WriteFileResult> writeText(String path, String text, String mode,
+            boolean shouldAppend, String permissions) {
         return CompletableFuture.supplyAsync(() -> {
-            String effectiveMode = mode == null || mode.isBlank() ? MODE_TEXT : mode;
-            String text = content == null ? "" : content;
-            if (MODE_TEXT.equals(effectiveMode)) {
-                if (prependNewline) {
-                    text = "\n" + text;
-                }
-                if (appendNewline) {
-                    text = text + "\n";
-                }
-            }
-            String finalText = text;
             try {
+                String command = AioProviderSupport.filePermissionsCommand(path, permissions);
                 JsonNode response = AioProviderSupport.withRetry(timeoutSeconds, () -> client.postJson(
                         "v1/file/write",
                         Map.of(
                                 "file", path,
-                                "content", finalText,
+                                "content", text,
                                 "encoding", DEFAULT_ENCODING,
-                                "append", append)));
-                int bytesWritten = response.path("bytes_written").asInt(finalText.getBytes(StandardCharsets.UTF_8).length);
+                                "append", shouldAppend)));
+                applyPermissions(path, command);
+                int bytesWritten = response.path("bytes_written").asInt(text.getBytes(StandardCharsets.UTF_8).length);
                 WriteFileResult result = new WriteFileResult();
                 result.setCode(StatusCode.SUCCESS.getCode());
                 result.setMessage(StatusCode.SUCCESS.getErrmsg());
                 result.setData(WriteFileData.builder()
                         .path(path)
                         .size(bytesWritten)
-                        .mode(effectiveMode)
+                        .mode(mode)
                         .build());
                 return result;
             } catch (Exception exception) {
@@ -651,21 +647,20 @@ public class AioFsProvider extends BaseFsProvider {
         }, IO_EXECUTOR);
     }
 
-    private CompletableFuture<WriteFileResult> writeBytes(String path, byte[] content, boolean append) {
-        return CompletableFuture.supplyAsync(() -> writeBytesInternal(path, content, append).join(), IO_EXECUTOR);
-    }
-
-    private CompletableFuture<WriteFileResult> writeBytesInternal(String path, byte[] content, boolean append) {
+    private CompletableFuture<WriteFileResult> writeBytesInternal(String path, byte[] content, boolean shouldAppend,
+            String permissions) {
         return CompletableFuture.supplyAsync(() -> {
             byte[] raw = content == null ? new byte[0] : content;
             try {
+                String command = AioProviderSupport.filePermissionsCommand(path, permissions);
                 JsonNode response = AioProviderSupport.withRetry(timeoutSeconds, () -> client.postJson(
                         "v1/file/write",
                         Map.of(
                                 "file", path,
                                 "content", Base64.getEncoder().encodeToString(raw),
                                 "encoding", "base64",
-                                "append", append)));
+                                "append", shouldAppend)));
+                applyPermissions(path, command);
                 int bytesWritten = response.path("bytes_written").asInt(raw.length);
                 WriteFileResult result = new WriteFileResult();
                 result.setCode(StatusCode.SUCCESS.getCode());
@@ -680,6 +675,15 @@ public class AioFsProvider extends BaseFsProvider {
                 return AioProviderSupport.buildFsErrorResult("write_file", exception.getMessage(), WriteFileResult.class);
             }
         }, IO_EXECUTOR);
+    }
+
+    private void applyPermissions(String path, String command) throws IOException, InterruptedException {
+        if (!command.isEmpty()) {
+            JsonNode result = client.postJson("v1/shell/exec", Map.of("command", command));
+            if (result.path("exit_code").asInt(-1) != 0) {
+                throw new IOException("Cannot apply file permissions to " + path);
+            }
+        }
     }
 
     private Map<String, Object> listPayload(String path, boolean recursive, Integer maxDepth, boolean includeSize) {

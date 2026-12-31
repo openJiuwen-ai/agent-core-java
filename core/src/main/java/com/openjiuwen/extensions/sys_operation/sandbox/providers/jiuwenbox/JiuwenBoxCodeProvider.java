@@ -30,7 +30,11 @@ import java.util.Optional;
  *
  * @since 2026-01-01
  * @version 1.0
+ * @deprecated 遗留实现，已由
+ *             {@code com.openjiuwen.extensions.sys_operation.sandbox.providers.JiuwenBoxCodeProvider} 替代
+ *             （同类名、不同包）；本类仅为兼容保留，不再新增能力。
  */
+@Deprecated(since = "0.1.19")
 public class JiuwenBoxCodeProvider extends SyncBaseCodeProvider {
     private final JiuwenBoxProviderMixin mixin;
 

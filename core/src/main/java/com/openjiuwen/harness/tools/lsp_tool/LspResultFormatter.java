@@ -4,8 +4,8 @@
 
 package com.openjiuwen.harness.tools.lsp_tool;
 
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
+import com.openjiuwen.harness.lsp.core.utils.FileUriUtils;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,22 +61,16 @@ public final class LspResultFormatter {
         return path + ":" + line + ":" + character;
     }
 
-    static boolean isWindowsDrivePath(String path) {
-        return path != null && path.length() >= 3 && path.charAt(0) == '/' && path.charAt(2) == ':';
-    }
-
     public static String formatUri(String uri) {
         if (uri == null) {
             return "";
         }
-        if (uri.startsWith("file://")) {
-            String path = uri.substring(7);
-            if (WINDOWS && isWindowsDrivePath(path)) {
-                path = path.substring(1);
-            }
-            return URLDecoder.decode(path, StandardCharsets.UTF_8);
+        if (!uri.startsWith("file://")) {
+            return uri;
         }
-        return uri;
+        String path = FileUriUtils.fileUriToPath(uri);
+        // Keep the forward-slash path format previously exposed by formatter output.
+        return WINDOWS ? path.replace('\\', '/') : path;
     }
 
     public static Map<String, List<Map<String, Object>>> groupByFile(List<Map<String, Object>> locations) {

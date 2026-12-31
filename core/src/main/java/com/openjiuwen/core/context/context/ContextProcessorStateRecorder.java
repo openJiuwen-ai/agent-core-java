@@ -8,6 +8,7 @@ import com.openjiuwen.core.context.ContextStats;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.runner.callback.CallbackUtils;
 import com.openjiuwen.core.runner.callback.ContextEvents;
+import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.stream.OutputSchema;
 
 import java.lang.reflect.InvocationTargetException;
@@ -90,6 +91,10 @@ public class ContextProcessorStateRecorder {
         try {
             if (session instanceof SessionStreamPort sessionStreamPort) {
                 sessionStreamPort.writeStream(output);
+                return;
+            }
+            if (session instanceof AgentSessionApi agentSession) {
+                agentSession.writeStream(output);
                 return;
             }
             if (invokeWriteStream(session, "writeStream", output)) {

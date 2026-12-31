@@ -10,7 +10,7 @@
 | [`local`](sysop/local.README.md) | 提供基于本地进程和 Java NIO 的文件、命令、代码执行实现。 |
 | [`registry`](sysop/registry.README.md) | 提供 `@Operation` 注解、操作定义对象和注册中心。 |
 | [`result`](sysop/result.README.md) | 提供系统操作统一结果封装、数据载荷和流式 chunk DTO。 |
-| [`sandbox`](sysop/sandbox.README.md) | 提供沙箱模式下的文件、命令、代码执行包装类型。 |
+| [`sandbox`](sysop/sandbox.README.md) | 提供沙箱模式下的文件、命令、代码执行实现，以及 `SandboxGateway`、`SandboxGatewayClient`、`SandboxLifecycleProvider`、`SandboxPolicyService` 和沙箱模型类型。 |
 
 ## 类型
 
@@ -19,7 +19,7 @@
 | [`BaseCodeOperation`](sysop/BaseCodeOperation.md) | 定义代码执行操作的抽象基类和标准工具暴露方式。 |
 | [`BaseFsOperation`](sysop/BaseFsOperation.md) | 定义文件系统操作的抽象基类和统一方法签名。 |
 | [`BaseOperation`](sysop/BaseOperation.md) | 统一封装操作名称、运行模式、描述和运行配置。 |
-| [`BaseShellOperation`](sysop/BaseShellOperation.md) | 定义 shell 命令执行操作的抽象基类。 |
+| [`BaseShellOperation`](sysop/BaseShellOperation.md) | 定义 shell 命令执行操作的抽象基类，包含 `executeCmdBackground`。 |
 | [`FsConstants`](sysop/FsConstants.md) | 收集文件读取、上传、下载和流式读取使用的块大小常量。 |
 | [`OperationMode`](sysop/OperationMode.md) | 表示 `LOCAL` 与 `SANDBOX` 两种系统操作运行模式。 |
 | [`SysOperation`](sysop/SysOperation.md) | 按 `SysOperationCard` 配置装配并缓存具体操作实例的门面。 |
@@ -30,4 +30,5 @@
 ## 说明
 
 - 根包源码定义了系统操作的公共抽象、模式枚举、门面对象以及工具适配入口。
-- `OperationModeTest`、`SysOperationTest`、`SysOperationCardTest`、`SysOperationToolAdapterTest` 和本地执行测试覆盖了当前任务范围内的主要行为。
+- `SANDBOX` 模式已有可用实现：`sandbox` 子包通过 `SandboxGateway` 路由到 `aio` 或 `jiuwenbox` provider，并支持沙箱生命周期、后台任务和策略管理，详见 [`sandbox`](sysop/sandbox.README.md) 与开发指南的“沙箱”章节。
+- `OperationModeTest`、`SysOperationTest`、`SysOperationCardTest`、`SysOperationToolAdapterTest` 和本地/沙箱执行测试覆盖了主要行为。

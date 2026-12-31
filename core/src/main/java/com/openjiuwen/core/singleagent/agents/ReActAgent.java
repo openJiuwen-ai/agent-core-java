@@ -4,8 +4,11 @@
 
 package com.openjiuwen.core.singleagent.agents;
 
+import com.openjiuwen.core.common.concurrent.InterruptSignals;
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.exception.BaseError;
+import com.openjiuwen.core.common.exception.ErrorHelper;
+import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.utils.TextTruncate;
 import com.openjiuwen.core.context.ContextEngine;
@@ -66,9 +69,11 @@ import com.openjiuwen.core.session.checkpointer.Checkpointer;
 import com.openjiuwen.core.session.checkpointer.PersistenceCheckpointer;
 import com.openjiuwen.core.session.checkpointer.step.KvStepJournal;
 import com.openjiuwen.core.session.checkpointer.step.PolicyEvaluator;
+import com.openjiuwen.core.session.checkpointer.step.PauseRequestRegistry;
 import com.openjiuwen.core.session.checkpointer.step.StepBoundary;
 import com.openjiuwen.core.session.checkpointer.step.StepCheckpointPolicy;
 import com.openjiuwen.core.session.checkpointer.step.StepCheckpointTrigger;
+import com.openjiuwen.core.session.checkpointer.step.StepCursor;
 import com.openjiuwen.core.session.checkpointer.step.StepJournal;
 import com.openjiuwen.core.session.checkpointer.step.StepSignalContext;
 import com.openjiuwen.core.session.checkpointer.step.StepStatus;
@@ -83,6 +88,7 @@ import com.openjiuwen.core.singleagent.external.ExternalToolPendingState;
 import com.openjiuwen.core.singleagent.external.ExternalToolResult;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.interrupt.ResumeContext;
+import com.openjiuwen.core.singleagent.interrupt.ToolExecutionState;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptException;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptHandler;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptionState;
@@ -96,6 +102,7 @@ import com.openjiuwen.core.singleagent.rail.ForceFinishRequest;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.Rails;
+import com.openjiuwen.core.singleagent.rail.UserMessageInputs;
 import com.openjiuwen.core.singleagent.runbudget.RunBudgetState;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.singleagent.skills.SkillUtil;
@@ -111,6 +118,8 @@ import java.io.UncheckedIOException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.ConnectException;
+import java.net.UnknownHostException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -126,13 +135,16 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
@@ -169,8 +181,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     /** Extra key that marks a cancellation requested through the stream close hook. */
     private static final String CANCEL_REQUESTED_KEY = "_cancel_requested";
 
-    /** Cancel flags for background streams, keyed weakly by session identity. */
-    private static final Map<Object, AtomicBoolean> CANCEL_FLAGS =
+    /** Cancellation state for background streams, keyed weakly by session identity. */
+    private static final Map<Object, StreamCancellation> CANCEL_STREAMS =
             Collections.synchronizedMap(new WeakHashMap<>());
 
     /** Stateless normalizer shared by all structured multimodal entry inputs. */
@@ -260,7 +272,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             initMemoryScope();
         }
         String systemContent = joinSystemPromptTemplate(effectiveConfig.getPromptTemplate());
-        promptBuilder = new SystemPromptBuilder();
+        promptBuilder = new SystemPromptBuilder(
+                SystemPromptBuilder.resolveLanguage(effectiveConfig.getPromptLanguage()));
         systemPromptBuilder = promptBuilder;
         addPersistentPromptBuilderSection(IDENTITY_SECTION, systemContent, IDENTITY_SECTION_PRIORITY);
         return this;
@@ -413,6 +426,19 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     public void updateSkillPromptBuilderSection(String renderedSystemPrompt) {
+        updateSkillPromptBuilderSection(renderedSystemPrompt, null);
+    }
+
+    /**
+     * Updates the Skill prompt section for a session.
+     *
+     * @param renderedSystemPrompt currently rendered identity/system prompt
+     * @param session session used to calculate prompt-effective Skills; null preserves the
+     *     legacy behavior of rendering all registered Skills
+     * @since 0.1.19
+     */
+    public void updateSkillPromptBuilderSection(
+            String renderedSystemPrompt, AgentSessionApi session) {
         SkillUtil skillUtil = getSkillUtil();
         if (renderedSystemPrompt == null || renderedSystemPrompt.isBlank() || skillUtil == null
                 || !skillUtil.hasSkill()) {
@@ -420,16 +446,59 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             return;
         }
         warnMissingSkillReadFileTool();
-        addPersistentPromptBuilderSection(SKILLS_SECTION, skillUtil.getSkillPrompt(), SKILLS_SECTION_PRIORITY);
+        if (usesSessionSkillTargets()) {
+            promptBuilder.addPersistentSection(new PromptSection(SKILLS_SECTION, Map.of(), SKILLS_SECTION_PRIORITY) {
+                @Override
+                public String render(String language) {
+                    var current = SessionContextHolder.getCurrentSession();
+                    var names = current instanceof AgentSessionApi api ? getEffectiveSkillNames(api) : null;
+                    return skillUtil.getSkillPrompt(names, skill -> executionDirectory(skill, current).orElse(null));
+                }
+            });
+            return;
+        }
+        addPersistentPromptBuilderSection(
+                SKILLS_SECTION,
+                skillUtil.getSkillPrompt(session == null ? null : getEffectiveSkillNames(session),
+                        skill -> executionDirectory(skill, session).orElse(null)),
+                SKILLS_SECTION_PRIORITY);
     }
 
     public List<BaseMessage> buildPreviewMessages(ModelContext context) {
+        return previewMessages(context, promptBuilder.build());
+    }
+
+    /**
+     * Renders a preview using the supplied session's authorized Skill paths.
+     *
+     * @param context messages to preview
+     * @param session session whose skills are being rendered
+     * @return the preview messages
+     */
+    public List<BaseMessage> buildPreviewMessages(ModelContext context, AgentSessionApi session) {
+        return previewMessages(context, buildSystemPrompt(session));
+    }
+
+    private List<BaseMessage> previewMessages(ModelContext context, String previewSystemPrompt) {
         List<BaseMessage> previewMessages = new ArrayList<>(context.getMessages(null, true));
-        String previewSystemPrompt = promptBuilder.build();
         if (!previewSystemPrompt.isBlank()) {
             previewMessages.add(0, new SystemMessage(previewSystemPrompt));
         }
         return previewMessages;
+    }
+
+    private String buildSystemPrompt(AgentSessionApi session) {
+        // A DeepAgent rail can contribute session-scoped sections to this builder as well.
+        if (session == null && !usesSessionSkillTargets()) {
+            return promptBuilder.build();
+        }
+        Object previous = SessionContextHolder.getCurrentSession();
+        try {
+            SessionContextHolder.setCurrentSession(session);
+            return promptBuilder.build();
+        } finally {
+            SessionContextHolder.restoreCurrentSession(previous);
+        }
     }
 
     public Object callModel(AgentCallbackContext ctx, ModelContext context, List<ToolInfo> tools) {
@@ -466,16 +535,20 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     AgentCallbackEvent.ON_MODEL_EXCEPTION,
                     new Rails.RailedOperation() {
                         /**
+                         * 重试时先读取恢复后的会话历史，让 Rail 编辑本次要发送的请求。
+                         */
+                        @Override
+                        public void beforeAttempt() {
+                            if (ctx.getRetryAttempt() > 0) {
+                                prepareModelRequest(ctx);
+                            }
+                        }
+
+                        /**
                          * {@inheritDoc}
                          */
                         @Override
                         public Object execute() {
-                            // On Rails.run retries (e.g. overflow compress+requestRetry),
-                            // rebuild from ModelContext so the provider sees the
-                            // post-recovery snapshot rather than the pre-failure one.
-                            if (ctx.getRetryAttempt() > 0) {
-                                prepareModelRequest(ctx);
-                            }
                             return doRailedModelCall(ctx);
                         }
 
@@ -501,7 +574,9 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     public Object doRailedModelCall(AgentCallbackContext ctx) {
         ModelCallInputs modelInputs = ModelCallInputs.class.cast(ctx.getInputs());
         Map<String, String> requestHeaders = modelInputs.consumeRequestHeaders();
+        Map<String, String> optionalHeaders = modelInputs.consumeOptionalRequestHeaders();
         Model model = getLlm(ctx);
+        Map<String, String> effectiveHeaders = resolveRequestHeaders(model, requestHeaders, optionalHeaders);
         ContextWindow contextWindow = prepareModelContextWindow(modelInputs);
         List<BaseMessage> messages = contextWindow.getMessages();
         List<ToolInfo> tools = contextWindow.getTools();
@@ -511,7 +586,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
 
         ModelCallRuntime runtime = prepareModelCallRuntime(ctx, model, contextWindow);
         ModelInvokeOptions.ModelInvokeOptionsBuilder optionsBuilder =
-                modelInvokeOptions(ctx, model, tools, requestHeaders, runtime.extraFields());
+                modelInvokeOptions(ctx, model, tools, effectiveHeaders, runtime.extraFields());
         com.openjiuwen.core.kvcache.KVCacheModelHook.RuntimeLease kvLease = kvCacheModelCallHook
                 .beginInferenceLease(runtime.capabilities(), ctx.getSession(), runtime.extraFields())
                 .join();
@@ -525,13 +600,58 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         return streamModelResponseWithRetry(modelCall, kvLease);
     }
 
+    /**
+     * Applies advisory request headers on top of the explicit request headers.
+     *
+     * <p>Advisory headers (for example automatic trace propagation) are dropped as a whole when the
+     * resolved model client does not support request-level headers, or when any of them collides
+     * with a caller-provided header — explicit request headers or client configuration headers — so
+     * an observability enhancement never breaks a model call and never overrides caller intent.
+     * Explicit headers keep their existing validation semantics.</p>
+     *
+     * @param model resolved model for this call
+     * @param requestHeaders explicit request headers
+     * @param optionalHeaders advisory headers
+     * @return headers to send with the model request
+     * @since 0.1.19
+     */
+    static Map<String, String> resolveRequestHeaders(Model model, Map<String, String> requestHeaders,
+            Map<String, String> optionalHeaders) {
+        if (optionalHeaders.isEmpty() || !supportsRequestHeaders(model)
+                || collidesWithCallerHeaders(model, requestHeaders, optionalHeaders)) {
+            return requestHeaders;
+        }
+        Map<String, String> merged = new LinkedHashMap<>(requestHeaders);
+        merged.putAll(optionalHeaders);
+        return merged;
+    }
+
+    private static boolean supportsRequestHeaders(Model model) {
+        return model != null && model.supportsRequestHeaders();
+    }
+
+    private static boolean collidesWithCallerHeaders(Model model, Map<String, String> requestHeaders,
+            Map<String, String> optionalHeaders) {
+        Set<String> callerNames = new HashSet<>();
+        requestHeaders.keySet().forEach(name -> callerNames.add(lowerCase(name)));
+        if (model != null) {
+            model.getConfiguredCustomHeaders().keySet()
+                    .forEach(name -> callerNames.add(lowerCase(String.valueOf(name))));
+        }
+        return optionalHeaders.keySet().stream().anyMatch(name -> callerNames.contains(lowerCase(name)));
+    }
+
+    private static String lowerCase(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.ROOT);
+    }
+
     private void prepareModelRequest(AgentCallbackContext ctx) {
         ModelCallInputs previous = ModelCallInputs.class.cast(ctx.getInputs());
         ModelContext context = previous.getModelContext();
         if (context == null) {
             context = ctx.getContext();
         }
-        String systemPrompt = promptBuilder.build();
+        String systemPrompt = buildSystemPrompt(ctx.getSession());
         List<BaseMessage> systemMessages = new ArrayList<>();
         if (!systemPrompt.isBlank()) {
             systemMessages.add(new SystemMessage(systemPrompt));
@@ -540,6 +660,9 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 null, null, Map.of())
                 .toCompletableFuture().join();
         List<BaseMessage> messages = window.getMessages();
+        if (ctx.getSession() != null && ctx.getSession().executionScope().isPresent()) {
+            messages = ExecutionScopedMessageHistory.projectForModel(messages);
+        }
         previous.setMessages(new ArrayList<>(messages));
         previous.setTools(new ArrayList<>(window.getTools()));
         previous.setModelContext(context);
@@ -818,6 +941,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             ToolCall toolCall = toolCalls.get(i);
             AbilityManager.ExecutionResult result = i < results.size() ? results.get(i) : null;
             if (result != null && result.toolMessage() != null) {
+                markHitlResumeToolOutput(ctx, result.toolMessage());
                 context.addMessages(result.toolMessage()).toCompletableFuture().join();
             }
             List<AbilityManager.ExecutionResult> perToolResults =
@@ -828,6 +952,20 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         }
         maybeForceFinishOnToolError(ctx, toolCalls, results);
         return results;
+    }
+
+    /**
+     * Marks rail-supplied tool results collected during a HITL resume
+     * re-execution as real tool output so the guard pipeline processes them;
+     * the resume-window key only exists while re-executing interrupted calls.
+     *
+     * @param ctx callback context carrying the resume-window state
+     * @param message tool message about to enter the context
+     */
+    private static void markHitlResumeToolOutput(AgentCallbackContext ctx, ToolMessage message) {
+        if (ctx != null && ctx.getExtra().containsKey(InterruptConstants.RESUME_USER_INPUT_KEY)) {
+            message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
+        }
     }
 
     /**
@@ -887,7 +1025,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         Optional<Tool> skillTool = findActiveSkillTool(toolCall.getName(), session);
         Object ability = getAbilityManager().get(toolCall.getName()).orElse(null);
         boolean toolRuntimeMissing = ability instanceof ToolCard toolCard
-                && Runner.resourceMgr().getTool(toolCard.getId()) == null;
+                && !getAbilityManager().hasToolRuntime(toolCard);
         return skillTool.isEmpty()
                 && (ability == null || toolRuntimeMissing)
                 && !getAbilityManager().isExternalTool(toolCall.getName());
@@ -1222,25 +1360,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     public void saveInterruptionState(InterruptionState state, AgentSessionApi session) {
-        if (session != null) {
-            session.updateState(Map.of(InterruptConstants.INTERRUPTION_KEY, state));
-        }
+        ToolExecutionState.save(session, InterruptConstants.INTERRUPTION_KEY, state);
     }
 
     public InterruptionState loadInterruptionState(AgentSessionApi session) {
-        if (session == null) {
-            return null;
-        }
-        Object state = session.getState(InterruptConstants.INTERRUPTION_KEY);
+        Object state = ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY).orElse(null);
         return state instanceof InterruptionState interruptionState ? interruptionState : null;
     }
 
     public void clearInterruptionState(AgentSessionApi session) {
-        if (session != null) {
-            Map<String, Object> update = new LinkedHashMap<>();
-            update.put(InterruptConstants.INTERRUPTION_KEY, null);
-            session.updateState(update);
-        }
+        ToolExecutionState.clear(session, InterruptConstants.INTERRUPTION_KEY);
     }
 
     public Map<String, Object> buildInterruptResult(InterruptionState state) {
@@ -1262,25 +1391,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private void saveExternalToolPendingState(ExternalToolPendingState state, AgentSessionApi session) {
-        if (session != null) {
-            session.updateState(Map.of(EXTERNAL_TOOL_PENDING_KEY, state));
-        }
+        ToolExecutionState.save(session, EXTERNAL_TOOL_PENDING_KEY, state);
     }
 
     private ExternalToolPendingState loadExternalToolPendingState(AgentSessionApi session) {
-        if (session == null) {
-            return null;
-        }
-        Object state = session.getState(EXTERNAL_TOOL_PENDING_KEY);
+        Object state = ToolExecutionState.load(session, EXTERNAL_TOOL_PENDING_KEY).orElse(null);
         return state instanceof ExternalToolPendingState pendingState ? pendingState : null;
     }
 
     private void clearExternalToolPendingState(AgentSessionApi session) {
-        if (session != null) {
-            Map<String, Object> update = new LinkedHashMap<>();
-            update.put(EXTERNAL_TOOL_PENDING_KEY, null);
-            session.updateState(update);
-        }
+        ToolExecutionState.clear(session, EXTERNAL_TOOL_PENDING_KEY);
     }
 
     private Object handleExternalToolResume(ExternalToolPendingState state, Object inputs, AgentCallbackContext ctx,
@@ -1350,6 +1470,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 Object value = externalToolMessageValue(externalResult);
                 ToolMessage message = new ToolMessage(AbilityManager.buildToolMessageContent(value),
                         toolCall.getId(), toolCall.getName());
+                message.getMetadata().put(BaseMessage.TOOL_OUTPUT_KEY, Boolean.TRUE);
                 context.addMessages(message).toCompletableFuture().join();
                 results.add(new AbilityManager.ExecutionResult(value, message));
                 continue;
@@ -1449,6 +1570,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 writeToolResultOutputs(callbackContext, activeSession, calls, executionResults);
                 return executionResults.stream().map(AbilityManager.ExecutionResult::result).toList();
             });
+            resumeContext.setResumeMessageBuilder(this::buildMultimodalResumeMessage);
             return hitlHandler.handleResume(resumeContext);
         }
         if (interruptionState instanceof InterruptionState workflowState) {
@@ -1491,6 +1613,17 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             ctx.getExtra().put(InterruptConstants.RESUME_START_ITERATION_KEY, workflowState.getIteration() + 1);
         }
         return null;
+    }
+
+    private Optional<UserMessage> buildMultimodalResumeMessage(Object userInput) {
+        if (!MultimodalContentNormalizer.isMultimodalContent(userInput)) {
+            return Optional.empty();
+        }
+        List<ContentBlock> blocks = MULTIMODAL_NORMALIZER.normalize(userInput);
+        if (blocks.stream().allMatch(ContentBlock.Text.class::isInstance)) {
+            return Optional.empty();
+        }
+        return Optional.of(buildEntryUserMessage(userInput, userInput));
     }
 
     private boolean isExternalToolResumeInput(Object inputs) {
@@ -1692,6 +1825,40 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             }
         }
         return text.toString();
+    }
+
+    /**
+     * Fires {@link AgentCallbackEvent#ON_USER_MESSAGE} and returns the user message to admit.
+     *
+     * <p>Mirrors Python's {@code _admit_user_message}: rails see the consumed inputs as
+     * {@link UserMessageInputs} before they are joined, and may edit the part list in
+     * place. The (possibly rewritten) joined text becomes the message body. A multimodal
+     * input keeps its built message even when a rail rewrote the text part, because the
+     * parts only carry the plain-text projection.</p>
+     *
+     * @param inputs    invoke inputs
+     * @param userInput raw user input
+     * @param ctx       callback context the event fires on
+     * @param source    {@code query} or {@code resume}
+     * @return the message to write into the conversation
+     * @since 0.1.19
+     */
+    private UserMessage admitUserMessage(Object inputs, Object userInput,
+                                         AgentCallbackContext ctx, String source) {
+        String text = extractUserText(userInput);
+        UserMessageInputs messageInputs = new UserMessageInputs(text, source);
+        Object previousInputs = ctx.getInputs();
+        ctx.setInputs(messageInputs);
+        try {
+            ctx.fire(AgentCallbackEvent.ON_USER_MESSAGE);
+        } finally {
+            ctx.setInputs(previousInputs);
+        }
+        String joined = String.join("\n", messageInputs.getParts());
+        if (joined.equals(text) || isMultimodalContentInput(inputs, userInput)) {
+            return buildEntryUserMessage(inputs, userInput);
+        }
+        return new UserMessage(joined);
     }
 
     private UserMessage buildEntryUserMessage(Object inputs, Object userInput) {
@@ -2002,13 +2169,17 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
      * structured message with {@code content}, or a {@link BaseMessage}), a
      * plain string, a multimodal content block list, or a {@link BaseMessage}
      * instance. Structured shapes share one dispatch point with the streaming
-     * entry because {@code stream} delegates here.</p>
+     * entry because {@code stream} delegates here. Map inputs may carry an
+     * optional non-blank string {@code execution_id}, which selects that
+     * execution's pending state; omitting it clears a reused session binding.
+     * Non-Map inputs retain that binding only while the execution has pending
+     * tool state to resume; otherwise they use the original unscoped behavior.
      *
      * @param inputs agent input; see the accepted shapes above
      * @param session target session; {@code null} creates a temporary one
      * @param kwargs extra invoke options such as {@code _streaming}
      * @return invocation result map, never {@code null}
-     * @throws IllegalArgumentException when the input shape is not accepted
+     * @throws IllegalArgumentException when the input shape or execution identity is not accepted
      * @throws com.openjiuwen.core.common.exception.BaseError with
      *         {@code details.reason} such as {@code CONTENT_INVALID} or
      *         {@code SOURCE_UNRESOLVED} when structured input violates the
@@ -2044,14 +2215,55 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             activeSession.preRun(inputs instanceof Map<?, ?> ? Map.of("inputs", inputs) : Map.of());
             needCleanup = true;
         }
-        return innerInvoke(
-                activeSession,
-                inputs,
-                query,
-                needCleanup,
-                conversationId,
-                kwargs
-        );
+        if (!(inputs instanceof Map) && !hasPendingToolState(activeSession)) {
+            activeSession.withExecutionScope(null);
+        }
+        if (inputs instanceof Map<?, ?> map) {
+            activeSession.withExecutionScope(executionId(map));
+        }
+        try {
+            return innerInvoke(
+                    activeSession,
+                    inputs,
+                    query,
+                    needCleanup,
+                    conversationId,
+                    kwargs
+            );
+        } finally {
+            if (!(inputs instanceof Map) && !hasPendingToolState(activeSession)) {
+                activeSession.withExecutionScope(null);
+            }
+        }
+    }
+
+    /**
+     * Keep non-Map resumptions attached only while their execution has real pending tool state.
+     *
+     * @param session invocation session
+     * @return whether this execution still has tool state to resume
+     */
+    private static boolean hasPendingToolState(AgentSessionApi session) {
+        return ToolExecutionState.load(session, InterruptConstants.INTERRUPTION_KEY).isPresent()
+                || ToolExecutionState.load(session, EXTERNAL_TOOL_PENDING_KEY).isPresent();
+    }
+
+    /**
+     * Resolve the optional execution identity at the public invocation boundary.
+     *
+     * @param inputs invoke input map
+     * @return execution identity, or {@code null} when absent so a reused session is unscoped
+     * @throws IllegalArgumentException when the supplied identity is null, blank, or not a string
+     */
+    private static String executionId(Map<?, ?> inputs) {
+        if (!inputs.containsKey("execution_id")) {
+            return null;
+        }
+        Object value = inputs.get("execution_id");
+        if (!(value instanceof String executionId) || executionId.isBlank()) {
+            throw new IllegalArgumentException("execution_id must be a non-blank string");
+        }
+        return executionId;
     }
 
     /**
@@ -2070,6 +2282,28 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 .resolve(config.getStepCheckpointPolicy(), invokeOverride);
         stepCheckpointTrigger = new StepCheckpointTrigger(checkpointer, journal, effectivePolicy,
                 new PolicyEvaluator());
+        seedTriggerSeq(session, checkpointer);
+    }
+
+    private void seedTriggerSeq(AgentSessionApi session, Checkpointer checkpointer) {
+        if (checkpointer == null || session == null) {
+            return;
+        }
+        BaseSession baseSession = typedBaseSession(session);
+        if (baseSession == null) {
+            return;
+        }
+        StepCursor last = checkpointer.lastCompletedStep(baseSession);
+        if (last != null) {
+            stepCheckpointTrigger.seedSeq(last.getSeq());
+        }
+        // Pause evidence left by a previous process holds a seq beyond the
+        // resume point; seeding past it keeps the next pauseNow above the
+        // stale-seq guard instead of being silently rejected.
+        StepCursor lastPaused = checkpointer.lastPausedStep(baseSession);
+        if (lastPaused != null) {
+            stepCheckpointTrigger.seedSeq(lastPaused.getSeq());
+        }
     }
 
     private Checkpointer resolveCheckpointer(AgentSessionApi session) {
@@ -2209,7 +2443,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     ctx.fire(AgentCallbackEvent.AFTER_INVOKE);
                     Object result = ctx.getExtra().getOrDefault("invoke_result", invokeInputs.getResult());
                     if (streaming && result instanceof Map<?, ?> map) {
-                        writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx));
+                        writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx), ctx);
                     }
                     return result;
                 }
@@ -2220,7 +2454,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 ctx.fire(AgentCallbackEvent.AFTER_INVOKE);
                 Object result = ctx.getExtra().getOrDefault("invoke_result", invokeInputs.getResult());
                 if (Boolean.TRUE.equals(ctx.getExtra().get("_streaming")) && result instanceof Map<?, ?> map) {
-                    writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx));
+                    writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx), ctx);
                 }
                 return result;
             }
@@ -2252,7 +2486,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     stringStringMap(ctx.getExtra().get("memory_variables"))
             );
             addPersistentPromptBuilderSection(IDENTITY_SECTION, renderedSystemPrompt, IDENTITY_SECTION_PRIORITY);
-            updateSkillPromptBuilderSection(renderedSystemPrompt);
+            updateSkillPromptBuilderSection(renderedSystemPrompt, session);
 
             int startIteration = 0;
             if (externalResume) {
@@ -2269,7 +2503,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     startIteration = popInt(ctx.getExtra(), InterruptConstants.RESUME_START_ITERATION_KEY, 0);
                 } else if (interruptionState instanceof InterruptionState workflowState) {
                     ctx.enterIteration(workflowState.getIteration());
-                    context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                    context.addMessages(admitUserMessage(inputs, userInput, ctx,
+                            UserMessageInputs.SOURCE_RESUME)).toCompletableFuture().join();
                     Object resumeResult = handleResume(interruptionState, userInput, ctx, context, session,
                             invokeInputs);
                     if (resumeResult == null) {
@@ -2277,10 +2512,12 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     }
                 }
             } else {
-                context.addMessages(buildEntryUserMessage(inputs, userInput)).toCompletableFuture().join();
+                context.addMessages(admitUserMessage(inputs, userInput, ctx,
+                        UserMessageInputs.SOURCE_QUERY)).toCompletableFuture().join();
             }
 
             if (invokeInputs.getResult() == null) {
+                Set<String> acceptedToolCallIds = currentTurnToolCallIds(context);
                 for (int iteration = startIteration; iteration < ctx.getMaxIterations(); iteration++) {
                     ctx.enterIteration(iteration);
                     int iterationNumber = iteration + 1;
@@ -2288,6 +2525,17 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                     Loggers.AGENT.info("ReAct iteration {}/{} started",
                             iterationNumber, ctx.getMaxIterations());
                     try {
+                        Map<String, Object> pauseInfo = consumePauseIfRequested(session);
+                        if (pauseInfo != null) {
+                            if (applyPausedResult(ctx, session, invokeInputs, pauseInfo)) {
+                                break;
+                            }
+                            // The pause evidence could not be persisted, so the
+                            // consumed request is discarded and the loop keeps
+                            // running rather than ending with a shape no resume
+                            // can continue.
+                            continue;
+                        }
                         if (isCancelRequested(ctx)) {
                             applyCancelledResult(ctx, session, invokeInputs);
                             break;
@@ -2336,6 +2584,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                         List<ToolCall> toolCalls = aiMessage.getToolCalls();
                         ensureToolCallIds(toolCalls);
                         repairToolCallJsonObjectArguments(toolCalls);
+                        validateNewToolCallIds(toolCalls, acceptedToolCallIds);
                         context.addMessages(copyAssistantMessage(aiMessage)).toCompletableFuture().join();
                         if (toolCalls == null || toolCalls.isEmpty()) {
                             if (ctx.hasPendingSteering()) {
@@ -2373,6 +2622,12 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                                 ctx, toolCalls, session, context);
                         activateSkillsLoadedByToolCalls(toolCalls, results, session);
                         if (isCancelRequested(ctx)) {
+                            // Future cancellation interrupts the worker, not the queue.
+                            // Clear it before publishing genuine outcomes and the terminal.
+                            Thread.interrupted();
+                            // The calls already ran. Publish their genuine outcomes rather
+                            // than leaving a tool_call unanswered on the cancelled stream.
+                            writeToolResultOutputs(ctx, session, toolCalls, results);
                             applyCancelledResult(ctx, session, invokeInputs);
                             break;
                         }
@@ -2435,7 +2690,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             Object result = ctx.getExtra().getOrDefault("invoke_result", invokeInputs.getResult());
             if (Boolean.TRUE.equals(ctx.getExtra().get("_streaming"))) {
                 if (result instanceof Map<?, ?> map) {
-                    writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx));
+                    writeInvokeResultToStreamInternal(stringObjectMap(map), session, streamIndexRef(ctx), ctx);
                 } else if (result instanceof List<?> list) {
                     for (Object schema : list) {
                         session.writeStream(schema);
@@ -2457,8 +2712,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 }
                 if (initializationComplete && streaming) {
                     try {
-                        Map<String, Object> cancelResult = cancelledInvokeResult();
-                        writeInvokeResultToStreamInternal(cancelResult, session, streamIndexRef(ctx));
+                    Map<String, Object> cancelResult = cancelledInvokeResult();
+                    writeInvokeResultToStreamInternal(cancelResult, session, streamIndexRef(ctx), ctx);
                         return cancelResult;
                     } catch (RuntimeException streamingCancelFailure) {
                         Loggers.AGENT.exception(
@@ -2483,7 +2738,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             if (initializationComplete && streaming) {
                 try {
                     Map<String, Object> errorResult = buildErrorResult(exception);
-                    writeInvokeResultToStreamInternal(errorResult, session, streamIndexRef(ctx));
+                    writeInvokeResultToStreamInternal(errorResult, session, streamIndexRef(ctx), ctx);
                     return errorResult;
                 } catch (RuntimeException streamingErrorHandlingFailure) {
                     Loggers.AGENT.exception(
@@ -2636,6 +2891,35 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         return payload;
     }
 
+    private Set<String> currentTurnToolCallIds(ModelContext context) {
+        Set<String> ids = new HashSet<>();
+        for (BaseMessage message : context.getMessages(null, true)) {
+            if (message instanceof UserMessage) {
+                ids.clear();
+                continue;
+            }
+            if (message instanceof AssistantMessage assistant && assistant.getToolCalls() != null) {
+                ids.addAll(toolCallIds(assistant.getToolCalls()));
+            }
+        }
+        return ids;
+    }
+
+    private void validateNewToolCallIds(List<ToolCall> toolCalls, Set<String> acceptedIds) {
+        if (toolCalls == null) {
+            return;
+        }
+        Set<String> batchIds = new HashSet<>();
+        for (ToolCall call : toolCalls) {
+            if (call != null && (acceptedIds.contains(call.getId()) || !batchIds.add(call.getId()))) {
+                // Reject before appending history or executing any part of a replayed batch.
+                throw ErrorHelper.buildError(StatusCode.AGENT_TOOL_EXECUTION_ERROR,
+                        "error_msg", "Model protocol violation: duplicate tool_call_id in the current turn");
+            }
+        }
+        acceptedIds.addAll(batchIds);
+    }
+
     private void ensureToolCallIds(List<ToolCall> toolCalls) {
         if (toolCalls == null || toolCalls.isEmpty()) {
             return;
@@ -2725,13 +3009,22 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     }
 
     private void writeInvokeResultToStreamInternal(Map<String, Object> result, AgentSessionApi session) {
-        writeInvokeResultToStreamInternal(result, session, null);
+        writeInvokeResultToStreamInternal(result, session, null, null);
     }
 
     private void writeInvokeResultToStreamInternal(
             Map<String, Object> result,
             AgentSessionApi session,
             int[] streamIndexRef
+    ) {
+        writeInvokeResultToStreamInternal(result, session, streamIndexRef, null);
+    }
+
+    private void writeInvokeResultToStreamInternal(
+            Map<String, Object> result,
+            AgentSessionApi session,
+            int[] streamIndexRef,
+            AgentCallbackContext ctx
     ) {
         if (result == null || session == null) {
             return;
@@ -2774,7 +3067,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         session.writeStream(new OutputSchema(
                 "answer",
                 0,
-                toAnswerPayload(result)
+                toAnswerPayload(result, ctx == null ? null : ctx.getTerminationReason())
         ));
     }
 
@@ -2787,12 +3080,36 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
      * @since 0.1.17
      */
     static Map<String, Object> toAnswerPayload(Map<String, Object> result) {
+        return toAnswerPayload(result, null);
+    }
+
+    /**
+     * Builds the wire payload for a final answer chunk, preserving the structured failure
+     * descriptor when the invoke result carries one, and exposing the terminal outcome so
+     * stream consumers can distinguish error-style endings without parsing the output text.
+     *
+     * @param result invoke result map
+     * @param terminationReason recorded terminal outcome, may be {@code null}
+     * @return answer payload with output, result type, and optional termination reason, failure and tool outcomes
+     * @since 0.1.18
+     */
+    static Map<String, Object> toAnswerPayload(Map<String, Object> result,
+            AgentTerminationReason terminationReason) {
         Map<String, Object> payload = new LinkedHashMap<>(Map.of(
                 "output", Objects.toString(result.get("output"), ""),
                 "result_type", Objects.toString(result.get("result_type"), "")
         ));
+        // Error-style terminal frames carry the enumerated outcome so stream
+        // consumers can distinguish failure causes; plain answer frames keep
+        // the legacy key set for wire compatibility.
+        if (terminationReason != null && !"answer".equals(result.get("result_type"))) {
+            payload.put("termination_reason", terminationReason.name());
+        }
         if (result.get("failure") instanceof Map<?, ?> failure) {
             payload.put("failure", failure);
+        }
+        if ("error".equals(result.get("result_type")) && result.get("tool_outcomes") instanceof List<?> outcomes) {
+            payload.put("tool_outcomes", new ArrayList<>(outcomes));
         }
         if (result.get("finish_reason") != null) {
             payload.put("finish_reason", result.get("finish_reason"));
@@ -2822,42 +3139,64 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private Iterator<Object> startBackgroundStream(Object inputs, AgentSessionApi session) {
         String streamThreadName = resolveStreamWorkerThreadName(inputs);
         Object cancelKey = cancelFlagKey(session);
-        AtomicBoolean cancelFlag = new AtomicBoolean(false);
-        CANCEL_FLAGS.put(cancelKey, cancelFlag);
-        Future<?> streamFuture;
+        StreamCancellation cancellation = new StreamCancellation();
+        CANCEL_STREAMS.put(cancelKey, cancellation);
+        CancellationFuture streamFuture = new CancellationFuture(
+                () -> runNamedStreamingInvoke(inputs, session, streamThreadName, cancellation),
+                () -> {
+                    if (CANCEL_STREAMS.remove(cancelKey, cancellation)) {
+                        finishCancelledStream(session);
+                    }
+                });
         try {
-            streamFuture = STREAM_EXECUTOR.submit(() -> runNamedStreamingInvoke(inputs, session, streamThreadName));
+            STREAM_EXECUTOR.execute(streamFuture);
         } catch (RejectedExecutionException exception) {
-            CANCEL_FLAGS.remove(cancelKey);
+            CANCEL_STREAMS.remove(cancelKey, cancellation);
             writeInvokeResultToStreamInternal(buildErrorResult(exception), session);
             closeStreamAndCommit(session);
             return session.streamIterator();
         }
-        return OperatorStream.wrap(session.streamIterator(), () -> {
-            cancelFlag.set(true);
-            streamFuture.cancel(true);
-        });
+        cancellation.attachWorker(streamFuture);
+        return OperatorStream.wrap(session.streamIterator(), cancellation::cancel);
     }
 
     /**
-     * Requests cancellation of the invocation running on the given session so the
-     * ReAct loop stops before the next model or tool call.
+     * Binds the current tool thread to the stream cancellation of its session.
      *
-     * <p>The cancel flag is registered when a background stream is started via
-     * {@link #stream(Object, AgentSessionApi, List)} for sessions that run in
-     * the background. Calling this method before the stream has been started is
-     * a no-op because no flag has been registered yet.</p>
+     * @param session stream session owning the tool invocation
+     * @return a scope that detaches the completed execution, or null when this
+     *         session has no cancellable background stream
+     */
+    public static AutoCloseable bindToolCancellation(AgentSessionApi session) {
+        if (session == null) {
+            return null;
+        }
+        StreamCancellation cancellation = CANCEL_STREAMS.get(cancelFlagKey(session));
+        if (cancellation == null) {
+            return null;
+        }
+        Runnable interruption = InterruptSignals.captureCurrentThread();
+        cancellation.attachToolExecution(interruption);
+        return () -> cancellation.detachToolExecution(interruption);
+    }
+
+    /**
+     * Requests cancellation of the invocation running on the given session.
      *
-     * @param session invocation session carrying the cancel flag; must be a
-     *                session whose background stream is already in flight
+     * <p>The background worker is cancelled and the current model iterator is
+     * closed so a blocked streaming read can terminate. Cancellation is
+     * idempotent. Calling this method before a background stream starts is a
+     * no-op.</p>
+     *
+     * @param session invocation session whose background stream should stop
      */
     public static void requestCancel(AgentSessionApi session) {
         if (session == null) {
             return;
         }
-        AtomicBoolean flag = CANCEL_FLAGS.get(cancelFlagKey(session));
-        if (flag != null) {
-            flag.set(true);
+        StreamCancellation cancellation = CANCEL_STREAMS.get(cancelFlagKey(session));
+        if (cancellation != null) {
+            cancellation.cancel();
         }
     }
 
@@ -2872,9 +3211,21 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (Boolean.TRUE.equals(ctx.getExtra().get(CANCEL_REQUESTED_KEY))) {
             return true;
         }
-        AgentSessionApi session = ctx.getSession();
-        AtomicBoolean flag = session == null ? null : CANCEL_FLAGS.get(cancelFlagKey(session));
-        return flag != null && flag.get();
+        StreamCancellation cancellation = currentCancellation(ctx);
+        return cancellation != null && cancellation.isCancelled();
+    }
+
+    private static StreamCancellation currentCancellation(AgentCallbackContext ctx) {
+        return CANCEL_STREAMS.get(cancelFlagKey(ctx.getSession()));
+    }
+
+    private static void throwIfCancelled(AgentCallbackContext ctx) {
+        // The result marker remains on the context after cancellation; only an active
+        // registration may block retries or fallbacks.
+        StreamCancellation cancellation = ctx == null ? null : currentCancellation(ctx);
+        if (cancellation != null && cancellation.isCancelled()) {
+            throw new CancellationException("Streaming invocation cancelled");
+        }
     }
 
     private static void markCancelled(AgentCallbackContext ctx) {
@@ -2899,7 +3250,57 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         ctx.finish(AgentTerminationReason.CANCELLED);
     }
 
-    private void runNamedStreamingInvoke(Object inputs, AgentSessionApi session, String streamThreadName) {
+    /**
+     * Applies a consumed user-pause request: the PAUSED step cursor and the
+     * pause metadata persist through the checkpoint save path and the
+     * invocation ends with the {@code PAUSED} termination reason, so the
+     * session can continue from the persisted boundary on explicit resume.
+     *
+     * @param ctx callback context of the running invocation
+     * @param session invocation session carrying the paused boundary
+     * @param invokeInputs invocation inputs receiving the paused result
+     * @param pauseInfo consumed pause metadata (operator, reason), may be null
+     * @return true when the pause evidence was persisted and the invocation
+     *         ended as paused; false when the cursor could not be persisted,
+     *         leaving the invocation running without a paused result shape
+     */
+    private boolean applyPausedResult(AgentCallbackContext ctx, AgentSessionApi session,
+                                      InvokeInputs invokeInputs, Map<String, Object> pauseInfo) {
+        BaseSession baseSession = typedBaseSession(session);
+        boolean isPausePersisted = stepCheckpointTrigger.pauseNow(baseSession, "PHASE", "user-pause", pauseInfo);
+        if (!isPausePersisted) {
+            Loggers.AGENT.warning("User pause requested but the paused cursor could not be persisted for session {};"
+                    + " the invocation keeps running so no resume will be attempted",
+                    session == null ? null : session.getSessionId());
+            return false;
+        }
+        contextEngine.saveContexts(session);
+        Map<String, Object> pausedResult = new LinkedHashMap<>();
+        pausedResult.put("output", "Paused by user request");
+        pausedResult.put("result_type", "paused");
+        if (pauseInfo != null && !pauseInfo.isEmpty()) {
+            pausedResult.put("pause_info", pauseInfo);
+        }
+        invokeInputs.setResult(pausedResult);
+        ctx.finish(AgentTerminationReason.PAUSED);
+        return true;
+    }
+
+    /**
+     * Consumes the pending pause intent of the invocation session, if any.
+     *
+     * @param session invocation session carrying the pause intent
+     * @return the consumed pause metadata, or null when no pause was requested
+     */
+    private static Map<String, Object> consumePauseIfRequested(AgentSessionApi session) {
+        if (session == null) {
+            return null;
+        }
+        return PauseRequestRegistry.consumePauseRequest(session.getSessionId());
+    }
+
+    private void runNamedStreamingInvoke(Object inputs, AgentSessionApi session, String streamThreadName,
+            StreamCancellation cancellation) {
         Thread worker = Thread.currentThread();
         String previousName = worker.getName();
         worker.setName(streamThreadName);
@@ -2907,7 +3308,16 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             runStreamingInvoke(inputs, session, false);
         } finally {
             worker.setName(previousName);
-            CANCEL_FLAGS.remove(cancelFlagKey(session));
+            cancellation.complete();
+            CANCEL_STREAMS.remove(cancelFlagKey(session), cancellation);
+        }
+    }
+
+    private void finishCancelledStream(AgentSessionApi session) {
+        try {
+            writeInvokeResultToStreamInternal(cancelledInvokeResult(), session);
+        } finally {
+            closeStreamAndCommit(session);
         }
     }
 
@@ -3168,10 +3578,12 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
 
     private AssistantMessage streamWithRetry(StreamModelCall call, int maxRetries, long retryDelayMs) {
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            throwIfCancelled(call.ctx());
             StreamAttempt streamAttempt = new StreamAttempt();
             try {
                 AssistantMessage aiMessage = streamModelResponse(call.ctx(), call.model(), call.messages(),
                         call.options(), streamAttempt);
+                throwIfCancelled(call.ctx());
                 call.modelInputs().setResponse(aiMessage);
                 if (!isEmptyStreamResult(aiMessage)) {
                     return aiMessage;
@@ -3192,16 +3604,10 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
             } catch (BaseError | AgentInterrupt | CompletionException | IllegalArgumentException
                     | IllegalStateException | NullPointerException | ClassCastException
                     | UnsupportedOperationException | UncheckedIOException exception) {
-                boolean isClassified = exception instanceof BaseError
-                        && ModelCallClassification.of(exception).isPresent();
-                if (!isClassified && !streamAttempt.hasReceivedChunks() && hasIoCause(exception)
-                        && attempt < maxRetries) {
-                    Loggers.AGENT.warning("ReAct stream transport failed before the first chunk (attempt "
-                            + (attempt + 1) + "/" + (maxRetries + 1) + "), retrying: "
-                            + exception.getMessage());
-                    if (delayStreamRetry(clampStreamRetryDelayMs(call.ctx(), retryDelayMs))) {
-                        continue;
-                    }
+                throwIfCancelled(call.ctx());
+                if (shouldRetryStreamFailure(maxRetries, attempt, streamAttempt, exception)
+                        && delayStreamRetry(clampStreamRetryDelayMs(call.ctx(), retryDelayMs))) {
+                    continue;
                 }
                 Loggers.AGENT.error("ReAct stream error (attempt "
                         + (attempt + 1) + "/" + (maxRetries + 1) + "), aborting retry: "
@@ -3216,12 +3622,28 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
 
         Loggers.AGENT.warning("ReAct stream returned empty after " + (maxRetries + 1)
                 + " attempts, falling back to non-stream with stream wrapping");
+        throwIfCancelled(call.ctx());
         return fallbackToNonStream(call.ctx(), call.model(), call.messages(), call.options(), call.modelInputs());
+    }
+
+    private boolean shouldRetryStreamFailure(int maxRetries, int attempt, StreamAttempt streamAttempt,
+            RuntimeException exception) {
+        boolean isClassified = exception instanceof BaseError
+                && ModelCallClassification.of(exception).isPresent();
+        if (isClassified || streamAttempt.hasReceivedChunks() || !hasIoCause(exception)
+                || attempt >= maxRetries) {
+            return false;
+        }
+        Loggers.AGENT.warning("ReAct stream transport failed before the first chunk (attempt "
+                + (attempt + 1) + "/" + (maxRetries + 1) + "), retrying: "
+                + exception.getMessage());
+        return true;
     }
 
     private AssistantMessage fallbackToNonStream(AgentCallbackContext ctx, Model model,
                                                   List<BaseMessage> messages, ModelInvokeOptions options,
                                                   ModelCallInputs modelInputs) {
+        throwIfCancelled(ctx);
         logModelCallStarted(ctx, messages, options == null ? List.of() : options.getTools(), false);
         long callStartTime = System.nanoTime();
         AssistantMessage aiMessage;
@@ -3247,86 +3669,161 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                                                  ModelInvokeOptions options, StreamAttempt streamAttempt) {
         logModelCallStarted(ctx, messages, options == null ? List.of() : options.getTools(), true);
         long callStartTime = System.nanoTime();
-        Iterator<AssistantMessageChunk> iterator = null;
-        AssistantMessageChunk accumulatedChunk = null;
-        Long firstTokenTime = null;
-        Long lastTokenTime = null;
-        int chunkCount = 0;
         ctx.getExtra().put("_stream_chunks_emitted", 0);
         try {
-            iterator = model.stream(messages, options);
-            while (iterator.hasNext()) {
-                AssistantMessageChunk chunk = iterator.next();
-                streamAttempt.markChunkReceived();
-                accumulatedChunk = accumulatedChunk == null ? chunk : (AssistantMessageChunk) accumulatedChunk.merge(chunk);
-                if (firstTokenTime == null) {
-                    firstTokenTime = System.nanoTime();
-                }
-                lastTokenTime = System.nanoTime();
-                chunkCount++;
-                ctx.getExtra().put("_stream_chunks_emitted", chunkCount);
-                AgentSessionApi session = ctx.getSession();
-                if (session != null && chunk.getReasoningContent() != null && !chunk.getReasoningContent().isEmpty()) {
-                    session.writeStream(new OutputSchema("llm_reasoning", nextStreamIndex(ctx),
-                            new LinkedHashMap<>(Map.of("content", chunk.getReasoningContent(), "result_type", "answer"))));
-                }
-                if (session != null && chunk.getContent() != null && !String.valueOf(chunk.getContent()).isEmpty()) {
-                    session.writeStream(new OutputSchema("llm_output", nextStreamIndex(ctx),
-                            new LinkedHashMap<>(Map.of("content", chunk.getContent(), "result_type", "answer"))));
-                }
+            StreamChunks chunks = readModelChunks(ctx, model, messages, options, streamAttempt);
+            AssistantMessage aiMessage = buildStreamMessage(chunks.accumulatedChunk);
+            if (isEmptyStreamResult(aiMessage)) {
+                logModelCallCompleted(ctx, true, callStartTime, aiMessage, null);
+                return aiMessage;
             }
+            logModelResponse(ctx, aiMessage);
+            logModelCallCompleted(ctx, true, callStartTime, aiMessage, null);
+            writeStreamToolCalls(ctx, aiMessage);
+            writeStreamUsage(ctx, aiMessage, callStartTime, chunks);
+            return aiMessage;
         } catch (RuntimeException exception) {
             logModelCallCompleted(ctx, true, callStartTime, null, exception);
             throw exception;
+        }
+    }
+
+    private StreamChunks readModelChunks(AgentCallbackContext ctx, Model model, List<BaseMessage> messages,
+            ModelInvokeOptions options, StreamAttempt streamAttempt) {
+        Iterator<AssistantMessageChunk> iterator = null;
+        StreamCancellation cancellation = currentCancellation(ctx);
+        StreamChunks chunks = new StreamChunks();
+        try {
+            iterator = model.stream(messages, options);
+            if (cancellation != null) {
+                cancellation.attachModelIterator(iterator);
+            }
+            while (true) {
+                throwIfCancelled(ctx);
+                if (!iterator.hasNext()) {
+                    break;
+                }
+                throwIfCancelled(ctx);
+                AssistantMessageChunk chunk = iterator.next();
+                streamAttempt.markChunkReceived();
+                chunks.add(chunk);
+                ctx.getExtra().put("_stream_chunks_emitted", chunks.count);
+                writeModelChunk(ctx, chunk);
+            }
+            return chunks;
         } finally {
+            if (cancellation != null) {
+                cancellation.clearModelIterator(iterator);
+            }
             closeIterator(iterator);
         }
-        AssistantMessage aiMessage;
-        if (accumulatedChunk == null) {
-            aiMessage = AssistantMessage.builder().content("").toolCalls(List.of()).build();
+    }
+
+    private void writeModelChunk(AgentCallbackContext ctx, AssistantMessageChunk chunk) {
+        AgentSessionApi session = ctx.getSession();
+        if (session != null && chunk.getReasoningContent() != null && !chunk.getReasoningContent().isEmpty()) {
+            session.writeStream(new OutputSchema("llm_reasoning", nextStreamIndex(ctx),
+                    new LinkedHashMap<>(Map.of("content", chunk.getReasoningContent(), "result_type", "answer"))));
+        }
+        if (session != null && chunk.getContent() != null && !String.valueOf(chunk.getContent()).isEmpty()) {
+            session.writeStream(new OutputSchema("llm_output", nextStreamIndex(ctx),
+                    new LinkedHashMap<>(Map.of("content", chunk.getContent(), "result_type", "answer"))));
+        }
+    }
+
+    private static AssistantMessage buildStreamMessage(AssistantMessageChunk chunk) {
+        if (chunk == null) {
+            return AssistantMessage.builder().content("").toolCalls(List.of()).build();
+        }
+        return AssistantMessage.builder()
+                .content(chunk.getContent() == null ? "" : chunk.getContent())
+                .toolCalls(chunk.getToolCalls() == null ? List.of() : chunk.getToolCalls())
+                .finishReason(chunk.getFinishReason())
+                .usageMetadata(chunk.getUsageMetadata())
+                .responseModel(chunk.getResponseModel())
+                .reasoningContent(chunk.getReasoningContent())
+                .promptTokenIds(chunk.getPromptTokenIds())
+                .completionTokenIds(chunk.getCompletionTokenIds())
+                .logprobs(chunk.getLogprobs())
+                .build();
+    }
+
+    private void writeStreamToolCalls(AgentCallbackContext ctx, AssistantMessage aiMessage) {
+        if (ctx.getSession() == null || aiMessage.getToolCalls() == null || aiMessage.getToolCalls().isEmpty()) {
+            return;
+        }
+        Map<String, Object> toolPayload = new LinkedHashMap<>();
+        toolPayload.put("tool_calls", aiMessage.getToolCalls());
+        ctx.getSession().writeStream(new OutputSchema("llm_output", nextStreamIndex(ctx), toolPayload));
+    }
+
+    private void writeStreamUsage(AgentCallbackContext ctx, AssistantMessage aiMessage, long callStartTime,
+            StreamChunks chunks) {
+        if (ctx.getSession() == null || aiMessage.getUsageMetadata() == null) {
+            return;
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("usage_metadata", aiMessage.getUsageMetadata().modelDump());
+        payload.put("result_type", "answer");
+        double usageTotalLatency = aiMessage.getUsageMetadata().getTotalLatency();
+        if (usageTotalLatency > 0.0d) {
+            payload.put("total_latency_ms", roundMillis(BigDecimal.valueOf(usageTotalLatency)
+                    .multiply(BigDecimal.valueOf(1_000_000_000L)).doubleValue()));
         } else {
-            aiMessage = AssistantMessage.builder()
-                    .content(accumulatedChunk.getContent() == null ? "" : accumulatedChunk.getContent())
-                    .toolCalls(accumulatedChunk.getToolCalls() == null ? List.of() : accumulatedChunk.getToolCalls())
-                    .finishReason(accumulatedChunk.getFinishReason())
-                    .usageMetadata(accumulatedChunk.getUsageMetadata())
-                    .reasoningContent(accumulatedChunk.getReasoningContent())
-                    .promptTokenIds(accumulatedChunk.getPromptTokenIds())
-                    .completionTokenIds(accumulatedChunk.getCompletionTokenIds())
-                    .logprobs(accumulatedChunk.getLogprobs())
-                    .build();
-        }
-        if (isEmptyStreamResult(aiMessage)) {
-            logModelCallCompleted(ctx, true, callStartTime, aiMessage, null);
-            return aiMessage;
-        }
-        logModelResponse(ctx, aiMessage);
-        logModelCallCompleted(ctx, true, callStartTime, aiMessage, null);
-        // In streaming mode, tool_calls are accumulated but not yet written
-        // to the stream as an llm_output chunk (content chunks were written
-        // incrementally above). Emit the accumulated tool_calls here so the
-        // stream contains a llm_output chunk with tool_calls, matching the
-        // non-streaming path (writeNonStreamAsStreamChunks).
-        if (ctx.getSession() != null && aiMessage.getToolCalls() != null
-                && !aiMessage.getToolCalls().isEmpty()) {
-            Map<String, Object> toolPayload = new LinkedHashMap<>();
-            toolPayload.put("tool_calls", aiMessage.getToolCalls());
-            ctx.getSession().writeStream(new OutputSchema("llm_output", nextStreamIndex(ctx), toolPayload));
-        }
-        if (ctx.getSession() != null && aiMessage.getUsageMetadata() != null) {
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("usage_metadata", aiMessage.getUsageMetadata().modelDump());
-            payload.put("result_type", "answer");
             payload.put("total_latency_ms", roundMillis(System.nanoTime() - callStartTime));
-            if (firstTokenTime != null) {
-                payload.put("ttft_ms", roundMillis(firstTokenTime - callStartTime));
-            }
-            if (firstTokenTime != null && lastTokenTime != null && chunkCount > 1) {
-                payload.put("tpot_ms", roundMillis((lastTokenTime - firstTokenTime) / (double) (chunkCount - 1)));
-            }
-            ctx.getSession().writeStream(new OutputSchema("llm_usage", nextStreamIndex(ctx), payload));
         }
-        return aiMessage;
+        addFirstTokenLatency(aiMessage, callStartTime, chunks, payload);
+        addInterTokenLatency(aiMessage, chunks, payload);
+        ctx.getSession().writeStream(new OutputSchema("llm_usage", nextStreamIndex(ctx), payload));
+    }
+
+    private static void addFirstTokenLatency(AssistantMessage aiMessage, long callStartTime,
+            StreamChunks chunks, Map<String, Object> payload) {
+        Double ttftSeconds = aiMessage.getUsageMetadata().getTtftSeconds();
+        if (ttftSeconds != null) {
+            payload.put("ttft_ms", roundMillis(BigDecimal.valueOf(ttftSeconds)
+                    .multiply(BigDecimal.valueOf(1_000_000_000L)).doubleValue()));
+        } else if (chunks.firstTokenTime != null) {
+            payload.put("ttft_ms", roundMillis(chunks.firstTokenTime - callStartTime));
+        } else {
+            Loggers.AGENT.debug("No TTFT measurement available from either source.");
+        }
+    }
+
+    private static void addInterTokenLatency(AssistantMessage aiMessage, StreamChunks chunks,
+            Map<String, Object> payload) {
+        Double interTokenMs = aiMessage.getUsageMetadata().getInterTokenLatencyMs();
+        if (interTokenMs != null) {
+            payload.put("tpot_ms", roundMillis(BigDecimal.valueOf(interTokenMs)
+                    .multiply(BigDecimal.valueOf(1_000_000L)).doubleValue()));
+            return;
+        }
+        if (chunks.firstTokenTime != null && chunks.lastTokenTime != null
+                && aiMessage.getUsageMetadata().getOutputTokens() > 1) {
+            payload.put("tpot_ms", roundMillis((chunks.lastTokenTime - chunks.firstTokenTime)
+                    / (double) (aiMessage.getUsageMetadata().getOutputTokens() - 1)));
+            return;
+        }
+        Loggers.AGENT.debug("No inter-token measurement available from either source.");
+    }
+
+    private static final class StreamChunks {
+        private AssistantMessageChunk accumulatedChunk;
+        private Long firstTokenTime;
+        private Long lastTokenTime;
+        private int count;
+
+        private void add(AssistantMessageChunk chunk) {
+            accumulatedChunk = accumulatedChunk == null ? chunk : accumulatedChunk.merge(chunk);
+            if (chunk.carriesOutputToken()) {
+                long now = System.nanoTime();
+                if (firstTokenTime == null) {
+                    firstTokenTime = now;
+                }
+                lastTokenTime = now;
+            }
+            count++;
+        }
     }
 
     static boolean isEmptyStreamResult(AssistantMessage message) {
@@ -3773,6 +4270,7 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
                 .toolCalls(aiMessage.getToolCalls())
                 .reasoningContent(aiMessage.getReasoningContent())
                 .usageMetadata(aiMessage.getUsageMetadata())
+                .responseModel(aiMessage.getResponseModel())
                 .build();
     }
 
@@ -3886,7 +4384,13 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
      * Builds the error result written to the stream when a streaming invoke fails. When the
      * failure chain carries a {@link BaseError}, its stable code, numeric code, and recoverable
      * flag are attached as a structured failure entry so remote adapters can reconstruct a
-     * programmatic failure descriptor instead of parsing the flattened output text.
+     * programmatic failure descriptor instead of parsing the flattened output text. A numeric
+     * {@code http_status} detail is exposed as optional {@code httpStatus}. Only a
+     * {@link StatusCode#MODEL_CALL_FAILED} error can expose an optional {@code transport}
+     * diagnostic from its cause chain.
+     *
+     * <p>The failure entry is a whitelist: raw details, URLs, exception text, {@code params},
+     * and credentials are never forwarded.</p>
      *
      * @param exception streaming failure
      * @return error result map with output, result type, and an optional failure entry
@@ -3926,7 +4430,34 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         failure.put("code", baseError.getStatus() == null ? "AGENT_CORE_ERROR" : baseError.getStatus().name());
         failure.put("numericCode", baseError.getCode());
         failure.put("retryable", baseError.isRecoverable());
+        addHttpStatus(failure, baseError);
+        if (baseError.getStatus() == StatusCode.MODEL_CALL_FAILED) {
+            findTransportDiagnostic(baseError).ifPresent(transport -> failure.put("transport", transport));
+        }
         return failure;
+    }
+
+    private static void addHttpStatus(Map<String, Object> failure, BaseError baseError) {
+        if (baseError.getDetails() instanceof Map<?, ?> details
+                && details.get(ModelCallClassification.DETAIL_HTTP_STATUS) instanceof Number httpStatus) {
+            failure.put("httpStatus", httpStatus);
+        }
+    }
+
+    private static Optional<String> findTransportDiagnostic(BaseError baseError) {
+        Throwable current = baseError;
+        int depth = 0;
+        while (current != null && depth < MAX_CAUSE_CHAIN_DEPTH) {
+            if (current instanceof ConnectException) {
+                return Optional.of("connect");
+            }
+            if (current instanceof UnknownHostException) {
+                return Optional.of("unknown_host");
+            }
+            current = current.getCause();
+            depth++;
+        }
+        return Optional.empty();
     }
 
     private static String exceptionMessage(RuntimeException exception) {
@@ -3980,5 +4511,125 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
 
     private static double roundMillis(double nanos) {
         return Math.round((nanos / 1_000_000.0D) * 100.0D) / 100.0D;
+    }
+
+    private static final class CancellationFuture extends FutureTask<Void> {
+        private final AtomicReference<Runnable> cleanup;
+        private volatile boolean isRunCalled;
+
+        private CancellationFuture(Runnable task, Runnable cleanup) {
+            super(task, null);
+            this.cleanup = new AtomicReference<>(cleanup);
+        }
+
+        /**
+         * Runs the worker and releases its registration after the worker exits.
+         */
+        @Override
+        public void run() {
+            isRunCalled = true;
+            try {
+                super.run();
+            } finally {
+                cleanupRegistration();
+            }
+        }
+
+        /**
+         * Releases the registration when cancellation prevents the worker from starting.
+         */
+        @Override
+        protected void done() {
+            if (!isRunCalled) {
+                cleanupRegistration();
+            }
+        }
+
+        private void cleanupRegistration() {
+            Runnable action = cleanup.getAndSet(null);
+            if (action != null) {
+                action.run();
+            }
+        }
+    }
+
+    private static final class StreamCancellation {
+        private final AtomicBoolean cancelled = new AtomicBoolean();
+        private final AtomicBoolean completed = new AtomicBoolean();
+        private final Set<Runnable> toolExecutions = ConcurrentHashMap.newKeySet();
+        private Future<?> worker;
+        private Iterator<?> modelIterator;
+
+        private boolean isCancelled() {
+            return cancelled.get();
+        }
+
+        private void attachWorker(Future<?> future) {
+            synchronized (this) {
+                worker = future;
+            }
+            if (isCancelled()) {
+                future.cancel(true);
+            }
+        }
+
+        private void attachModelIterator(Iterator<?> iterator) {
+            synchronized (this) {
+                modelIterator = iterator;
+            }
+            if (isCancelled()) {
+                closeIterator(iterator);
+            }
+        }
+
+        private void clearModelIterator(Iterator<?> iterator) {
+            synchronized (this) {
+                if (modelIterator == iterator) {
+                    modelIterator = null;
+                }
+            }
+        }
+
+        private void complete() {
+            completed.set(true);
+            synchronized (this) {
+                worker = null;
+                modelIterator = null;
+            }
+        }
+
+        private void cancel() {
+            if (completed.get() || !cancelled.compareAndSet(false, true)) {
+                return;
+            }
+            Future<?> currentWorker;
+            Iterator<?> currentIterator;
+            synchronized (this) {
+                currentWorker = worker;
+                currentIterator = modelIterator;
+            }
+            for (Runnable interruption : toolExecutions) {
+                interruption.run();
+            }
+            if (currentWorker != null) {
+                currentWorker.cancel(true);
+            }
+            closeIterator(currentIterator);
+        }
+
+        private void attachToolExecution(Runnable interruption) {
+            if (isCancelled()) {
+                interruption.run();
+                return;
+            }
+            toolExecutions.add(interruption);
+            if (isCancelled()) {
+                interruption.run();
+            }
+        }
+
+        private void detachToolExecution(Runnable interruption) {
+            toolExecutions.remove(interruption);
+        }
     }
 }
