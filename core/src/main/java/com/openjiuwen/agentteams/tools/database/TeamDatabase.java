@@ -18,6 +18,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +37,10 @@ public class TeamDatabase implements AutoCloseable {
     private static final String TEAM_TASK_DEPENDENCY_PREFIX = "team_task_dependency_";
     private static final String TEAM_MESSAGE_PREFIX = "team_message_";
     private static final String MESSAGE_READ_STATUS_PREFIX = "message_read_status_";
+
+    private static final Comparator<MessageRecord> MESSAGE_ORDER = Comparator
+            .comparingLong(MessageRecord::getTimestamp)
+            .thenComparing(MessageRecord::getMessageId);
 
     private static final Pattern SQL_IDENTIFIER_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
@@ -193,7 +198,7 @@ public class TeamDatabase implements AutoCloseable {
      * Retrieves all messages for a team in the current session.
      *
      * @param teamName team identifier
-     * @return list of message records for the team
+     * @return list of message records for the team ordered by timestamp, then message ID
      * @throws IllegalStateException if the database is not initialized
      */
     public List<MessageRecord> getTeamMessages(String teamName) {
@@ -1816,7 +1821,7 @@ public class TeamDatabase implements AutoCloseable {
          * @param toMemberName recipient member name
          * @param isUnreadOnly whether to filter for unread messages only
          * @param fromMemberName sender filter; null returns messages from all senders
-         * @return list of matching message records
+         * @return list of matching message records ordered by timestamp, then message ID
          * @throws IllegalStateException if the database is not initialized
          */
         public List<MessageRecord> getMessages(
@@ -1832,6 +1837,7 @@ public class TeamDatabase implements AutoCloseable {
                     .filter(message -> toMemberName.equals(message.getToMemberName()))
                     .filter(message -> fromMemberName == null || fromMemberName.equals(message.getFromMemberName()))
                     .filter(message -> !isUnreadOnly || !message.isRead())
+                    .sorted(MESSAGE_ORDER)
                     .toList();
         }
 
@@ -1860,6 +1866,7 @@ public class TeamDatabase implements AutoCloseable {
                     .filter(message -> !memberName.equals(message.getFromMemberName()))
                     .filter(message -> fromMemberName == null || fromMemberName.equals(message.getFromMemberName()))
                     .filter(message -> !isUnreadOnly || readAt == null || message.getTimestamp() > readAt)
+                    .sorted(MESSAGE_ORDER)
                     .toList();
         }
 
@@ -1934,7 +1941,7 @@ public class TeamDatabase implements AutoCloseable {
          * Retrieves all messages for a team regardless of broadcast flag.
          *
          * @param teamName team identifier
-         * @return list of message records for the team sorted by timestamp
+         * @return list of message records for the team ordered by timestamp, then message ID
          */
         public List<MessageRecord> getTeamMessages(String teamName) {
             return getTeamMessages(teamName, null);
@@ -1945,7 +1952,7 @@ public class TeamDatabase implements AutoCloseable {
          *
          * @param teamName team identifier
          * @param broadcast broadcast filter; null returns both broadcast and directed messages
-         * @return list of matching message records sorted by timestamp
+         * @return list of matching message records ordered by timestamp, then message ID
          * @throws IllegalStateException if the database is not initialized
          */
         public List<MessageRecord> getTeamMessages(String teamName, Boolean broadcast) {
@@ -1953,7 +1960,7 @@ public class TeamDatabase implements AutoCloseable {
             return currentSessionTables().messages.values().stream()
                     .filter(message -> teamName.equals(message.getTeamName()))
                     .filter(message -> broadcast == null || message.isBroadcast() == broadcast)
-                    .sorted((left, right) -> Long.compare(left.getTimestamp(), right.getTimestamp()))
+                    .sorted(MESSAGE_ORDER)
                     .toList();
         }
 

@@ -240,6 +240,47 @@ class DatabaseCompatibilityTest {
     }
 
     @Test
+    void directMessagesShouldFollowTheTeamTimelineAfterFiltering() {
+        try (TeamDatabase db = new TeamDatabase(DatabaseConfig.builder().build())) {
+            db.initialize();
+            db.team.createTeam("team", "Team", "leader");
+            db.message.createMessage("a", "team", "leader", "latest", "worker", false, false, 30L);
+            db.message.createMessage("q", "team", "peer", "other sender", "worker", false, false, 10L);
+            db.message.createMessage("b", "team", "leader", "earlier", "worker", false, false, 10L);
+            db.message.createMessage("c", "team", "leader", "read", "worker", false, true, 20L);
+
+            assertThat(db.message.getMessages("team", "worker", true, null))
+                    .extracting(message -> message.getMessageId()).containsExactly("b", "q", "a");
+            assertThat(db.message.getMessages("team", "worker", false, "leader"))
+                    .extracting(message -> message.getMessageId()).containsExactly("b", "c", "a");
+            assertThat(db.message.getTeamMessages("team", false))
+                    .extracting(message -> message.getMessageId()).containsExactly("b", "q", "c", "a");
+        }
+    }
+
+    @Test
+    void broadcastMessagesShouldRemainChronologicalAfterSqliteReload() {
+        DatabaseConfig config = DatabaseConfig.builder().dbType(DatabaseType.SQLITE)
+                .connectionString(tempDir.resolve("broadcast-order.db").toString()).build();
+        try (TeamDatabase db = new TeamDatabase(config)) {
+            db.initialize();
+            db.team.createTeam("team", "Team", "leader");
+            db.message.createMessage("a", "team", "leader", "latest", null, true, false, 30L);
+            db.message.createMessage("b", "team", "leader", "read", null, true, false, 10L);
+            db.message.createMessage("c", "team", "worker", "own", null, true, false, 15L);
+            db.message.createMessage("d", "team", "peer", "earlier", null, true, false, 20L);
+            assertThat(db.message.markMessageRead("b", "worker")).isTrue();
+        }
+        try (TeamDatabase db = new TeamDatabase(config)) {
+            db.initialize();
+            assertThat(db.message.getBroadcastMessages("team", "worker", true, null))
+                    .extracting(message -> message.getMessageId()).containsExactly("d", "a");
+            assertThat(db.message.getBroadcastMessages("team", "worker", false, "leader"))
+                    .extracting(message -> message.getMessageId()).containsExactly("b", "a");
+        }
+    }
+
+    @Test
     void daoShouldExposeTimestampProbeMessageLookupBroadcastFilterAndAssigneeQueries() {
         TeamDatabase db = new TeamDatabase(DatabaseConfig.builder().build());
         db.initialize();
