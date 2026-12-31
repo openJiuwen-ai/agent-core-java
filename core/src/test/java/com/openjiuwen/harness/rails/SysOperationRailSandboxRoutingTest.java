@@ -299,6 +299,22 @@ class SysOperationRailSandboxRoutingTest {
         });
     }
 
+    @Test
+    void localModeBashWithoutWorkdirRunsInTheWorkspace() throws Exception {
+        // The tool body runs on a worker thread whose current directory is not the workspace. The rail hands
+        // the workspace to the tool, so a command that names no directory still runs where the agent works.
+        withLocalRail(agent -> {
+            String name = "bash-local.txt";
+            String command = isWindows()
+                    ? "echo local> \"" + name + "\""
+                    : "echo local > \"" + name + "\"";
+            ToolOutput output = invoke(tool(agent, "bash"), Map.of("command", command));
+
+            assertThat(output.isSuccess()).as(output.getError()).isTrue();
+            assertThat(Files.exists(workspace.resolve(name))).isTrue();
+        });
+    }
+
     private void withSandboxRail(SysOperation sandbox, RailAssertion assertion) throws Exception {
         withRail(sandbox, assertion);
     }
