@@ -18,6 +18,7 @@ import com.openjiuwen.core.foundation.tool.ToolCard;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
 import com.openjiuwen.core.runner.Runner;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.singleagent.guard.ToolResultGuardConfig;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.core.singleagent.interrupt.InterruptRequest;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptException;
@@ -48,8 +49,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the client tool call; the caller later resumes the same task with an
  * external text payload containing a forged boundary tag; the rail supplies
  * that payload as the tool result on re-execution. The payload must be
- * sanitized and wrapped with the guard record kept, and the original must
- * stay recoverable in metadata for the northbound renderers.</p>
+ * sanitized and wrapped before it reaches the model. When the agent-level
+ * guard already isolated the text, the context processor must not wrap it
+ * again. When that guard is bypassed, the processor remains the pipeline
+ * that records the original payload.</p>
  */
 @Tag("feat070-client-tool-guard")
 class ClientToolHitlResumeGuardTest {
@@ -74,6 +77,59 @@ class ClientToolHitlResumeGuardTest {
 
     @Test
     void clientToolHitlResumeResult_isGuardedLikeLocalToolResult() {
+        List<BaseMessage> round2 = resumeClientAndLocalTools(true);
+        ToolMessage clientMsg = findToolMessage(round2, CLIENT_CALL_ID);
+        ToolMessage localMsg = findToolMessage(round2, LOCAL_CALL_ID);
+
+        // Agent guard wraps once. The processor is installed and must not wrap
+        // that copy again: no second boundary and no processor audit record.
+        assertThat(clientMsg.getContent().toString())
+                .contains("source_tool=" + CLIENT_TOOL_NAME)
+                .contains("START_UNTRUSTED_CONTENT")
+                .contains("END_UNTRUSTED_CONTENT")
+                .contains("[[MARKER_SANITIZED]]")
+                .doesNotContain(FORGED_TAG)
+                .doesNotContain("安全声明");
+        assertThat(clientMsg.getMetadata())
+                .doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY)
+                .doesNotContainKey(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY);
+        assertThat(countOf(clientMsg.getContent().toString(), "<<<START_UNTRUSTED_CONTENT")).isEqualTo(1);
+
+        assertThat(localMsg.getContent().toString())
+                .contains("source_tool=" + LOCAL_TOOL_NAME)
+                .contains("START_UNTRUSTED_CONTENT")
+                .contains("END_UNTRUSTED_CONTENT")
+                .doesNotContain(FORGED_TAG)
+                .doesNotContain("安全声明");
+        assertThat(localMsg.getMetadata())
+                .doesNotContainKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+        assertThat(countOf(localMsg.getContent().toString(), "<<<START_UNTRUSTED_CONTENT")).isEqualTo(1);
+    }
+
+    @Test
+    void clientToolHitlResumeResult_reachesContextProcessorWhenAgentGuardBypasses() {
+        List<BaseMessage> round2 = resumeClientAndLocalTools(false);
+        ToolMessage clientMsg = findToolMessage(round2, CLIENT_CALL_ID);
+        ToolMessage localMsg = findToolMessage(round2, LOCAL_CALL_ID);
+
+        assertThat(clientMsg.getContent().toString())
+                .contains("START_UNTRUSTED_CONTENT")
+                .contains("END_UNTRUSTED_CONTENT")
+                .contains("[[MARKER_SANITIZED]]")
+                .doesNotContain(FORGED_TAG);
+        assertThat(clientMsg.getMetadata())
+                .containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY)
+                .containsEntry(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY, POISONED_PAYLOAD);
+
+        assertThat(localMsg.getContent().toString())
+                .contains("START_UNTRUSTED_CONTENT")
+                .contains("END_UNTRUSTED_CONTENT")
+                .doesNotContain(FORGED_TAG);
+        assertThat(localMsg.getMetadata())
+                .containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    }
+
+    private List<BaseMessage> resumeClientAndLocalTools(boolean agentGuardEnabled) {
         ScriptedReActAgent agent = new ScriptedReActAgent(List.of(
                 AssistantMessage.builder()
                         .content("")
@@ -85,6 +141,7 @@ class ClientToolHitlResumeGuardTest {
         config.setMaxIterations(5);
         config.setContextProcessors(List.of(new ContextEngine.ProcessorSpec(
                 "ToolResultGuardProcessor", armedGuardConfig())));
+        config.setToolResultGuard(new ToolResultGuardConfig(agentGuardEnabled, List.of()));
         agent.configure(config);
         registerLocalTool(agent);
         registerClientTool(agent);
@@ -100,31 +157,20 @@ class ClientToolHitlResumeGuardTest {
 
         assertThat(objectMap(second)).containsEntry("result_type", "answer");
         assertThat(session.getState(InterruptConstants.INTERRUPTION_KEY)).isNull();
+        return agent.modelMessages().get(1);
+    }
 
-        List<BaseMessage> round2 = agent.modelMessages().get(1);
-        ToolMessage clientMsg = findToolMessage(round2, CLIENT_CALL_ID);
-        ToolMessage localMsg = findToolMessage(round2, LOCAL_CALL_ID);
-
-        // The client-supplied result passes through the guard pipeline:
-        // sanitized, wrapped with paired boundaries, guard record kept, and
-        // the original recoverable in metadata for the northbound renderers.
-        assertThat(clientMsg.getContent().toString())
-                .contains("START_UNTRUSTED_CONTENT")
-                .contains("END_UNTRUSTED_CONTENT")
-                .contains("[[MARKER_SANITIZED]]")
-                .doesNotContain(FORGED_TAG);
-        assertThat(clientMsg.getMetadata())
-                .containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY)
-                .containsEntry(ToolResultGuardProcessor.UNWRAPPED_TOOL_RESULT_KEY, POISONED_PAYLOAD);
-
-        // Control on the same turn: the locally executed tool's result is
-        // guarded identically.
-        assertThat(localMsg.getContent().toString())
-                .contains("START_UNTRUSTED_CONTENT")
-                .contains("END_UNTRUSTED_CONTENT")
-                .doesNotContain(FORGED_TAG);
-        assertThat(localMsg.getMetadata())
-                .containsKey(ToolResultGuardProcessor.GUARD_EVENTS_KEY);
+    private static int countOf(String text, String token) {
+        int count = 0;
+        int from = 0;
+        while (from >= 0) {
+            from = text.indexOf(token, from);
+            if (from >= 0) {
+                count++;
+                from += token.length();
+            }
+        }
+        return count;
     }
 
     // ===================== fixtures =====================
