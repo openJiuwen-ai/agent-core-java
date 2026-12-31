@@ -5,6 +5,7 @@
 package com.openjiuwen.harness.deep_agent;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
@@ -18,6 +19,8 @@ import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.checkpointer.CheckpointerFactory;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
+import com.openjiuwen.core.session.stream.StreamMode;
+import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.harness.factory.HarnessFactory;
 import com.openjiuwen.harness.schema.config.DeepAgentConfig;
@@ -25,9 +28,13 @@ import com.openjiuwen.harness.schema.config.DeepAgentConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -49,6 +56,84 @@ class DeepAgentTaskLoopRoundTest {
     void shutdownAgent() {
         if (agent != null) {
             agent.shutdown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void singleRoundReleasesContextAfterEachRequest(boolean stream) {
+        agent = HarnessFactory.createDeepAgent(uniqueCard("single-round"),
+                DeepAgentConfig.builder().workspacePath(tempDir.toString()).enableTaskLoop(false).build(), null);
+        installEchoModel(agent, "model:", 3, 5);
+        String sessionId = UUID.randomUUID().toString();
+        try {
+            for (String query : List.of("first", "second")) {
+                Map<String, Object> inputs = Map.of("query", query, "conversation_id", sessionId);
+                if (stream) {
+                    List<Object> frames = new ArrayList<>();
+                    agent.stream(inputs).forEachRemaining(frames::add);
+                    assertThat(frames.toString()).contains("model:" + query);
+                } else {
+                    assertThat(agent.invoke(inputs)).containsEntry("output", "model:" + query);
+                }
+                assertThat(agent.getAgent().getContextEngine().getContexts(sessionId)).isEmpty();
+            }
+        } finally {
+            CheckpointerFactory.getCheckpointer().release(sessionId);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void resumeReleasesOnlyOwnedRuntime(boolean prepared, boolean fail) {
+        AgentCard card = uniqueCard("resume");
+        String sessionId = UUID.randomUUID().toString();
+        DeepAgentSession caller = new DeepAgentSession(sessionId, null, card);
+        if (prepared) {
+            caller.preRun(Map.of());
+        }
+        agent = new DeepAgent(card, DeepAgentConfig.builder().enableTaskLoop(true).build(), null);
+        agent.setReactAgent(new ReActAgent(card) {
+            @Override
+            public Object invoke(Object inputs, AgentSessionApi session) {
+                getContextEngine().createContext(null, session);
+                if (fail) {
+                    throw new IllegalStateException("resume failed");
+                }
+                return Map.of("output", "resumed");
+            }
+        }, true);
+        try {
+            Map<String, Object> inputs = Map.of("query", new InteractiveInput(), "conversation_id", sessionId);
+            if (fail) {
+                assertThatThrownBy(() -> agent.invoke(inputs, caller))
+                        .isInstanceOf(IllegalStateException.class).hasMessage("resume failed");
+            } else {
+                assertThat(agent.invoke(inputs, caller)).containsEntry("output", "resumed");
+            }
+            assertThat(agent.getAgent().getContextEngine().getContexts(sessionId)).hasSize(prepared ? 1 : 0);
+        } finally {
+            CheckpointerFactory.getCheckpointer().release(sessionId);
+        }
+    }
+
+    @Test
+    void singleRoundStreamKeepsCallerOwnedContext() {
+        AgentCard card = uniqueCard("prepared-stream");
+        agent = HarnessFactory.createDeepAgent(card,
+                DeepAgentConfig.builder().workspacePath(tempDir.toString()).enableTaskLoop(false).build(), null);
+        installEchoModel(agent, "model:", 3, 5);
+        String id = UUID.randomUUID().toString();
+        try {
+            DeepAgentSession caller = new DeepAgentSession(id, null, card);
+            caller.preRun(Map.of());
+            Map<String, Object> inputs = Map.of("query", "first", "conversation_id", id);
+            List<Object> frames = new ArrayList<>();
+            agent.stream(inputs, caller, List.of(StreamMode.OUTPUT)).forEachRemaining(frames::add);
+            assertThat(frames.toString()).contains("model:first");
+            assertThat(agent.getAgent().getContextEngine().getContexts(id)).hasSize(1);
+        } finally {
+            CheckpointerFactory.getCheckpointer().release(id);
         }
     }
 

@@ -61,6 +61,7 @@ class DeepAgentTaskLoopInterruptTest {
                     restored, List.of(StreamMode.OUTPUT)));
             assertThat(interactions(resumed)).hasSize(1);
             assertThat(restored.getState("resume_count")).isEqualTo(1);
+            assertThat(agent.getAgent().getContextEngine().getContexts(sessionId)).isEmpty();
             verifyFinalResume(agent, card, sessionId, resume);
         } finally {
             CheckpointerFactory.getCheckpointer().release(sessionId);
@@ -74,6 +75,7 @@ class DeepAgentTaskLoopInterruptTest {
                 restored, List.of(StreamMode.OUTPUT)));
         assertThat(interactions(outputs)).isEmpty();
         assertThat(restored.getState("completed")).isEqualTo(true);
+        assertThat(agent.getAgent().getContextEngine().getContexts(sessionId)).isEmpty();
         assertThat(outputs).anySatisfy(item -> {
             OutputSchema output = assertInstanceOf(OutputSchema.class, item);
             assertThat(output.getPayload().toString()).contains("resumed");
@@ -109,6 +111,7 @@ class DeepAgentTaskLoopInterruptTest {
         public Iterator<Object> stream(Object inputs, AgentSessionApi session, List<StreamMode> streamModes) {
             Object query = assertInstanceOf(Map.class, inputs).get("query");
             if (query instanceof InteractiveInput) {
+                getContextEngine().createContext(null, session);
                 assertThat(session.getState("pending")).isEqualTo(count);
                 if (session.getState("resume_count") == null) {
                     session.updateState(Map.of("resume_count", 1));
