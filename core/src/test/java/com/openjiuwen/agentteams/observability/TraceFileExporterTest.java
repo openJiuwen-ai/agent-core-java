@@ -378,6 +378,24 @@ class TraceFileExporterTest {
     }
 
     @Test
+    @DisplayName("cleanup preserves JSONL files outside the daily trace naming scheme")
+    void testCleanupPreservesUnrelatedJsonlFiles() throws IOException {
+        TraceFileExporter exporter = new TraceFileExporter(tempDir.toString(), 1);
+        List<String> names = List.of("metrics.jsonl", "traces-manual.jsonl",
+                "traces-2026-02-30.jsonl", "traces-2024-02-29-copy.jsonl");
+        FileTime oldTime = FileTime.fromMillis(System.currentTimeMillis() - 10L * 86_400_000L);
+        for (String name : names) {
+            Files.setLastModifiedTime(Files.writeString(tempDir.resolve(name), "{}"), oldTime);
+        }
+
+        invokeCleanup(exporter);
+
+        for (String name : names) {
+            assertTrue(Files.exists(tempDir.resolve(name)), name);
+        }
+    }
+
+    @Test
     @DisplayName("cleanup only deletes .jsonl files")
     void test_cleanup_only_deletes_jsonl_files() throws IOException {
         TraceFileExporter exporter = new TraceFileExporter(tempDir.toString(), 1);
