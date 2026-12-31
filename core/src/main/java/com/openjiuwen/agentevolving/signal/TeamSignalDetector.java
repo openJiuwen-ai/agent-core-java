@@ -8,6 +8,7 @@ import com.openjiuwen.agentevolving.optimizer.LlmResilience;
 import com.openjiuwen.agentevolving.trajectory.Trajectory;
 import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.Model;
 
 import java.lang.reflect.Field;
@@ -15,6 +16,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -207,15 +209,27 @@ public class TeamSignalDetector {
         if (messages == null || messages.isEmpty()) {
             return List.of();
         }
-        int start = Math.max(0, messages.size() - 10);
         List<String> result = new ArrayList<>();
-        for (Object message : messages.subList(start, messages.size())) {
+        for (Object message : messages) {
             Object role = value(message, "role");
-            if ("user".equals(role == null ? "" : String.valueOf(role))) {
-                result.add(stringValue(value(message, "content")));
+            Object rawContent = value(message, "content");
+            String content = rawContent == null ? "" : Objects.requireNonNullElse(
+                    ContextUtils.extractTextContent(rawContent), "").trim();
+            if ("user".equals(role == null ? "" : String.valueOf(role))
+                    && !content.isEmpty()
+                    && !isSyntheticUserMessage(message, content)) {
+                result.add(content);
             }
         }
-        return result;
+        if (result.size() <= 10) {
+            return result;
+        }
+        return new ArrayList<>(result.subList(result.size() - 10, result.size()));
+    }
+
+    private static boolean isSyntheticUserMessage(Object message, String content) {
+        return ContextUtils.isSyntheticUserPayload(stringValue(value(message, "name")),
+                value(message, "metadata"), content);
     }
 
     private static Object value(Object source, String name) {

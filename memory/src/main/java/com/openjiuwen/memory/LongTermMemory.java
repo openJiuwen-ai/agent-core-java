@@ -19,6 +19,8 @@ import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
+import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.store.BaseDbStore;
 import com.openjiuwen.core.foundation.store.BaseKVStore;
@@ -58,6 +60,7 @@ import com.openjiuwen.memory.migration.RunMigrations;
 import com.openjiuwen.memory.process.extract.Generator;
 import com.openjiuwen.core.retrieval.embedding.APIEmbedding;
 import com.openjiuwen.core.runner.callback.MemoryEvents;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -483,11 +486,14 @@ public class LongTermMemory {
             List<BaseMessage> safeMessages = messages == null ? List.of() : messages;
             for (int index = 0; index < safeMessages.size(); index++) {
                 BaseMessage message = safeMessages.get(index);
+                Object rawContent = message.getContent();
                 MessageAddRequest addRequest = MessageAddRequest.builder()
                         .userId(userId)
                         .scopeId(scopeId)
                         .role(message.getRole())
-                        .content(message.getContentAsString())
+                        .content(rawContent == null ? "" : Objects.requireNonNullElse(
+                                ContextUtils.extractTextContent(rawContent), ""))
+                        .metadata(message.getMetadata())
                         .sessionId(sessionId)
                         .timestamp(baseTimestamp.plusNanos(index * 1_000_000L))
                         .build();
@@ -1087,19 +1093,14 @@ public class LongTermMemory {
     private CheckMessagesResult checkMessages(List<BaseMessage> messages) {
         List<BaseMessage> outMessages = new ArrayList<>();
         boolean hasHumanMessage = false;
-        String humanRole = new UserMessage("").getRole();
         for (BaseMessage message : messages) {
-            if (humanRole.equals(message.getRole())) {
+            if (ContextUtils.isRealUserMessage(message)) {
                 outMessages.add(message);
                 hasHumanMessage = true;
                 continue;
             }
-            String content = message.getContentAsString();
-            int maxLen = sysMemConfig.getInputMsgMaxLen();
-            if (content.length() > maxLen) {
-                message.setContent(content.substring(0, maxLen));
-            }
-            outMessages.add(message);
+            BaseMessage normalized = normalizeForPrompt(message, sysMemConfig.getInputMsgMaxLen());
+            outMessages.add(normalized);
         }
         return new CheckMessagesResult(hasHumanMessage, outMessages);
     }
@@ -1115,21 +1116,62 @@ public class LongTermMemory {
                 messageManager.get(userId, scopeId, sessionId, historyWindowSize)
         );
         List<BaseMessage> historyMessages = new ArrayList<>();
-        String humanRole = new UserMessage("").getRole();
         for (Map.Entry<BaseMessage, ZonedDateTime> row : rows) {
             BaseMessage message = row.getKey();
-            if (humanRole.equals(message.getRole())) {
+            if (ContextUtils.isRealUserMessage(message)) {
                 historyMessages.add(message);
                 continue;
             }
-            String content = message.getContentAsString();
-            int maxLen = sysMemConfig.getInputMsgMaxLen();
-            if (content.length() > maxLen) {
-                message.setContent(content.substring(0, maxLen));
-            }
-            historyMessages.add(message);
+            BaseMessage normalized = normalizeForPrompt(message, sysMemConfig.getInputMsgMaxLen());
+            historyMessages.add(normalized);
         }
         return historyMessages;
+    }
+
+    private static BaseMessage normalizeForPrompt(BaseMessage message, int maxLen) {
+        Object rawContent = message.getContent();
+        if (rawContent instanceof String text && text.length() <= maxLen) {
+            return message;
+        }
+        String text = rawContent == null ? "" : Objects.requireNonNullElse(
+                ContextUtils.extractTextContent(rawContent), "");
+        String truncated = text.length() > maxLen ? text.substring(0, maxLen) : text;
+        return copyWithContent(message, truncated);
+    }
+
+    private static BaseMessage copyWithContent(BaseMessage source, String content) {
+        BaseMessage copy;
+        if (source instanceof UserMessage) {
+            copy = new UserMessage(content);
+        } else if (source instanceof AssistantMessage assistantMessage) {
+            copy = copyAssistantMessage(assistantMessage, content);
+        } else if (source instanceof ToolMessage toolMessage) {
+            copy = new ToolMessage(
+                    content, toolMessage.getToolCallId(), toolMessage.getName());
+        } else if (source instanceof SystemMessage) {
+            copy = new SystemMessage(content);
+        } else {
+            copy = new BaseMessage(source.getRole(), content);
+        }
+        copy.setName(source.getName());
+        copy.setMetadata(source.getMetadata() == null ? null : new LinkedHashMap<>(source.getMetadata()));
+        return copy;
+    }
+
+    private static AssistantMessage copyAssistantMessage(AssistantMessage source, String content) {
+        AssistantMessage copy = new AssistantMessage(content);
+        copy.setToolCalls(source.getToolCalls() == null ? null : new ArrayList<>(source.getToolCalls()));
+        copy.setUsageMetadata(source.getUsageMetadata());
+        copy.setResponseModel(source.getResponseModel());
+        copy.setFinishReason(source.getFinishReason());
+        copy.setParserContent(source.getParserContent());
+        copy.setReasoningContent(source.getReasoningContent());
+        copy.setPromptTokenIds(source.getPromptTokenIds() == null
+                ? null : new ArrayList<>(source.getPromptTokenIds()));
+        copy.setCompletionTokenIds(source.getCompletionTokenIds() == null
+                ? null : new ArrayList<>(source.getCompletionTokenIds()));
+        copy.setLogprobs(source.getLogprobs());
+        return copy;
     }
 
     private static boolean validateId(LogEventType eventType, String scopeId) {

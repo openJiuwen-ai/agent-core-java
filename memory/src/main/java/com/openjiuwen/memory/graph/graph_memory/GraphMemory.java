@@ -4,7 +4,7 @@
 
 package com.openjiuwen.memory.graph.graph_memory;
 
-
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.retrieval.common.SearchResult;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -1167,6 +1167,18 @@ public class GraphMemory {
         return lookupTables.getEpisode(row);
     }
 
+    private static boolean isSyntheticUserMessage(Map<String, Object> message) {
+        return ContextUtils.isSyntheticUserMap(message);
+    }
+
+    private static String substituteRole(String role, Map<String, String> replacements) {
+        if (replacements == null || !replacements.containsKey(role)) {
+            return role;
+        }
+        return replacements.get(role);
+    }
+
+
     private static String formatConversationContent(Object content, Map<String, String> replacements) {
         List<?> messages;
         if (content instanceof Map<?, ?> single) {
@@ -1176,17 +1188,19 @@ public class GraphMemory {
         } else {
             throw error("The content must be str or list of messages in dict or BaseMessage");
         }
-        List<Map<String, Object>> messageMaps = GraphMemoryUtils.msgToDict(messages);
+        List<Map<String, Object>> messageMaps = GraphMemoryUtils.msgToDict(messages, true, Map.of());
         List<String> lines = new ArrayList<>();
         for (Map<String, Object> message : messageMaps) {
             if (!message.containsKey("role") || !message.containsKey("content")) {
                 throw error("The content is not a list of dict with keys role and content");
             }
-            String role = String.valueOf(message.get("role"));
-            if (replacements != null && replacements.containsKey(role)) {
-                role = replacements.get(role);
-            }
-            lines.add(role + ": " + message.get("content"));
+            String rawRole = String.valueOf(message.get("role"));
+            String role = "user".equals(rawRole) && isSyntheticUserMessage(message)
+                    ? "context" : substituteRole(rawRole, replacements);
+            Object rawContent = message.get("content");
+            String text = rawContent == null ? "" : Objects.requireNonNullElse(
+                    ContextUtils.extractTextContent(rawContent), "");
+            lines.add(role + ": " + text);
         }
         return String.join("\n", lines);
     }

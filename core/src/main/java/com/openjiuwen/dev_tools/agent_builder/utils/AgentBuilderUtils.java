@@ -9,6 +9,7 @@ import com.openjiuwen.core.common.exception.ValidationError;
 import com.openjiuwen.core.common.logging.LogManager;
 import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.common.security.JsonUtils;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -20,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -63,7 +65,9 @@ public final class AgentBuilderUtils {
         for (Map<String, ?> message : dialogHistory) {
             Object role = message.containsKey("role") ? message.get("role") : "unknown";
             Object content = message.containsKey("content") ? message.get("content") : "";
-            lines.add(String.valueOf(role) + ": " + String.valueOf(content));
+            String contentText = content == null ? "" : Objects.requireNonNullElse(
+                    ContextUtils.extractTextContent(content), "");
+            lines.add(String.valueOf(role) + ": " + contentText);
         }
         return String.join(separator, lines);
     }

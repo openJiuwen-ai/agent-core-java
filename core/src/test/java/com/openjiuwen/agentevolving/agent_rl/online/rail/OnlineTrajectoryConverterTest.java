@@ -10,10 +10,13 @@ import com.openjiuwen.agentevolving.trajectory.Trajectory;
 import com.openjiuwen.agentevolving.trajectory.TrajectoryStep;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Mirrors Python tests for
@@ -109,6 +112,47 @@ class OnlineTrajectoryConverterTest {
                 Map.of("role", "assistant", "content", "previous turn"),
                 batch.getSamples().get(0).getMessages().get(1)
         );
+    }
+
+    @Test
+    void messageToDictNormalizesMapSingularToolCall() {
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("role", "assistant");
+        message.put("content", "");
+        message.put("custom_field", "kept");
+        message.put("tool_call", Map.of(
+                "id", "call_1",
+                "type", "function",
+                "function", Map.of("name", "search", "arguments", "{}")));
+
+        Map<String, Object> result = TrajectoryConverterHelper.messageToDict(message);
+
+        assertEquals("kept", result.get("custom_field"));
+        assertEquals("assistant", result.get("role"));
+        assertFalse(result.containsKey("tool_call"));
+        Object toolCalls = result.get("tool_calls");
+        assertTrue(toolCalls instanceof List<?> list && list.size() == 1
+                && list.get(0) instanceof Map<?, ?> callMap
+                && "search".equals(callMap.get("name"))
+                && "{}".equals(callMap.get("arguments")));
+    }
+
+    @Test
+    void responseToDictNormalizesMapSingularToolCall() {
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("role", "assistant");
+        response.put("tool_calls", List.of(Map.of(
+                "id", "call_1",
+                "type", "function",
+                "function", Map.of("name", "search", "arguments", "{}"))));
+
+        Map<String, Object> result = TrajectoryConverterHelper.responseToDict(response);
+
+        Object toolCalls = result.get("tool_calls");
+        assertTrue(toolCalls instanceof List<?> list && list.size() == 1
+                && list.get(0) instanceof Map<?, ?> callMap
+                && "search".equals(callMap.get("name"))
+                && "{}".equals(callMap.get("arguments")));
     }
 
     private static final class BrokenMessage {

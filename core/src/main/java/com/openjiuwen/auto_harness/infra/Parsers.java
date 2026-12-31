@@ -12,6 +12,7 @@ import com.openjiuwen.auto_harness.schema.AutoHarnessSchema.Gap;
 import com.openjiuwen.auto_harness.schema.AutoHarnessSchema.OptimizationTask;
 import com.openjiuwen.auto_harness.schema.AutoHarnessSchema.PipelineSelectionArtifact;
 import com.openjiuwen.auto_harness.schema.AutoHarnessSchema.PullRequestDraft;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -20,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
@@ -184,10 +186,11 @@ public final class Parsers {
         if (payload instanceof Map<?, ?> map) {
             Object content = map.get("content");
             if (isTruthy(content)) {
-                return String.valueOf(content);
+                return Objects.requireNonNullElse(ContextUtils.extractTextContent(content), "");
             }
             Object output = map.get("output");
-            return isTruthy(output) ? String.valueOf(output) : "";
+            return isTruthy(output)
+                    ? Objects.requireNonNullElse(ContextUtils.extractTextContent(output), "") : "";
         }
         if (payload instanceof String text) {
             return text;

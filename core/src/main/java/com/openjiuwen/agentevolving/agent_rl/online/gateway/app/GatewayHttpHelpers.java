@@ -88,8 +88,11 @@ public final class GatewayHttpHelpers {
             delta.put("content", text);
         }
         Object toolCalls = message.get("tool_calls");
+        if (!pythonTruthy(toolCalls)) {
+            toolCalls = message.get("tool_call");
+        }
         if (pythonTruthy(toolCalls)) {
-            delta.put("tool_calls", toolCalls);
+            delta.put("tool_calls", toolCalls instanceof List<?> ? toolCalls : List.of(toolCalls));
         }
         Object reasoningContent = message.get("reasoning_content");
         if (pythonTruthy(reasoningContent)) {

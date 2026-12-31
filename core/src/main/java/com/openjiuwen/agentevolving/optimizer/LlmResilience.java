@@ -8,6 +8,7 @@ import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.exception.ErrorHelper;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
@@ -17,6 +18,7 @@ import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -285,12 +287,13 @@ public final class LlmResilience {
         }
         if (response instanceof BaseMessage message) {
             Object content = message.getContent();
-            return content != null ? String.valueOf(content) : "";
+            return content == null ? "" : Objects.requireNonNullElse(
+                    ContextUtils.extractTextContent(content), "");
         }
         if (response instanceof Map<?, ?> map) {
             Object content = map.get("content");
             if (content != null) {
-                return String.valueOf(content);
+                return Objects.requireNonNullElse(ContextUtils.extractTextContent(content), "");
             }
             Object text = map.get("text");
             return text != null ? String.valueOf(text) : "";

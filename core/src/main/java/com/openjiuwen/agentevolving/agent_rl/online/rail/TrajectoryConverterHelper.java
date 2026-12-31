@@ -59,33 +59,16 @@ public final class TrajectoryConverterHelper {
 
     @SuppressWarnings("unchecked")
     public static Map<String, Object> messageToDict(Object message) {
-        if (message instanceof Map<?, ?>) {
-            return (Map<String, Object>) jsonValue(message);
+        if (message instanceof Map<?, ?> map) {
+            return mapMessageToDict(map);
         }
         Map<String, Object> dumped = modelDump(message);
         if (dumped != null) {
-            return (Map<String, Object>) jsonValue(dumped);
+            return mapMessageToDict(dumped);
         }
-
         Object role = getAttribute(message, "role");
         if (role != null) {
-            Map<String, Object> out = new LinkedHashMap<>();
-            out.put("role", String.valueOf(role));
-            out.put("content", jsonValue(attributeOrDefault(message, "content", "")));
-
-            Object name = getAttribute(message, "name");
-            if (name != null) {
-                out.put("name", String.valueOf(name));
-            }
-            Object metadata = getAttribute(message, "metadata");
-            if (truthy(metadata)) {
-                out.put("metadata", jsonValue(metadata));
-            }
-            Object toolCalls = firstTruthy(getAttribute(message, "tool_calls"), getAttribute(message, "toolCalls"));
-            if (truthy(toolCalls)) {
-                out.put("tool_calls", jsonValue(toolCalls));
-            }
-            return out;
+            return messageAttributesToDict(message, role);
         }
         Map<String, Object> fallback = new LinkedHashMap<>();
         fallback.put("role", "unknown");
@@ -93,17 +76,131 @@ public final class TrajectoryConverterHelper {
         return fallback;
     }
 
+    private static Map<String, Object> mapMessageToDict(Map<?, ?> map) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        map.forEach((key, value) -> result.put(String.valueOf(key), jsonValue(value)));
+        Object toolCalls = firstTruthy(result.get("tool_calls"), result.get("toolCalls"));
+        if (!truthy(toolCalls)) {
+            toolCalls = result.get("tool_call");
+        }
+        result.remove("tool_call");
+        result.remove("toolCalls");
+        result.remove("tool_calls");
+        if (truthy(toolCalls)) {
+            result.put("tool_calls", jsonValue(normalizeToolCalls(toolCalls)));
+        }
+        return result;
+    }
+
+    private static Map<String, Object> messageAttributesToDict(Object message, Object role) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("role", String.valueOf(role));
+        out.put("content", jsonValue(attributeOrDefault(message, "content", "")));
+        putName(out, message);
+        putMetadata(out, message);
+        putToolCalls(out, message);
+        putToolCallId(out, message);
+        putReasoning(out, message);
+        putFinishReason(out, message);
+        putUsage(out, message);
+        return out;
+    }
+
+    private static void putName(Map<String, Object> out, Object message) {
+        Object name = getAttribute(message, "name");
+        if (name != null) {
+            out.put("name", String.valueOf(name));
+        }
+    }
+
+    private static void putMetadata(Map<String, Object> out, Object message) {
+        Object metadata = getAttribute(message, "metadata");
+        if (truthy(metadata)) {
+            out.put("metadata", jsonValue(metadata));
+        }
+    }
+
+    private static void putToolCalls(Map<String, Object> out, Object message) {
+        Object toolCalls = firstTruthy(getAttribute(message, "tool_calls"), getAttribute(message, "toolCalls"));
+        if (!truthy(toolCalls)) {
+            toolCalls = getAttribute(message, "tool_call");
+        }
+        if (truthy(toolCalls)) {
+            out.put("tool_calls", jsonValue(normalizeToolCalls(toolCalls)));
+        }
+    }
+
+    private static void putToolCallId(Map<String, Object> out, Object message) {
+        Object toolCallId = firstTruthy(getAttribute(message, "tool_call_id"),
+                getAttribute(message, "toolCallId"));
+        if (truthy(toolCallId)) {
+            out.put("tool_call_id", String.valueOf(toolCallId));
+        }
+    }
+
+    private static void putReasoning(Map<String, Object> out, Object message) {
+        Object reasoning = firstTruthy(getAttribute(message, "reasoning_content"),
+                getAttribute(message, "reasoningContent"));
+        if (truthy(reasoning)) {
+            out.put("reasoning_content", jsonValue(reasoning));
+        }
+    }
+
+    private static void putFinishReason(Map<String, Object> out, Object message) {
+        Object finishReason = firstTruthy(getAttribute(message, "finish_reason"),
+                getAttribute(message, "finishReason"));
+        if (truthy(finishReason)) {
+            out.put("finish_reason", String.valueOf(finishReason));
+        }
+    }
+
+    private static void putUsage(Map<String, Object> out, Object message) {
+        Object usage = firstTruthy(getAttribute(message, "usage_metadata"),
+                getAttribute(message, "usageMetadata"));
+        if (truthy(usage)) {
+            out.put("usage_metadata", jsonValue(usage));
+        }
+    }
+
+    private static Object normalizeToolCalls(Object toolCalls) {
+        List<?> calls = toolCalls instanceof List<?> list ? list : List.of(toolCalls);
+        List<Object> normalized = new ArrayList<>(calls.size());
+        for (Object call : calls) {
+            normalized.add(normalizeToolCall(call));
+        }
+        return normalized;
+    }
+
+    private static Object normalizeToolCall(Object call) {
+        if (!(call instanceof Map<?, ?> map)) {
+            return call;
+        }
+        Object function = map.get("function");
+        if (!(function instanceof Map<?, ?> functionMap)) {
+            return call;
+        }
+        Map<String, Object> flattened = new LinkedHashMap<>();
+        map.forEach((key, value) -> flattened.put(String.valueOf(key), value));
+        if (flattened.get("name") == null && functionMap.get("name") != null) {
+            flattened.put("name", functionMap.get("name"));
+        }
+        if (flattened.get("arguments") == null && functionMap.get("arguments") != null) {
+            flattened.put("arguments", functionMap.get("arguments"));
+        }
+        return flattened;
+    }
+
     @SuppressWarnings("unchecked")
     public static Map<String, Object> responseToDict(Object response) {
         if (response == null) {
             return new LinkedHashMap<>();
         }
-        if (response instanceof Map<?, ?>) {
-            return (Map<String, Object>) jsonValue(response);
+        if (response instanceof Map<?, ?> map) {
+            return mapMessageToDict(map);
         }
         Map<String, Object> dumped = modelDump(response);
         if (dumped != null) {
-            return (Map<String, Object>) jsonValue(dumped);
+            return mapMessageToDict(dumped);
         }
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -111,8 +208,11 @@ public final class TrajectoryConverterHelper {
         out.put("content", attributeOrDefault(response, "content", ""));
 
         Object toolCalls = firstTruthy(getAttribute(response, "tool_calls"), getAttribute(response, "toolCalls"));
+        if (toolCalls == null) {
+            toolCalls = getAttribute(response, "tool_call");
+        }
         if (toolCalls != null) {
-            out.put("tool_calls", jsonValue(toolCalls));
+            out.put("tool_calls", jsonValue(normalizeToolCalls(toolCalls)));
         }
         Object usage = firstTruthy(getAttribute(response, "usage_metadata"),
                 getAttribute(response, "usageMetadata"),

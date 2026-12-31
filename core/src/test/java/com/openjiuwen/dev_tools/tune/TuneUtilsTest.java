@@ -109,6 +109,16 @@ class TuneUtilsTest {
         assertTrue(result.contains("[expected answer]: answer:world"));
     }
 
+    @Test
+    void textHelpersReturnEmptyStringForNullMessageContent() {
+        AssistantMessage emptyContent = new AssistantMessage();
+        emptyContent.setContent(null);
+
+        assertEquals("", TuneUtils.getOutputStringFromMessage(emptyContent));
+        assertEquals("[assistant]: ", TuneUtils.getInputStringFromCase(
+                new MessageCase(List.of(emptyContent), Map.of())));
+    }
+
     private static AssistantMessage assistantWithToolCall() {
         return AssistantMessage.builder()
                 .content("")
