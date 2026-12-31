@@ -167,6 +167,8 @@ public enum StatusCode {
     MESSAGE_QUEUE_MESSAGE_PROCESS_EXECUTION_ERROR(110213, "process message error, error=''{reason}''"),
 
     DIST_MESSAGE_QUEUE_CLIENT_START_ERROR(110300, "distribute message queue client start error, error=''{reason}''"),
+    DIST_MESSAGE_QUEUE_BACKPRESSURE_REJECTED(110301,
+            "distributed runner rejected task due to backpressure, reason=''{reason}''"),
 
     RESOURCE_ID_VALUE_INVALID(110400, "{resource_type} id is invalid, reason=''{reason}''"),
     RESOURCE_TAG_VALUE_INVALID(110401, "tag is invalid, tag={tag}, reason=''{reason}''"),

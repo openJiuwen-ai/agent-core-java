@@ -44,6 +44,10 @@ public class DistributedConfig {
     @JsonProperty("reply_topic_template")
     private String replyTopicTemplate = "openjiuwen.reply.runner.{instance_id}";
 
+    @Builder.Default
+    @JsonProperty("backpressure_config")
+    private BackpressureConfig backpressureConfig = new BackpressureConfig();
+
     public String getAgentTopicTemplate(String envPrefix) {
         if (envPrefix != null && !envPrefix.isEmpty()) {
             return envPrefix + "." + agentTopicTemplate;
@@ -65,6 +69,7 @@ public class DistributedConfig {
                 .messageQueueConfig(messageQueueConfig == null ? null : messageQueueConfig.copy())
                 .agentTopicTemplate(agentTopicTemplate)
                 .replyTopicTemplate(replyTopicTemplate)
+                .backpressureConfig(backpressureConfig == null ? null : backpressureConfig.copy())
                 .build();
     }
 }
