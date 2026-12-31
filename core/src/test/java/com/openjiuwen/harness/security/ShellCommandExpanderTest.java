@@ -16,7 +16,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the text as written.
  */
 class ShellCommandExpanderTest {
-
     @Test
     void aPlainCommandStartsAtItsFirstWord() {
         assertThat(commandStart("rm -rf build")).isEqualTo(0);

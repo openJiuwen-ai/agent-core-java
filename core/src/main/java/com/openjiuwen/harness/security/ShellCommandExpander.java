@@ -31,7 +31,6 @@ import java.util.Set;
  * @since 0.1.19
  */
 final class ShellCommandExpander {
-
     /**
      * The command starts nowhere: the words hold nothing but wrappers, or a wrapper is followed by a form the
      * read does not know.
