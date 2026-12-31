@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * Refuses a shell call that would terminate the process this guard runs in, or one it started.
@@ -194,6 +195,15 @@ public final class HostGuard implements PermissionComponent {
             return null;
         }
         if (!targets.isEmpty()) {
+            // A target that names a whole process group reaches this process whenever it shares the group of
+            // the shell, so it is refused without asking for the protected set.
+            for (Long target : targets) {
+                if (isProcessGroupTarget(target)) {
+                    return target == CALLERS_PROCESS_GROUP
+                            ? "the command signals every process in the group of the shell, which holds the agent"
+                            : "the command signals the process group " + target + ", which can hold the agent";
+                }
+            }
             Set<Long> protectedSet = protectedProcesses.get();
             for (Long target : targets) {
                 if (protectedSet.contains(target)) {
@@ -267,6 +277,16 @@ public final class HostGuard implements PermissionComponent {
         return targetsAfterOptions(words, command + 1);
     }
 
+    /**
+     * Reads the process numbers a {@code kill} names, after its options. A target is a positive number; a
+     * zero names every process in the group of the caller, a negative number names a process group, and both
+     * reach the agent process when it shares the group of the shell. Both are given back as the special
+     * targets they are, so the caller refuses them; the sign is kept and never dropped.
+     *
+     * @param words the words of the segment, with its quotes removed
+     * @param first the index of the first word after {@code kill} and its options
+     * @return the process numbers named, with {@code 0} and negative numbers kept as written
+     */
     private static List<Long> targetsAfterOptions(List<String> words, int first) {
         List<Long> targets = new ArrayList<>();
         boolean hasOptionsEnded = false;
@@ -288,13 +308,41 @@ public final class HostGuard implements PermissionComponent {
                     continue;
                 }
             }
-            String number = word.startsWith("-") ? word.substring(1) : word;
+            boolean negative = word.startsWith("-");
+            String number = negative ? word.substring(1) : word;
             if (number.isEmpty() || !isDigits(number)) {
                 break;
             }
-            targets.add(Long.parseLong(number));
+            long target = Long.parseLong(number);
+            // A negative number names a process group and zero names the group of the caller; neither is a
+            // process number, and both can reach this process. Zero is kept apart from the negative numbers
+            // so the reason can name it; Long.MIN_VALUE is no process group.
+            if (negative) {
+                targets.add(-target);
+            } else if (target == 0L) {
+                targets.add(CALLERS_PROCESS_GROUP);
+            } else {
+                targets.add(target);
+            }
         }
         return targets;
+    }
+
+    /**
+     * The target {@code 0} of a {@code kill}: every process in the group of the caller. Held as a value no
+     * negative process-group number can take, so it is told apart from {@code kill -- -1}.
+     */
+    private static final long CALLERS_PROCESS_GROUP = Long.MIN_VALUE;
+
+    /**
+     * Tells whether a target reaches a whole process group rather than one process: {@code 0} and every
+     * negative number.
+     *
+     * @param target the target as read
+     * @return whether the target names a process group
+     */
+    private static boolean isProcessGroupTarget(long target) {
+        return target <= 0L;
     }
 
     /**
@@ -417,9 +465,12 @@ public final class HostGuard implements PermissionComponent {
     }
 
     /**
-     * Tells whether a named target is the current process. A target is the current process when it is its
-     * name, or a pattern of it: {@code java*}, {@code jav*}. A target that names a whole command line, the
-     * way {@code pkill -f} matches one, is read by its first word: the name of the program.
+     * Tells whether a named target is the current process. {@code pkill} and {@code killall} match the target
+     * against the name as an extended regular expression, so the target is read as one: {@code ^java$},
+     * {@code j.va} and {@code java|python} all name the process {@code java}. A target that is not a valid
+     * expression names nothing the guard can tell, so it is taken to name the process: a target the guard
+     * cannot read must not let a call through. A target that names a whole command line, the way
+     * {@code pkill -f} matches one, is read by its first word: the name of the program.
      *
      * @param target the name as written in the command
      * @return whether the target names the current process
@@ -446,25 +497,12 @@ public final class HostGuard implements PermissionComponent {
         if (wanted.isEmpty()) {
             return false;
         }
-        if (!wanted.contains("*") && !wanted.contains("?")) {
-            return wanted.equals(current);
+        try {
+            return Pattern.compile(wanted, Pattern.CASE_INSENSITIVE).matcher(current).find();
+        } catch (PatternSyntaxException error) {
+            // Not an expression the guard can read; the process it names is unknown, so it is taken to match.
+            return true;
         }
-        return Pattern.compile(globToRegex(wanted), Pattern.CASE_INSENSITIVE).matcher(current).matches();
-    }
-
-    private static String globToRegex(String glob) {
-        StringBuilder regex = new StringBuilder();
-        for (int i = 0; i < glob.length(); i++) {
-            char c = glob.charAt(i);
-            if (c == '*') {
-                regex.append(".*");
-            } else if (c == '?') {
-                regex.append('.');
-            } else {
-                regex.append(Pattern.quote(String.valueOf(c)));
-            }
-        }
-        return regex.toString();
     }
 
     private static String basename(String word) {

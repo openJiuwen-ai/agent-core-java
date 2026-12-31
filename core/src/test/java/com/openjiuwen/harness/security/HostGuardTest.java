@@ -188,6 +188,58 @@ class HostGuardTest {
     }
 
     @Test
+    void aTargetThatNamesTheAgentProcessAsAnExpressionIsRefused() {
+        // pkill and killall match the name as an extended regular expression, not as a glob.
+        HostGuard guard = new HostGuard(() -> Set.of(SELF), () -> "java");
+
+        for (String command : new String[] {
+                "pkill '^java$'",
+                "pkill 'j.va'",
+                "pkill 'java|python'",
+                "pkill '^j'",
+                "killall -r 'ja.a'",
+                "pkill -f '^java -jar x.jar$'"}) {
+            PermissionResult result = guard.evaluate("bash", Map.of("command", command));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getPermission()).as(command).isEqualTo(PermissionLevel.DENY);
+            assertThat(result.getReason()).as(command).contains("by its name");
+        }
+    }
+
+    @Test
+    void aTargetThatIsNotAnExpressionIsRefusedBecauseItCannotBeRead() {
+        // An expression that does not compile names an unknown set of processes; the guard does not let it through.
+        HostGuard guard = new HostGuard(() -> Set.of(SELF), () -> "java");
+
+        assertThat(guard.evaluate("bash", Map.of("command", "pkill 'java('"))).isNotNull();
+    }
+
+    @Test
+    void aTargetThatNamesAProcessGroupIsRefused() {
+        for (String command : new String[] {
+                "kill 0",
+                "kill -9 0",
+                "kill -- -1",
+                "kill -- -" + SELF,
+                "kill -9 -- -1",
+                "sudo kill -- -1"}) {
+            PermissionResult result = guard().evaluate("bash", Map.of("command", command));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getPermission()).as(command).isEqualTo(PermissionLevel.DENY);
+            assertThat(result.getReason()).as(command).contains("group");
+        }
+    }
+
+    @Test
+    void aSignalNumberIsNotReadAsAProcessGroup() {
+        // -9 is the signal, and the target after it is a process.
+        assertThat(guard().evaluate("bash", Map.of("command", "kill -9 " + OTHER))).isNull();
+        assertThat(guard().evaluate("bash", Map.of("command", "kill -s KILL " + OTHER))).isNull();
+    }
+
+    @Test
     void aTargetThatNamesAnotherProcessSaysNothing() {
         HostGuard guard = new HostGuard(() -> Set.of(SELF), () -> "java");
 
