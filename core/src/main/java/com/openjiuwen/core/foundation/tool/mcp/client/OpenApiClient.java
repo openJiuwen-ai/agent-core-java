@@ -17,6 +17,7 @@ import org.yaml.snakeyaml.Yaml;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -464,14 +465,17 @@ public class OpenApiClient implements McpClient {
     }
 
     /**
-     * Converts a timeout in seconds to milliseconds with exact decimal
-     * arithmetic, so fractional second values do not lose precision.
+     * Rounds a positive timeout up to whole milliseconds so the HTTP request
+     * never receives a zero duration or a shorter timeout than requested.
      *
      * @param seconds timeout value in seconds
-     * @return the same timeout value in milliseconds
+     * @return the timeout in milliseconds, capped at Long.MAX_VALUE
      */
     private static long secondsToMillis(float seconds) {
-        return BigDecimal.valueOf(seconds).multiply(BigDecimal.valueOf(1000L)).longValue();
+        return new BigDecimal(Float.toString(seconds)).movePointRight(3)
+                .setScale(0, RoundingMode.CEILING)
+                .min(BigDecimal.valueOf(Long.MAX_VALUE))
+                .longValueExact();
     }
 
     private static Map<String, Object> valueAsMap(Object value) {

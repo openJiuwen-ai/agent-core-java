@@ -52,6 +52,18 @@ class OpenApiClientTimeoutTest {
     }
 
     @Test
+    @DisplayName("a positive sub-millisecond timeout remains a valid request timeout")
+    @Timeout(10)
+    void subMillisecondTimeoutInterruptsDelayedEndpoint() throws Exception {
+        server = startDelayedServer(2000L);
+        OpenApiClient client = new OpenApiClient(specConfig());
+        assertThat(client.connect(0, McpServerConfig.NO_TIMEOUT)).isTrue();
+
+        assertThatThrownBy(() -> client.callTool("slow_get", Map.of(), 0.0005f))
+                .isInstanceOf(HttpTimeoutException.class);
+    }
+
+    @Test
     @DisplayName("positive callTool timeout interrupts a delayed OpenAPI endpoint")
     @Timeout(10)
     void positiveTimeoutInterruptsDelayedEndpoint() throws Exception {
