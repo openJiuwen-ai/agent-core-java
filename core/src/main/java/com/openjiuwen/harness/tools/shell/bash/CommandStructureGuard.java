@@ -10,6 +10,7 @@ import com.openjiuwen.harness.security.PermissionResult;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -33,7 +34,6 @@ import java.util.regex.Pattern;
  * @since 0.1.19
  */
 public final class CommandStructureGuard implements PermissionComponent {
-
     /**
      * Prefix of the rule of every answer this component gives, in the vocabulary of the reference implementation.
      */
@@ -80,16 +80,17 @@ public final class CommandStructureGuard implements PermissionComponent {
         if (toolArgs == null || !(toolArgs.get(ARG_COMMAND) instanceof String command) || command.isBlank()) {
             return null;
         }
-        List<String> expanded = CommandGuard.expand(command);
-        if (expanded == null) {
+        Optional<List<String>> expanded = CommandGuard.expand(command);
+        if (expanded.isEmpty()) {
             return refusal(UNREADABLE_RULE, "a wrapping form could not be read");
         }
+        List<String> commands = expanded.get();
         String ported = CommandGuard.portedRefusal(command);
         // The first entry is the outer text, judged above; the rest are the nested commands and the decoded
         // scripts. The decoded script of an encoded PowerShell payload is a script about to run, so the forms
         // that hide a command are looked for in it as well.
-        for (int i = 1; ported.isEmpty() && i < expanded.size(); i++) {
-            ported = CommandGuard.portedRefusal(expanded.get(i));
+        for (int i = 1; ported.isEmpty() && i < commands.size(); i++) {
+            ported = CommandGuard.portedRefusal(commands.get(i));
         }
         if (!ported.isEmpty()) {
             return refusal(RULE_PREFIX + ported, ported);

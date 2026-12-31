@@ -23,18 +23,6 @@ public final class CommandRiskClassifier {
     /** Matches the start of a command or a shell separator, optionally followed by a system binary prefix. */
     private static final String COMMAND_BOUNDARY = "(^|[;&|\\s])(?:/(?:usr/)?(?:s?bin)/)?";
 
-    /** Approval categories surfaced to the permission rail. */
-    public enum Risk {
-        /** Package manager installs that pull remote dependencies. */
-        DEPENDENCY_INSTALL,
-        /** Commands that reach the network. */
-        NETWORK_ACCESS,
-        /** Interpreters, build tools and project-local executables. */
-        SCRIPT_EXECUTION,
-        /** Explicit writable paths outside the workspace. */
-        OUTSIDE_WORKSPACE_WRITE
-    }
-
     private static final Pattern PRIVILEGE_COMMAND = Pattern.compile(
             "(?i)" + COMMAND_BOUNDARY + "(sudo|doas|pkexec|su)(?=\\s|$)");
     private static final Pattern SYSTEM_PACKAGE_COMMAND = Pattern.compile(
@@ -70,10 +58,24 @@ public final class CommandRiskClassifier {
             "(?i)" + COMMAND_BOUNDARY + "rm\\s+[^;&|]*(--no-preserve-root|(^|\\s)/(?=\\s|$))");
     private static final Pattern FORK_BOMB = Pattern.compile("\\(\\)\\s*\\{[^}]*\\|[^}]*&[^}]*}");
 
+    /** Approval categories surfaced to the permission rail. */
+    public enum Risk {
+        /** Package manager installs that pull remote dependencies. */
+        DEPENDENCY_INSTALL,
+        /** Commands that reach the network. */
+        NETWORK_ACCESS,
+        /** Interpreters, build tools and project-local executables. */
+        SCRIPT_EXECUTION,
+        /** Explicit writable paths outside the workspace. */
+        OUTSIDE_WORKSPACE_WRITE
+    }
+
     private CommandRiskClassifier() {
     }
 
-    /** Return a reason when a command is forbidden even in full-access mode. */
+    /**
+     * Returns a reason when a command is forbidden even in full-access mode.
+     */
     public static String prohibitedReason(String command) {
         String value = command == null ? "" : command.strip();
         if (value.isEmpty()) {
@@ -97,7 +99,9 @@ public final class CommandRiskClassifier {
         return "";
     }
 
-    /** Determine the independent approval categories represented by tool arguments. */
+    /**
+     * Determines the independent approval categories represented by tool arguments.
+     */
     public static List<Risk> classify(Map<String, Object> arguments) {
         Map<String, Object> values = arguments == null ? Map.of() : arguments;
         String command = String.valueOf(values.getOrDefault("command", ""));
@@ -118,7 +122,9 @@ public final class CommandRiskClassifier {
         return List.copyOf(risks);
     }
 
-    /** Stable lower-case values used in WebUI interrupt context. */
+    /**
+     * Gives the stable lower-case values used in the WebUI interrupt context.
+     */
     public static List<String> labels(Map<String, Object> arguments) {
         return classify(arguments).stream().map(risk -> risk.name().toLowerCase(Locale.ROOT)).toList();
     }

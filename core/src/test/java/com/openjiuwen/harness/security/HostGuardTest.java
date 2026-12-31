@@ -223,7 +223,14 @@ class HostGuardTest {
                 "kill -- -1",
                 "kill -- -" + SELF,
                 "kill -9 -- -1",
-                "sudo kill -- -1"}) {
+                "sudo kill -- -1",
+                // The signal is named once; a negative number after it is a process group, with or without --.
+                "kill -9 -1",
+                "kill -s 9 -1",
+                "kill -s KILL -1",
+                "kill -9 -" + SELF,
+                "kill -s 9 -" + SELF,
+                "sh -c 'kill -9 -1'"}) {
             PermissionResult result = guard().evaluate("bash", Map.of("command", command));
 
             assertThat(result).as(command).isNotNull();
@@ -237,6 +244,9 @@ class HostGuardTest {
         // -9 is the signal, and the target after it is a process.
         assertThat(guard().evaluate("bash", Map.of("command", "kill -9 " + OTHER))).isNull();
         assertThat(guard().evaluate("bash", Map.of("command", "kill -s KILL " + OTHER))).isNull();
+        // A lone negative option is the signal, and nothing is targeted.
+        assertThat(guard().evaluate("bash", Map.of("command", "kill -1"))).isNull();
+        assertThat(guard().evaluate("bash", Map.of("command", "kill -9"))).isNull();
     }
 
     @Test

@@ -9,10 +9,10 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Unit tests for the command guard.
@@ -111,7 +111,7 @@ class CommandGuardTest {
                 "bash -- -c",
                 "/bin/sh /opt/tool.sh")) {
             assertEquals("", CommandGuard.prohibitedReason(command), command);
-            assertEquals(List.of(command), CommandGuard.expand(command), command);
+            assertEquals(Optional.of(List.of(command)), CommandGuard.expand(command), command);
         }
     }
 
@@ -211,16 +211,15 @@ class CommandGuardTest {
 
     @Test
     void expandListsOuterCommandFirstThenNested() {
-        List<String> expanded = CommandGuard.expand("bash -c \"sudo id\"");
-        assertNotNull(expanded);
+        List<String> expanded = CommandGuard.expand("bash -c \"sudo id\"").orElseThrow();
         assertEquals(List.of("bash -c \"sudo id\"", "sudo id"), expanded);
     }
 
     @Test
-    void expandReturnsEmptyForBlankAndNullForUnreadable() {
-        assertEquals(List.of(), CommandGuard.expand(null));
-        assertEquals(List.of(), CommandGuard.expand("   "));
-        assertNull(CommandGuard.expand("bash -c \"sudo id"));
+    void expandReturnsEmptyForBlankAndNothingForUnreadable() {
+        assertEquals(Optional.of(List.of()), CommandGuard.expand(null));
+        assertEquals(Optional.of(List.of()), CommandGuard.expand("   "));
+        assertTrue(CommandGuard.expand("bash -c \"sudo id").isEmpty());
     }
 
     @Test

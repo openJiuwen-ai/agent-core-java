@@ -109,27 +109,27 @@ class ShellCommandExpanderTest {
 
     @Test
     void aShellThatReadsFromAFileCarriesNoText() {
-        assertThat(innerText("bash script.sh").shell()).isFalse();
-        assertThat(innerText("bash").shell()).isFalse();
-        assertThat(innerText("bash -e script.sh").shell()).isFalse();
-        assertThat(innerText("powershell -File script.ps1").shell()).isFalse();
-        assertThat(innerText("rm -rf build").shell()).isFalse();
+        assertThat(innerText("bash script.sh").isShell()).isFalse();
+        assertThat(innerText("bash").isShell()).isFalse();
+        assertThat(innerText("bash -e script.sh").isShell()).isFalse();
+        assertThat(innerText("powershell -File script.ps1").isShell()).isFalse();
+        assertThat(innerText("rm -rf build").isShell()).isFalse();
     }
 
     @Test
     void aCommandThatIsNotAShellCarriesNoText() {
-        assertThat(innerText("echo bash").shell()).isFalse();
-        assertThat(innerText("kill 1").shell()).isFalse();
+        assertThat(innerText("echo bash").isShell()).isFalse();
+        assertThat(innerText("kill 1").isShell()).isFalse();
     }
 
     @Test
     void aCommandTextThatWasNotReadIsGivenAsSuch() {
         // The option names a text, but no word follows it.
-        assertThat(innerText("bash -c").readable()).isFalse();
+        assertThat(innerText("bash -c").isReadable()).isFalse();
         // An encoded payload is a command text this read cannot open.
-        assertThat(innerText("powershell -EncodedCommand cgBlAG0A").readable()).isFalse();
+        assertThat(innerText("powershell -EncodedCommand cgBlAG0A").isReadable()).isFalse();
         // The option names a text, but no word follows it.
-        assertThat(innerText("cmd /c").readable()).isFalse();
+        assertThat(innerText("cmd /c").isReadable()).isFalse();
     }
 
     @Test
@@ -140,7 +140,7 @@ class ShellCommandExpanderTest {
         assertThat(innerText("eval \"rm\" -rf build").text()).isEqualTo("rm -rf build");
         assertThat(innerText("sudo eval \"rm a\"").text()).isEqualTo("rm a");
         // eval on its own runs an empty text, which removes nothing.
-        assertThat(innerText("eval").shell()).isFalse();
+        assertThat(innerText("eval").isShell()).isFalse();
     }
 
     @Test
@@ -157,8 +157,8 @@ class ShellCommandExpanderTest {
 
     @Test
     void cmdWithoutACommandOptionCarriesNoText() {
-        assertThat(innerText("cmd").shell()).isFalse();
-        assertThat(innerText("cmd /q").shell()).isFalse();
+        assertThat(innerText("cmd").isShell()).isFalse();
+        assertThat(innerText("cmd /q").isShell()).isFalse();
     }
 
     @Test

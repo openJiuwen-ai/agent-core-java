@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -49,8 +50,10 @@ public final class CommandGuard {
 
     private static final Pattern SHELL_NAME = Pattern.compile(
             "(?i)(?:^|[;&|\\s(])(?:\\S*/)?(?:bash|sh|zsh|dash|ksh)(?:\\.exe)?(?:\\s|$)");
+
     private static final Pattern ENCODED_COMMAND = Pattern.compile(
             "(?i)\\b(?:powershell|pwsh)(?:\\.exe)?\\b[^\\n]*?-(?:enc|encodedcommand)\\b[\\s\"']*(\\S*)");
+
     /**
      * {@code Invoke-Expression} in command position: at the start of a line or after {@code ;}, a line break,
      * {@code |} or {@code &}. A command that only carries the word as an argument, such as {@code grep iex .},
@@ -58,6 +61,7 @@ public final class CommandGuard {
      */
     private static final Pattern INVOKE_EXPRESSION = Pattern.compile(
             "(?i)(?:^|[;\\n|&])\\s*(?:invoke-expression|iex)\\b");
+
     /**
      * {@code Invoke-Expression} inside a script passed to a PowerShell entry point, such as
      * {@code powershell -c "iex ..."}: the payload is about to run, although it does not sit in command position.
@@ -66,6 +70,7 @@ public final class CommandGuard {
             "(?i)\\b(?:powershell|pwsh)(?:\\.exe)?\\b[^\\n]*-(?:c|command)\\s+[\"'][^\"']*"
                     + "\\b(?:invoke-expression|iex)\\b");
     private static final Pattern SCRIPTBLOCK_CREATE = Pattern.compile("(?i)\\[scriptblock\\]::create\\b");
+
     /**
      * The PowerShell call operator {@code &} followed by what a static read cannot see through: a script block
      * or an expression in parentheses, such as {@code & {Get-Date}}, or a variable that holds the command, such
@@ -113,14 +118,15 @@ public final class CommandGuard {
         if (outer != null && !outer.isEmpty()) {
             return outer;
         }
-        List<String> expanded = expand(text);
-        if (expanded == null) {
+        Optional<List<String>> expanded = expand(text);
+        if (expanded.isEmpty()) {
             // The wrapping cannot be read, so the nested commands are unknown; the classifier judges the outer
             // text alone, and the unreadable form is refused by CommandStructureGuard when the policy is on.
             return "";
         }
+        List<String> commands = expanded.get();
         // The first entry is the outer text, which was judged above; the rest are the nested commands.
-        for (String nested : expanded.subList(1, expanded.size())) {
+        for (String nested : commands.subList(1, commands.size())) {
             String reason = hardRules.apply(nested);
             if (reason != null && !reason.isEmpty()) {
                 return reason;
@@ -133,18 +139,18 @@ public final class CommandGuard {
      * Returns the outer command and every command nested in it, each with its wrapping removed.
      *
      * <p>The list starts with the outer command, followed by the nested commands in the order they were read. A
-     * command whose wrapping cannot be read returns {@code null}, so the caller can refuse it. An empty command
+     * command whose wrapping cannot be read returns nothing, so the caller can refuse it. An empty command
      * returns the empty list.
      *
      * @param command the command text; {@code null} counts as empty
-     * @return the commands to judge, or {@code null} when a wrapping form could not be read
+     * @return the commands to judge, or nothing when a wrapping form could not be read
      */
-    static List<String> expand(String command) {
+    static Optional<List<String>> expand(String command) {
         if (command == null || command.isBlank()) {
-            return List.of();
+            return Optional.of(List.of());
         }
         List<String> collected = new ArrayList<>();
-        return collect(command, 0, collected) ? List.copyOf(collected) : null;
+        return collect(command, 0, collected) ? Optional.of(List.copyOf(collected)) : Optional.empty();
     }
 
     /**
@@ -186,12 +192,12 @@ public final class CommandGuard {
         if (!hasBalancedQuotes(command)) {
             return false;
         }
-        List<String> nested = nestedPayloads(command);
-        if (nested == null) {
+        Optional<List<String>> nested = nestedPayloads(command);
+        if (nested.isEmpty()) {
             return false;
         }
         collected.add(command.strip());
-        for (String payload : nested) {
+        for (String payload : nested.get()) {
             if (!collect(payload, depth + 1, collected)) {
                 return false;
             }
@@ -203,9 +209,9 @@ public final class CommandGuard {
      * Returns the payloads of the wrapping forms found in one command, in the order they appear.
      *
      * @param command the command text
-     * @return the nested payloads, or {@code null} when a wrapping form could not be read
+     * @return the nested payloads, or nothing when a wrapping form could not be read
      */
-    private static List<String> nestedPayloads(String command) {
+    private static Optional<List<String>> nestedPayloads(String command) {
         List<String> payloads = new ArrayList<>();
         Matcher shell = SHELL_NAME.matcher(command);
         while (shell.find()) {
@@ -213,15 +219,15 @@ public final class CommandGuard {
             if (payloadAt >= 0) {
                 String payload = quotedOrBareToken(command, payloadAt);
                 if (payload == null) {
-                    return null;
+                    return Optional.empty();
                 }
                 payloads.add(payload);
             }
         }
         if (!substitutionPayloads(command, payloads) || !encodedPayloads(command, payloads)) {
-            return null;
+            return Optional.empty();
         }
-        return payloads;
+        return Optional.of(payloads);
     }
 
     /**
@@ -244,13 +250,13 @@ public final class CommandGuard {
                 return -1;
             }
             String word = wordEndingAt(command, index);
-            if (word.equals("--")) {
+            if ("--".equals(word)) {
                 return -1;
             }
-            if (word.equals("-c") || word.equals("--command")) {
+            if ("-c".equals(word) || "--command".equals(word)) {
                 return index + word.length();
             }
-            if (word.equals("-o") || word.equals("-O") || word.equals("+o") || word.equals("+O")) {
+            if ("-o".equals(word) || "-O".equals(word) || "+o".equals(word) || "+O".equals(word)) {
                 index = index + word.length();
                 index = skipWhitespace(command, index);
                 index = index + wordEndingAt(command, index).length();
@@ -260,7 +266,7 @@ public final class CommandGuard {
                 String name = word.length() > 2 ? word.substring(2) : "";
                 int equals = name.indexOf('=');
                 String optionName = equals < 0 ? name : name.substring(0, equals);
-                if (equals < 0 && (optionName.equals("rcfile") || optionName.equals("init-file"))) {
+                if (equals < 0 && ("rcfile".equals(optionName) || "init-file".equals(optionName))) {
                     index = index + word.length();
                     index = skipWhitespace(command, index);
                     index = index + wordEndingAt(command, index).length();
@@ -293,10 +299,11 @@ public final class CommandGuard {
     }
 
     private static int skipWhitespace(String command, int index) {
-        while (index < command.length() && Character.isWhitespace(command.charAt(index))) {
-            index++;
+        int at = index;
+        while (at < command.length() && Character.isWhitespace(command.charAt(at))) {
+            at++;
         }
-        return index;
+        return at;
     }
 
     private static String wordEndingAt(String command, int from) {

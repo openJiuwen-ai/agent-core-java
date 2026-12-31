@@ -46,19 +46,6 @@ import java.util.Set;
  */
 public final class DeletionCountGuard implements PermissionComponent {
     /**
-     * The count of one call: the total and the top-level targets it was counted over.
-     */
-    record CountResult(long total, List<Path> paths) {
-    }
-
-    /**
-     * Signals that the range of a deletion could not be determined.
-     */
-    static final class RangeUnknown extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-    }
-
-    /**
      * The rule of every answer this guard gives.
      */
     public static final String RULE = "del_guard:batch_delete";
@@ -116,6 +103,26 @@ public final class DeletionCountGuard implements PermissionComponent {
      * commands the way a semicolon does.
      */
     private static final String BACKGROUND_OPERATOR = "&";
+
+    /**
+     * The characters the shell expands inside a word: the dollar of a variable or of a command
+     * substitution, the percent of a variable of cmd, the backtick of a command substitution, and
+     * the characters of a glob.
+     */
+    private static final String EXPANSION_CHARACTERS = "$%`*?[]{}";
+
+    /**
+     * The count of one call: the total and the top-level targets it was counted over.
+     */
+    record CountResult(long total, List<Path> paths) {
+    }
+
+    /**
+     * Signals that the range of a deletion could not be determined.
+     */
+    static final class RangeUnknown extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
 
     private final Path workspaceRoot;
     private final int threshold;
@@ -246,7 +253,7 @@ public final class DeletionCountGuard implements PermissionComponent {
                 continue;
             }
             ShellCommandExpander.InnerText inner = ShellCommandExpander.innerText(argv, start);
-            if (!inner.readable()) {
+            if (!inner.isReadable()) {
                 throw new RangeUnknown();
             }
             if (inner.text() != null) {
@@ -338,7 +345,7 @@ public final class DeletionCountGuard implements PermissionComponent {
         boolean hasExpressionStarted = false;
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
-            if (hasExpressionStarted || arg.startsWith("-") || arg.equals("!") || arg.equals("(")) {
+            if (hasExpressionStarted || arg.startsWith("-") || "!".equals(arg) || "(".equals(arg)) {
                 hasExpressionStarted = true;
                 if (!FIND_KNOWN_OPTIONS.contains(arg)) {
                     throw new RangeUnknown();
@@ -366,6 +373,22 @@ public final class DeletionCountGuard implements PermissionComponent {
     }
 
     /**
+     * Tells whether a word holds a character the shell would expand: a variable, a command substitution or a
+     * glob. The tilde is not among them, because it is expanded only at the start of a word.
+     *
+     * @param word the word as written
+     * @return whether the word holds such a character
+     */
+    private static boolean holdsExpansion(String word) {
+        for (int i = 0; i < word.length(); i++) {
+            if (EXPANSION_CHARACTERS.indexOf(word.charAt(i)) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Resolves one operand against the directory the command runs in. A path that still holds something the
      * shell would expand cannot be resolved by a static read: a variable, a glob, or the home directory.
      *
@@ -374,10 +397,7 @@ public final class DeletionCountGuard implements PermissionComponent {
      * @return the normalised path, or {@code null} when the operand holds what the shell would expand
      */
     private static Path resolve(String operand, Path workdir) {
-        if (operand.indexOf('$') >= 0 || operand.indexOf('%') >= 0 || operand.indexOf('`') >= 0
-                || operand.indexOf('*') >= 0 || operand.indexOf('?') >= 0 || operand.indexOf('[') >= 0
-                || operand.indexOf(']') >= 0 || operand.indexOf('{') >= 0 || operand.indexOf('}') >= 0
-                || operand.startsWith("~")) {
+        if (holdsExpansion(operand) || operand.startsWith("~")) {
             return null;
         }
         Path path = Path.of(operand);
@@ -426,5 +446,4 @@ public final class DeletionCountGuard implements PermissionComponent {
         String name = normalized.substring(normalized.lastIndexOf('/') + 1);
         return name.toLowerCase(Locale.ROOT).replaceAll("\\.exe$", "");
     }
-
 }

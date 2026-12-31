@@ -32,16 +32,6 @@ import java.util.Set;
  */
 final class ShellCommandExpander {
     /**
-     * The command text a shell is started with, and whether it was read.
-     *
-     * @param shell whether the command is a shell that can carry a command text
-     * @param text the command text; {@code null} when the shell carries none, or when it was not read
-     * @param readable whether a command text the shell carries was read; {@code true} when it carries none
-     */
-    record InnerText(boolean shell, String text, boolean readable) {
-    }
-
-    /**
      * The command starts nowhere: the words hold nothing but wrappers, or a wrapper is followed by a form the
      * read does not know.
      */
@@ -122,6 +112,16 @@ final class ShellCommandExpander {
      * The answer for a command that is not a shell, or a shell that carries no command text.
      */
     private static final InnerText NO_TEXT = new InnerText(false, null, true);
+
+    /**
+     * The command text a shell is started with, and whether it was read.
+     *
+     * @param isShell whether the command is a shell that can carry a command text
+     * @param text the command text; {@code null} when the shell carries none, or when it was not read
+     * @param isReadable whether a command text the shell carries was read; {@code true} when it carries none
+     */
+    record InnerText(boolean isShell, String text, boolean isReadable) {
+    }
 
     private ShellCommandExpander() {
     }

@@ -100,6 +100,11 @@ public class PermissionEngine {
         this(toConfigMap(config), llm, modelName, workspaceRoot);
     }
 
+    /**
+     * Replaces the permissions config of this engine and builds its checks again.
+     *
+     * @param config the new permissions config, as the engine holds it
+     */
     public void updateConfig(Map<String, Object> config) {
         this.config = normalizeConfig(config);
         this.enabled = boolOrDefault(this.config.get("enabled"), true);

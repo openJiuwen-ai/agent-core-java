@@ -240,7 +240,7 @@ public final class HostGuard implements PermissionComponent {
                 continue;
             }
             ShellCommandExpander.InnerText inner = ShellCommandExpander.innerText(argv, start);
-            if (!inner.readable()) {
+            if (!inner.isReadable()) {
                 // A shell that carries a command text the guard cannot open may hold any termination command.
                 return "the command starts a shell with a command text the guard cannot read";
             }
@@ -285,9 +285,9 @@ public final class HostGuard implements PermissionComponent {
                 addAll(targets, CIM_PROCESSID, unquoted);
             }
         }
-        boolean handsListing = LISTING_PIPE.matcher(bare).find();
+        boolean isListingHanded = LISTING_PIPE.matcher(bare).find();
         String namedTarget = namedTargetOf(text);
-        if (targets.isEmpty() && !handsListing && namedTarget == null) {
+        if (targets.isEmpty() && !isListingHanded && namedTarget == null) {
             return null;
         }
         if (!targets.isEmpty()) {
@@ -315,7 +315,7 @@ public final class HostGuard implements PermissionComponent {
         if (namedTarget != null) {
             return "the command names the agent process by its name: " + namedTarget;
         }
-        if (handsListing) {
+        if (isListingHanded) {
             return "the command hands a process listing that names no process to a termination command";
         }
         return null;
@@ -406,6 +406,11 @@ public final class HostGuard implements PermissionComponent {
      * reach the agent process when it shares the group of the shell. Both are given back as the special
      * targets they are, so the caller refuses them; the sign is kept and never dropped.
      *
+     * <p>The signal is named once. The first {@code -s NAME|N}, {@code -n N} or {@code -SIGNAL} is the signal,
+     * and a negative number after it is a process group, because that is how {@code kill} tells the two apart:
+     * {@code kill -9 -1} signals every process the caller can, and {@code kill -- -1} does the same with the
+     * default signal.
+     *
      * @param words the words of the segment, with its quotes removed
      * @param first the index of the first word after {@code kill} and its options
      * @return the process numbers named, with {@code 0} and negative numbers kept as written
@@ -413,6 +418,7 @@ public final class HostGuard implements PermissionComponent {
     private static List<Long> targetsAfterOptions(List<String> words, int first) {
         List<Long> targets = new ArrayList<>();
         boolean hasOptionsEnded = false;
+        boolean hasSignal = false;
         for (int index = first; index < words.size(); index++) {
             String word = words.get(index);
             if (!hasOptionsEnded) {
@@ -424,10 +430,12 @@ public final class HostGuard implements PermissionComponent {
                     return List.of();
                 }
                 if ("-s".equals(word) || "-n".equals(word)) {
+                    hasSignal = true;
                     index++;
                     continue;
                 }
-                if (OPTION_WORD.matcher(word).matches()) {
+                if (!hasSignal && OPTION_WORD.matcher(word).matches()) {
+                    hasSignal = true;
                     continue;
                 }
             }
