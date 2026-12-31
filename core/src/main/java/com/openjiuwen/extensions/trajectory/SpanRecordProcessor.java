@@ -59,18 +59,22 @@ public final class SpanRecordProcessor implements SpanProcessor {
      */
     public void registerConsumer(TrajectoryRecordConsumer consumer) {
         Objects.requireNonNull(consumer, "consumer");
-        if (!consumers.contains(consumer)) {
-            consumers.add(consumer);
+        synchronized (consumers) {
+            if (consumers.stream().noneMatch(existing -> existing == consumer)) {
+                consumers.add(consumer);
+            }
         }
     }
 
     /**
-     * Remove a previously registered consumer.
+     * Remove only the previously registered instance, regardless of value equality.
      *
      * @param consumer consumer to remove
      */
     public void unregisterConsumer(TrajectoryRecordConsumer consumer) {
-        consumers.remove(consumer);
+        synchronized (consumers) {
+            consumers.removeIf(existing -> existing == consumer);
+        }
     }
 
     /**
