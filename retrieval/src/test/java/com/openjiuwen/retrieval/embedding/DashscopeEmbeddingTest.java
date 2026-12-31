@@ -170,6 +170,16 @@ class DashscopeEmbeddingTest {
     }
 
     @Test
+    void embedDocumentsUsesSingleItemBatchesForNonPositiveSizes() {
+        try (StubDashscopeEmbedding model = new StubDashscopeEmbedding(
+                new EmbeddingConfig("test-model", "https://dashscope.aliyuncs.com/api/v1/", "test-key"))) {
+            assertEquals(2, model.embedDocumentsSync(List.of("a", "b"), 0, Map.of()).size());
+            assertEquals(2, model.embedDocuments(List.of("c", "d"), -1, Map.of()).join().size());
+            assertEquals(List.of(List.of("a"), List.of("b"), List.of("c"), List.of("d")), model.calls);
+        }
+    }
+
+    @Test
     void embedDocumentsRejectsEmptyList() {
         DashscopeEmbedding model = new DashscopeEmbedding(
                 new EmbeddingConfig("test-model", "https://dashscope.aliyuncs.com/api/v1/", "test-key"));
@@ -302,6 +312,7 @@ class DashscopeEmbeddingTest {
 
         @Override
         protected List<List<Double>> getEmbeddingsSync(List<?> input, Map<String, Object> options) {
+            assertFalse(input.isEmpty(), "Embedding batches must not be empty");
             this.lastInput = input;
             List<Object> batch = new ArrayList<>(input);
             calls.add(new LinkedHashMap<Integer, Object>() {

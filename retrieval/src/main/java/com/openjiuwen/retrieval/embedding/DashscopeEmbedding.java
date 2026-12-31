@@ -112,7 +112,7 @@ public class DashscopeEmbedding extends APIEmbedding {
                                                  Integer batchSize,
                                                  Map<String, Object> kwargs) {
         List<Object> nonEmpty = normalizeInputs(validateEmbedDocs(texts));
-        int effectiveBatchSize = batchSize != null ? batchSize : (maxBatchSize > 0 ? maxBatchSize : 1);
+        int effectiveBatchSize = Math.max(1, batchSize != null ? batchSize : maxBatchSize);
         if (maxBatchSize > 0) {
             effectiveBatchSize = Math.min(effectiveBatchSize, maxBatchSize);
         }
