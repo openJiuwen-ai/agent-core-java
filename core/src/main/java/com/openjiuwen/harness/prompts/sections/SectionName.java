@@ -31,4 +31,5 @@ public final class SectionName {
     public static final String EXTERNAL_MEMORY = "external_memory";
     public static final String COMPLETION_SIGNAL = "completion_signal";
     public static final String VERIFICATION_CONTRACT = "verification_contract";
+    public static final String SUBAGENT_TOOLS = "subagent_tools";
 }

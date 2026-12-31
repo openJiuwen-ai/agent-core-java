@@ -1,0 +1,233 @@
+%% subagent_runtime 六条链路时序图（对应 documents/zh/subagent_runtime_design.md §4.1–4.6）
+
+%% ===== 4.1 链路 1: spawn =====
+sequenceDiagram
+    autonumber
+    participant LLM as 父ReActAgent(模型调用)
+    participant Tool as SubagentSpawnTool
+    participant Reg as SubagentControlRegistry
+    participant C as SubagentControl
+    participant R as SubagentRegistry
+    participant M as SubagentSessionManager
+    participant I as SubagentInstance
+    participant W as subagent-worker
+    participant D as SubagentEventDispatcher
+    participant PS as 父AgentSessionApi
+
+    LLM->>Tool: invokeInternal({subagent_type, task_description, display_name, role}, {session})
+    Tool->>Tool: 校验必填四字段；resolveSubagentTypeName(parentAgent, subagent_type, allowed)
+    Tool->>Reg: getControl(parentAgent, session)
+    Reg->>Reg: 命中缓存？setParentSession + mergePersistedRecords；否则 new SubagentControl + hydrate()
+    Reg-->>Tool: control
+    Tool->>C: spawn(type, query, null, displayName, role)
+    C->>C: sid = SubagentIds.buildSubagentId(parentSessionId, type, sticky)
+    C->>M: find(sid) → 存活则抛 runtimeError("already live")
+    C->>C: taskId = newTaskId(); presentation = resolve(...); taskDescription = truncate(query,2000)
+    C->>R: reserveSlot()
+    alt count >= maxSubagents
+        R-->>C: capacityExceeded(used,limit)
+        C->>R: lruCandidates() → 逐个 instance.isEvictable()
+        C->>C: close(evictedSid, "evicted") → storeClosedRecord + registry.release + persist
+        C->>R: reserveSlot() (重试)
+    end
+    R-->>C: reservation
+    C->>M: create(params) → SubagentInstance(workerPool, turnPool, semaphore)
+    M->>I: 构造 + 装配 Hooks(onChunk/onTurn*/onStatusChanged) + startWorker()
+    C->>R: reservation.commit(metadata)
+    C->>I: enqueue(UserInputOp(query, taskId))
+    I->>W: scheduleWorker() (CAS workerScheduled) → drainLoop
+    C->>D: emitRunningForTurn → describeOne → offerStatus(projection)
+    D->>PS: writeStream(OutputSchema("subagent_updated", 0, {subagent_updated:{...}}))
+    C-->>Tool: SpawnResult(sid, taskId, PENDING_INIT/RUNNING)
+    Tool-->>LLM: ToolOutput.success({subagent_id, sub_session_id, task_id, status})
+
+%% ===== 4.2 链路 2: 单 turn 执行 =====
+sequenceDiagram
+    autonumber
+    participant W as subagent-worker
+    participant I as SubagentInstance
+    participant S as Semaphore(maxConcurrentRunning)
+    participant T as subagent-turn
+    participant Sub as 子Agent(DeepAgent)
+    participant TS as turnSession(AgentSessionApi)
+    participant AP as ActivityProjector
+    participant TP as TranscriptProjector
+    participant AGG as TurnOutputAggregator
+    participant C as SubagentControl
+    participant D as SubagentEventDispatcher
+    participant PS as 父AgentSessionApi
+
+    W->>I: drainLoop → poll() = UserInputOp
+    I->>I: turnClaimed = true; currentTaskId = op.taskId
+    I->>S: acquire()
+    I->>I: interruptRequested = false; setStatus(RUNNING) → channel.set + hooks.onStatusChanged
+    I->>T: submit(runOneTurn(op))
+    I->>T: future.get(turnTimeoutMillis)
+
+    T->>TS: sessionFactory.get() → preRun(Map.of("inputs", inputs))
+    Note over TS: AgentSession.preRun → checkpointer.preAgentExecute（恢复历史）
+    T->>I: hooks.onTurnStart(session) → KVCache prepareSubagent（亲和开启时）
+    T->>TP: beginTurn(taskId, query) → onTurnStreamStart
+    TP->>D: offerTranscript(SubagentMessage(role=user, event_type=""))
+    D->>PS: writeStream(OutputSchema("subagent_message", ...))
+
+    T->>Sub: stream({query, conversationId: subagentId}, session)
+    loop 每个 chunk
+        Sub-->>T: chunk (llm_output / llm_reasoning / tool_call / tool_output / answer / error)
+        T->>AGG: consume(chunk)
+        T->>AP: project(chunk, taskId) → activities
+        AP->>D: offerActivity(activity)  (先经 activityReady gate)
+        D->>PS: writeStream("subagent_activity", ...)
+        T->>TP: project(chunk, taskId)
+        TP->>D: offerTranscript(message)
+        D->>PS: writeStream("subagent_message", ...)
+    end
+
+    T->>AP: flushPending(taskId)（thinking 尾部）
+    T->>TP: endTurn(taskId, AGG) → chat.final | chat.error
+    T->>I: settleTurn(op, AGG) → 非 error: lastOutput/lastTaskId + COMPLETED；error: ERRORED
+    I->>D: onStatusChanged(status) → C.handleInstanceStatusChanged
+    D-->>PS: emitStatusUpdate（subagent_updated）
+    T->>TS: closeStream()（quiet）
+    T->>I: hooks.onTurnFinished(session, succeeded) → KVCache finishSubagent
+    T->>S: release()
+    I->>I: currentTurn = null; turnClaimed = false
+
+%% ===== 4.3 链路 3: wait =====
+sequenceDiagram
+    autonumber
+    participant LLM as 父ReActAgent
+    participant Tool as SubagentWaitTool
+    participant C as SubagentControl
+    participant M as SubagentSessionManager
+    participant I as SubagentInstance
+    participant RX as StatusReceiver
+    participant PS as 父AgentSessionApi
+
+    LLM->>Tool: invokeInternal({subagent_ids:[...], timeout_ms})
+    Tool->>Tool: 解析 subagent_ids（兼容 subagent_id 单数）；校验 timeout_ms 为整数（缺省 2400000）
+    Tool->>C: waitFor(ids, timeoutMs)
+    C->>C: timeoutMs = clamp([10000, 3600000]); deadline = now + timeoutMs
+    loop 每个去重 sid
+        C->>M: find(sid)
+        alt 不存在
+            C-->>C: statuses[sid] = NOT_FOUND
+        else 存在
+            C->>RX: instance.subscribeStatus()
+            C->>I: hasPendingWork()?
+            alt current.isFinal() && !hasPendingWork()
+                C-->>C: statuses[sid] = current（短路）
+            else
+                C->>RX: waitForFinal(remainingMillis)
+                RX->>RX: 循环: while !current.isFinal() → condition.awaitNanos
+                RX-->>C: 终态（或超时返回当前状态）
+            end
+        end
+    end
+    C->>C: timedOut = any(!isFinal); results = COMPLETED 的 lastOutput; outputFiles = latestAnsweredTurn.outputFile
+    C-->>Tool: WaitResult
+    Tool->>C: emitStatusUpdate(sid, session) × N
+    C->>PS: writeStream("subagent_updated", ...)
+    Tool-->>LLM: ToolOutput.success({statuses, results, output_files, timed_out})
+
+%% ===== 4.4 链路 4: close =====
+sequenceDiagram
+    autonumber
+    participant LLM as 父ReActAgent
+    participant Tool as SubagentCloseTool
+    participant C as SubagentControl
+    participant M as SubagentSessionManager
+    participant I as SubagentInstance
+    participant W as subagent-worker
+    participant R as SubagentRegistry
+    participant PS as 父AgentSessionApi
+
+    LLM->>Tool: invokeInternal({subagent_id})
+    Tool->>C: close(sid, "manual")
+    C->>M: find(sid)（缺失 → notFound）
+    C->>I: agentStatus() → previous
+    alt previous.kind == RUNNING
+        C-->>Tool: runtimeError("cannot close running subagent: sid")
+    else
+        C->>C: metadata.closedAtMs = now
+        C->>M: remove(sid, "manual") → 从索引摘除（含 projectors）
+        C->>I: shutdown("manual")
+        I->>I: interrupt()（取消当前 turn）
+        I->>W: enqueue(ShutdownOp("manual")) + scheduleWorker()
+        W->>I: _handleShutdown → setStatus(CLOSED("manual")) → channel.close() → closed = true
+        C->>C: storeClosedRecord(metadata) + trimClosedRecords(limit=max(maxSubagents*2,1))
+        C->>R: release(sid)（配额 -1）
+        C->>C: persist() → flush() + parentSession.commit()
+        C->>PS: writeStream("subagent_updated", {status:"closed", closed_reason:"manual", lifecycle:"closed"})
+        C-->>Tool: previous
+    end
+    Tool-->>LLM: ToolOutput.success({subagent_id, previous_status})
+
+%% ===== 4.5 链路 5: resume =====
+sequenceDiagram
+    autonumber
+    participant LLM as 父ReActAgent
+    participant Tool as SubagentResumeTool
+    participant C as SubagentControl
+    participant CP as Checkpointer
+    participant R as SubagentRegistry
+    participant M as SubagentSessionManager
+    participant I as SubagentInstance
+    participant PS as 父AgentSessionApi
+
+    LLM->>Tool: invokeInternal({subagent_id})
+    Tool->>C: resume(sid)
+    C->>M: find(sid)
+    alt 存活且未关闭
+        C->>I: hasActiveTurn()? → 无则 setStatus(COMPLETED)（idle 化）
+        C-->>Tool: {restored=false, message="Instance is already live; use subagent_send_input directly."}
+    else 已关闭或已淘汰
+        C->>C: record = closedRecords.get(sid)（miss → mergePersistedRecords() 重查）
+        C->>PS: getState("subagents") → records[sid]
+        alt 仍无 record 或 record.closed_at 为空
+            C-->>Tool: notFound（DEEPAGENT_SUBAGENT_NOT_FOUND）
+        end
+        C->>CP: CheckpointerFactory.getCheckpointer().sessionExists(sid)
+        CP-->>C: boolean
+        alt false
+            C-->>Tool: notFound
+        end
+        C->>R: reserveSlot()（含 LRU 淘汰分支）
+        C->>M: restore(params) → 复用 create（新实例、新 worker、新 projectors）
+        C->>R: reservation.commit(buildMetadataFromRecord(record, taskId=null))
+        C->>C: closedRecords.remove(sid)
+        C->>I: finalizeResumeIdle → 若 !hasActiveTurn 且状态 ∈ {PENDING_INIT, RUNNING} → setStatus(COMPLETED) → emitStatusUpdate → flush()
+        C-->>Tool: ResumeResult{status=COMPLETED, restored=true}
+    end
+    Tool-->>LLM: ToolOutput.success({subagent_id, status, turn_outcome, restored[, message]})
+
+%% ===== 4.6 链路 6: 动态注册 =====
+sequenceDiagram
+    autonumber
+    participant Ext as 扩展包(订阅者)
+    participant Bus as EventBus(EventBusHolder)
+    participant HF as HarnessFactory.enrichConfig
+    participant CC as SubagentComposer
+    participant Dead as 父DeepAgent 构建
+    participant T as subagents 列表
+
+    Note over Ext,Bus: 启动期：扩展包 subscribe 两个事件并注册自己的处理逻辑
+    Ext->>Bus: subscribe(SubagentDisposeEvent, e -> e.remove("my_preset"))
+    Ext->>Bus: subscribe(SubagentRegisterEvent, e -> e.addSpec(mySpec))
+
+    HF->>HF: subagents = new ArrayList<>(config.getSubagents())
+    HF->>CC: composeSubagentSpecs(subagents, EventBusHolder.getInstance(), language, [general-purpose])
+    CC->>CC: 补齐 origin=preset；校验名字非空且不重复（不通过则原样返回）
+    CC->>Bus: publish(SubagentDisposeEvent(language, presetNames))
+    Bus->>Ext: remove("my_preset")（订阅者异常由 dispatchTo 捕获）
+    CC->>CC: removed = removedNames ∩ presets → composed 去 removed
+    CC->>CC: occupied = composed.names + reservedNames
+    CC->>Bus: publish(SubagentRegisterEvent(language, occupied))
+    Bus->>Ext: addSpec(spec)
+    CC->>CC: 遍历 specs：重名 → 跳过；origin=preset → 改 extension；加入 composed
+    CC-->>HF: composed 列表
+    HF->>HF: injectGeneralPurposeSubagent(subagents, ...)（若开）
+    HF->>HF: populateDefaultRails(source, subagents) → runtime 分支: SubagentRail(false, true)
+    HF-->>Dead: createDeepAgent → new DeepAgent(...) → ensureInitialized()
+    Dead->>T: registerConfiguredRails → SubagentRail.init(agent)
+    Note over Dead,T: SubagentRail.init 在 runtime 模式注册 6 个 subagent_* 工具

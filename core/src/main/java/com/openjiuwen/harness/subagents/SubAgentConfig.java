@@ -130,6 +130,13 @@ public class SubAgentConfig {
     private ContextEngineConfig contextEngineConfig;
 
     /**
+     * Where this sub-agent comes from: {@code preset} for a host declaration, or
+     * {@code package:<package id>} for one added by an extension package. {@code null} means the
+     * caller never labelled it and the composer treats it as a preset.
+     */
+    private String origin;
+
+    /**
      * setEnableTaskLoop.
      * 
      * @param value value

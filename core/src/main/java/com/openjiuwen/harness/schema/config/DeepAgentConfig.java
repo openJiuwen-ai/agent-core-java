@@ -106,6 +106,12 @@ public class DeepAgentConfig {
     private Map<String, Object> factoryKwargs = new LinkedHashMap<>();
     @Builder.Default
     private boolean isAsyncSubagentEnabled = false;
+    /**
+     * Whether the subagent runtime replaces the task-tool delegation path. Defaults to
+     * {@code false} so every existing behaviour stays reachable.
+     */
+    @Builder.Default
+    private boolean isSubagentRuntimeEnabled = false;
     @Builder.Default
     private boolean isGeneralPurposeAgentEnabled = false;
     @Builder.Default
@@ -233,6 +239,17 @@ public class DeepAgentConfig {
         }
 
         /**
+         * enableSubagentRuntime.
+         *
+         * @param isEnabled isEnabled
+         * @return the result
+         * @since 0.1.19
+         */
+        public DeepAgentConfigBuilder enableSubagentRuntime(boolean isEnabled) {
+            return this.isSubagentRuntimeEnabled(isEnabled);
+        }
+
+        /**
          * isRestrictToWorkDir.
          * 
          * @param isEnabled isEnabled
@@ -294,6 +311,16 @@ public class DeepAgentConfig {
      */
     public boolean isEnableAsyncSubagent() {
         return isAsyncSubagentEnabled;
+    }
+
+    /**
+     * isEnableSubagentRuntime.
+     *
+     * @return the result
+     * @since 0.1.19
+     */
+    public boolean isEnableSubagentRuntime() {
+        return isSubagentRuntimeEnabled;
     }
 
     /**
