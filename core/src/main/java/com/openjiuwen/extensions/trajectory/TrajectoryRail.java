@@ -317,10 +317,10 @@ public final class TrajectoryRail extends DeepAgentRail {
                             usage.getCacheTokens());
                 }
             }
-            if (assistantMessage.getFinishReason() != null) {
+            String finishReason = assistantMessage.getFinishReason();
+            if (finishReason != null && !"null".equals(finishReason)) {
                 span.setAttribute(TrajectorySemConv.GEN_AI_RESPONSE_FINISH_REASONS,
-                        OtlpJsonCodec.writeValueAsJson(
-                                List.of(assistantMessage.getFinishReason())));
+                        OtlpJsonCodec.writeValueAsJson(List.of(finishReason)));
             }
             return;
         }

@@ -7,6 +7,7 @@ package com.openjiuwen.extensions.trajectory;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
@@ -99,8 +100,23 @@ class TrajectoryRailTest {
         assertThat(outputMessages.get(0).get("role").asText()).isEqualTo("assistant");
         assertThat(outputMessages.get(0).get("parts").get(0).get("content").asText())
                 .isEqualTo("done");
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_RESPONSE_FINISH_REASONS)).isEmpty();
         assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_SYSTEM_INSTRUCTIONS))
                 .hasValueSatisfying(value -> assertThat(value).contains("be nice"));
+    }
+
+    @Test
+    void modelCallKeepsReportedFinishReason() throws JsonProcessingException {
+        AssistantMessage response = new AssistantMessage("partial");
+        response.setFinishReason("length");
+        rail.beforeModelCall(modelContext(ModelCallInputs.builder()
+                .messages(List.of("hi")).build()));
+        rail.afterModelCall(callbackContext(Map.of("response", response)));
+
+        JsonNode spanNode = MAPPER.readTree(finals.get(0).otlpJson())
+                .at("/resourceSpans/0/scopeSpans/0/spans/0");
+        assertThat(attribute(spanNode, TrajectorySemConv.GEN_AI_RESPONSE_FINISH_REASONS))
+                .contains("[\"length\"]");
     }
 
     @Test
