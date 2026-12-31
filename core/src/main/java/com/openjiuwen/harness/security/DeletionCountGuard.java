@@ -111,19 +111,6 @@ public final class DeletionCountGuard implements PermissionComponent {
      */
     private static final String EXPANSION_CHARACTERS = "$%`*?[]{}";
 
-    /**
-     * The count of one call: the total and the top-level targets it was counted over.
-     */
-    record CountResult(long total, List<Path> paths) {
-    }
-
-    /**
-     * Signals that the range of a deletion could not be determined.
-     */
-    static final class RangeUnknown extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-    }
-
     private final Path workspaceRoot;
     private final int threshold;
 
@@ -136,6 +123,19 @@ public final class DeletionCountGuard implements PermissionComponent {
     public DeletionCountGuard(Path workspaceRoot, int threshold) {
         this.workspaceRoot = workspaceRoot;
         this.threshold = threshold;
+    }
+
+    /**
+     * The count of one call: the total and the top-level targets it was counted over.
+     */
+    record CountResult(long total, List<Path> paths) {
+    }
+
+    /**
+     * Signals that the range of a deletion could not be determined.
+     */
+    static final class RangeUnknown extends RuntimeException {
+        private static final long serialVersionUID = 1L;
     }
 
     /**

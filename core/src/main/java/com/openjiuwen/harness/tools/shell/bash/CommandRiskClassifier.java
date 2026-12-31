@@ -58,6 +58,9 @@ public final class CommandRiskClassifier {
             "(?i)" + COMMAND_BOUNDARY + "rm\\s+[^;&|]*(--no-preserve-root|(^|\\s)/(?=\\s|$))");
     private static final Pattern FORK_BOMB = Pattern.compile("\\(\\)\\s*\\{[^}]*\\|[^}]*&[^}]*}");
 
+    private CommandRiskClassifier() {
+    }
+
     /** Approval categories surfaced to the permission rail. */
     public enum Risk {
         /** Package manager installs that pull remote dependencies. */
@@ -70,11 +73,11 @@ public final class CommandRiskClassifier {
         OUTSIDE_WORKSPACE_WRITE
     }
 
-    private CommandRiskClassifier() {
-    }
-
     /**
      * Returns a reason when a command is forbidden even in full-access mode.
+     *
+     * @param command the command text as the model wrote it
+     * @return the reason the command is forbidden, or an empty string when it is not
      */
     public static String prohibitedReason(String command) {
         String value = command == null ? "" : command.strip();
@@ -101,6 +104,9 @@ public final class CommandRiskClassifier {
 
     /**
      * Determines the independent approval categories represented by tool arguments.
+     *
+     * @param arguments the arguments of the tool call; {@code null} reads as no arguments
+     * @return the categories the call falls in, in a fixed order; empty when it falls in none
      */
     public static List<Risk> classify(Map<String, Object> arguments) {
         Map<String, Object> values = arguments == null ? Map.of() : arguments;
@@ -124,6 +130,9 @@ public final class CommandRiskClassifier {
 
     /**
      * Gives the stable lower-case values used in the WebUI interrupt context.
+     *
+     * @param arguments the arguments of the tool call; {@code null} reads as no arguments
+     * @return the names of the categories in lower case, in the order {@link #classify} gives them
      */
     public static List<String> labels(Map<String, Object> arguments) {
         return classify(arguments).stream().map(risk -> risk.name().toLowerCase(Locale.ROOT)).toList();

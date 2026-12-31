@@ -113,6 +113,9 @@ final class ShellCommandExpander {
      */
     private static final InnerText NO_TEXT = new InnerText(false, null, true);
 
+    private ShellCommandExpander() {
+    }
+
     /**
      * The command text a shell is started with, and whether it was read.
      *
@@ -121,9 +124,6 @@ final class ShellCommandExpander {
      * @param isReadable whether a command text the shell carries was read; {@code true} when it carries none
      */
     record InnerText(boolean isShell, String text, boolean isReadable) {
-    }
-
-    private ShellCommandExpander() {
     }
 
     /**
