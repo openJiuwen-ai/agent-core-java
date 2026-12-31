@@ -12,6 +12,14 @@ import com.openjiuwen.extensions.context_evolver.core.op.SequentialOp;
 import com.openjiuwen.extensions.context_evolver.core.MemoryPersistenceHelper;
 import com.openjiuwen.extensions.context_evolver.core.schema.VectorNode;
 import com.openjiuwen.extensions.context_evolver.core.vector_store.MemoryVectorStore;
+import com.openjiuwen.core.foundation.store.Embedding;
+import com.openjiuwen.core.foundation.store.EmbeddingConfig;
+import com.openjiuwen.core.retrieval.embedding.APIEmbedding;
+import com.openjiuwen.extensions.context_evolver.retrieve.task.reme.ReMeAsyncLlm;
+import com.openjiuwen.extensions.context_evolver.retrieve.task.reasoning_bank.MattsAsyncLlm;
+import com.openjiuwen.extensions.context_evolver.summary.task.ace.AceAsyncLlm;
+import com.openjiuwen.extensions.context_evolver.summary.task.reme.ReMeSummaryAsyncLlm;
+import com.openjiuwen.extensions.context_evolver.summary.task.reasoning_bank.ReasoningBankAsyncLlm;
 import com.openjiuwen.extensions.context_evolver.retrieve.task.ace.RecallMemoryOp;
 import com.openjiuwen.extensions.context_evolver.retrieve.task.reme.RerankMemoryOp;
 import com.openjiuwen.extensions.context_evolver.retrieve.task.reme.RewriteMemoryOp;
@@ -35,6 +43,11 @@ import com.openjiuwen.extensions.context_evolver.summary.task.ace.ReflectOp;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -44,17 +57,20 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Mirrors Python's {@code TaskMemoryService} in
  * {@code openjiuwen/extensions/context_evolver/service/task_memory_service.py}.
- *
+ * <p>
  * Service for task memory retrieval and summarization.
  */
-public class TaskMemoryService {
+public class TaskMemoryService implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(TaskMemoryService.class);
 
+    private final ReentrantLock stateLock = new ReentrantLock();
     private final ServiceContext serviceContext;
     private final MemoryVectorStore vectorStore;
     private String retrievalAlgorithm;
@@ -64,6 +80,8 @@ public class TaskMemoryService {
     private final String milvusHost;
     private final int milvusPort;
     private final String milvusCollection;
+    private final String apiBase;
+    private final String configPath;
     private final MemoryPersistenceHelper persistenceHelper;
     private BaseOp retrieveFlow;
     private BaseOp summaryFlow;
@@ -104,7 +122,7 @@ public class TaskMemoryService {
             String persistPath
     ) {
         this(llmModel, embeddingModel, apiKey, retrievalAlgo, summaryAlgo, configPath,
-            persistType, persistPath, null, 19530, null);
+                persistType, persistPath, null, 19530, null);
     }
 
     public TaskMemoryService(
@@ -120,68 +138,83 @@ public class TaskMemoryService {
             int milvusPort,
             String milvusCollection
     ) {
-        if (configPath != null && !configPath.isBlank()) {
-            Config.restore(new LinkedHashMap<>());
-            Config.load(configPath, null);
-        } else {
-            Config.load();
-        }
+        this(llmModel, embeddingModel, apiKey, retrievalAlgo, summaryAlgo, configPath,
+                persistType, persistPath, milvusHost, milvusPort, milvusCollection, null);
+    }
 
-        this.serviceContext = new ServiceContext();
+    public TaskMemoryService(
+            String llmModel,
+            String embeddingModel,
+            String apiKey,
+            String retrievalAlgo,
+            String summaryAlgo,
+            String configPath,
+            String persistType,
+            String persistPath,
+            String milvusHost,
+            int milvusPort,
+            String milvusCollection,
+            String apiBase
+    ) {
+        this.serviceContext = ServiceContext.isolated();
         this.vectorStore = new MemoryVectorStore();
+        this.configPath = configPath;
 
         String llm = llmModel != null
-            ? llmModel
-            : configString("MODEL_NAME", configString("LLM_MODEL", "gpt-5.2"));
+                ? llmModel
+                : configString(configPath, "MODEL_NAME", configString(configPath, "LLM_MODEL", "gpt-5.2"));
         String embedding = embeddingModel != null
-            ? embeddingModel
-            : configString("EMBEDDING_MODEL", "text-embedding-3-small");
-        String resolvedApiKey = apiKey != null ? apiKey : configString("API_KEY", null);
+                ? embeddingModel
+                : configString(configPath, "EMBEDDING_MODEL", "text-embedding-3-small");
+        String resolvedApiKey = apiKey != null ? apiKey : configString(configPath, "API_KEY", null);
 
-        serviceContext.registerService("llm", llm);
-        serviceContext.registerService("embedding_model", embedding);
-        serviceContext.registerService("vector_store", vectorStore);
-        if (resolvedApiKey != null) {
-            serviceContext.registerService("api_key", resolvedApiKey);
-        }
-
+        String configuredApiBase = apiBase != null ? apiBase : configString(configPath, "API_BASE", null);
+        this.apiBase = configuredApiBase == null || configuredApiBase.isBlank()
+                ? "https://api.openai.com/v1"
+                : configuredApiBase.strip();
         this.retrievalAlgorithm = normalizeAlgoName(
-            retrievalAlgo != null ? retrievalAlgo : configString("RETRIEVAL_ALGO", "ACE")
+                retrievalAlgo != null ? retrievalAlgo : configString(configPath, "RETRIEVAL_ALGO", "ACE")
         );
         this.summaryAlgorithm = normalizeAlgoName(
-            summaryAlgo != null ? summaryAlgo : configString("SUMMARY_ALGO", "ACE")
+                summaryAlgo != null ? summaryAlgo : configString(configPath, "SUMMARY_ALGO", "ACE")
         );
         this.persistType = normalizePersistType(
-            persistType != null ? persistType : configString("PERSIST_TYPE", "json")
+                persistType != null ? persistType : configString(configPath, "PERSIST_TYPE", "json")
         );
         this.persistPath = persistPath != null && !persistPath.isBlank()
-            ? persistPath
-            : configString("PERSIST_PATH", "./memories/{algo_name}/{user_id}.json");
+                ? persistPath
+                : configString(configPath, "PERSIST_PATH", "./memories/{algo_name}/{user_id}.json");
         this.milvusHost = milvusHost != null && !milvusHost.isBlank()
-            ? milvusHost
-            : configString("MILVUS_HOST", "localhost");
-        this.milvusPort = milvusPort > 0 ? milvusPort : configInt("MILVUS_PORT", 19530);
+                ? milvusHost
+                : configString(configPath, "MILVUS_HOST", "localhost");
+        this.milvusPort = milvusPort > 0 ? milvusPort : configInt(configPath, "MILVUS_PORT", 19530);
         this.milvusCollection = milvusCollection != null && !milvusCollection.isBlank()
-            ? milvusCollection
-            : configString("MILVUS_COLLECTION", "vector_nodes");
+                ? milvusCollection
+                : configString(configPath, "MILVUS_COLLECTION", "vector_nodes");
         this.persistenceHelper = this.persistType != null
-            ? new MemoryPersistenceHelper(
+                ? new MemoryPersistenceHelper(
                 this.persistType,
                 this.persistPath,
                 this.milvusHost,
                 this.milvusPort,
                 this.milvusCollection
-            )
-            : null;
+        )
+                : null;
 
-        this.retrieveFlow = createRetrieveFlow();
-        this.summaryFlow = createSummaryFlow();
+        this.retrieveFlow = createRetrieveFlow(configPath);
+        this.summaryFlow = createSummaryFlow(configPath);
+        retrieveFlow.bindServiceContext(serviceContext);
+        summaryFlow.bindServiceContext(serviceContext);
+        Object llmService = createLlm(llm, resolvedApiKey);
+        Object embeddingService = createEmbeddingModel(embedding, resolvedApiKey);
+        registerServices(retrieveFlow, llmService, embeddingService, resolvedApiKey);
+        registerServices(summaryFlow, llmService, embeddingService, resolvedApiKey);
 
         log.info(
-            "TaskMemoryService initialized with retrieval={}, summary={}, persistence={}",
-            retrievalAlgorithm,
-            summaryAlgorithm,
-            this.persistType != null ? this.persistType : "disabled"
+                "TaskMemoryService initialized with retrieval={}, summary={}, persistence={}",
+                retrievalAlgorithm,
+                summaryAlgorithm,
+                this.persistType != null ? this.persistType : "disabled"
         );
     }
 
@@ -206,7 +239,7 @@ public class TaskMemoryService {
             return "ACE";
         }
         throw new IllegalArgumentException(
-            "Invalid algorithm '" + algo + "'. Must be one of: ACE, ReasoningBank, ReMe, RefCon, DivCon."
+                "Invalid algorithm '" + algo + "'. Must be one of: ACE, ReasoningBank, ReMe, RefCon, DivCon."
         );
     }
 
@@ -218,16 +251,20 @@ public class TaskMemoryService {
     }
 
     private BaseOp createRetrieveFlow() {
+        return createRetrieveFlow(null);
+    }
+
+    private BaseOp createRetrieveFlow(String configPath) {
         return switch (retrievalAlgorithm) {
             case "ReasoningBank" ->
-                new com.openjiuwen.extensions.context_evolver.retrieve.task.reasoning_bank.RecallMemoryOp(
-                    configInt("TOPK_QUERY", 1)
-                );
+                    new com.openjiuwen.extensions.context_evolver.retrieve.task.reasoning_bank.RecallMemoryOp(
+                            configInt(configPath, "TOPK_QUERY", 1)
+                    );
             case "ReMe" -> createReMeRetrieveFlow(
-                configInt("TOPK_RETRIEVAL", 10),
-                configBoolean("LLM_RERANK", true),
-                configInt("TOPK_RERANK", 5),
-                configBoolean("LLM_REWRITE", true)
+                    configInt(configPath, "TOPK_RETRIEVAL", 10),
+                    configBoolean(configPath, "LLM_RERANK", true),
+                    configInt(configPath, "TOPK_RERANK", 5),
+                    configBoolean(configPath, "LLM_REWRITE", true)
             );
             case "RefCon", "DivCon" -> createReMeRetrieveFlow(10, true, 5, true);
             default -> new RecallMemoryOp();
@@ -240,54 +277,58 @@ public class TaskMemoryService {
             int topkRerank,
             boolean llmRewrite) {
         return new SequentialOp(
-            new com.openjiuwen.extensions.context_evolver.retrieve.task.reme.RecallMemoryOp(topkRetrieval),
-            new RerankMemoryOp(llmRerank, topkRerank),
-            new RewriteMemoryOp(llmRewrite)
+                new com.openjiuwen.extensions.context_evolver.retrieve.task.reme.RecallMemoryOp(topkRetrieval),
+                new RerankMemoryOp(llmRerank, topkRerank),
+                new RewriteMemoryOp(llmRewrite)
         );
     }
 
     private BaseOp createSummaryFlow() {
+        return createSummaryFlow(null);
+    }
+
+    private BaseOp createSummaryFlow(String configPath) {
         return switch (summaryAlgorithm) {
-            case "ACE" -> createAceSummaryFlow();
+            case "ACE" -> createAceSummaryFlow(configPath);
             case "ReasoningBank" -> createReasoningBankSummaryFlow();
-            case "ReMe", "RefCon", "DivCon" -> createReMeSummaryFlow();
+            case "ReMe", "RefCon", "DivCon" -> createReMeSummaryFlow(configPath);
             default -> throw new IllegalArgumentException(
-                "Invalid summary algorithm '" + summaryAlgorithm
-                    + "'. Must be one of: ACE, ReasoningBank, ReMe, RefCon, DivCon."
+                    "Invalid summary algorithm '" + summaryAlgorithm
+                            + "'. Must be one of: ACE, ReasoningBank, ReMe, RefCon, DivCon."
             );
         };
     }
 
-    private BaseOp createAceSummaryFlow() {
-        boolean useGroundTruth = configBoolean("USE_GROUNDTRUTH", false);
-        int maxPlaybookSize = configInt("MAX_PLAYBOOK_SIZE", 50);
+    private BaseOp createAceSummaryFlow(String configPath) {
+        boolean isUseGroundTruth = configBoolean(configPath, "USE_GROUNDTRUTH", false);
+        int maxPlaybookSize = configInt(configPath, "MAX_PLAYBOOK_SIZE", 50);
         SequentialOp flow = new SequentialOp(
-            new LoadPlaybookOp(),
-            new ReflectOp(useGroundTruth),
-            new CurateOp(),
-            new ApplyDeltaOp(maxPlaybookSize)
+                new LoadPlaybookOp(),
+                new ReflectOp(isUseGroundTruth),
+                new CurateOp(),
+                new ApplyDeltaOp(maxPlaybookSize)
         );
         return appendPersist(flow, "ACE");
     }
 
     private BaseOp createReasoningBankSummaryFlow() {
         SequentialOp flow = new SequentialOp(
-            new ReasoningBankSummarizeMemoryOp(),
-            new com.openjiuwen.extensions.context_evolver.summary.task.reasoning_bank.UpdateVectorStoreOp()
+                new ReasoningBankSummarizeMemoryOp(),
+                new com.openjiuwen.extensions.context_evolver.summary.task.reasoning_bank.UpdateVectorStoreOp()
         );
         return appendPersist(flow, "ReasoningBank");
     }
 
-    private BaseOp createReMeSummaryFlow() {
+    private BaseOp createReMeSummaryFlow(String configPath) {
         SequentialOp flow = new SequentialOp(
-            new ReMeSummarizeMemoryOp(
-                configBoolean("EXTRACT_BEST_TRAJ", true),
-                configBoolean("EXTRACT_WORST_TRAJ", true),
-                configBoolean("EXTRACT_COMPARATIVE_TRAJ", true),
-                configBoolean("MEMORY_VALIDATION", true),
-                configBoolean("MEMORY_DEDUPLICATION", true)
-            ),
-            new com.openjiuwen.extensions.context_evolver.summary.task.reme.UpdateVectorStoreOp()
+                new ReMeSummarizeMemoryOp(
+                        configBoolean(configPath, "EXTRACT_BEST_TRAJ", true),
+                        configBoolean(configPath, "EXTRACT_WORST_TRAJ", true),
+                        configBoolean(configPath, "EXTRACT_COMPARATIVE_TRAJ", true),
+                        configBoolean(configPath, "MEMORY_VALIDATION", true),
+                        configBoolean(configPath, "MEMORY_DEDUPLICATION", true)
+                ),
+                new com.openjiuwen.extensions.context_evolver.summary.task.reme.UpdateVectorStoreOp()
         );
         return appendPersist(flow, "ReMe");
     }
@@ -306,13 +347,11 @@ public class TaskMemoryService {
         }
         return switch (algorithm) {
             case "ReasoningBank" ->
-                new com.openjiuwen.extensions.context_evolver.summary.task.reasoning_bank.PersistMemoryOp(
+                    new com.openjiuwen.extensions.context_evolver.summary.task.reasoning_bank.PersistMemoryOp(
+                            persistType, persistPath, milvusHost, milvusPort, milvusCollection);
+            case "ReMe" -> new com.openjiuwen.extensions.context_evolver.summary.task.reme.PersistMemoryOp(
                     persistType, persistPath, milvusHost, milvusPort, milvusCollection);
-            case "ReMe" ->
-                new com.openjiuwen.extensions.context_evolver.summary.task.reme.PersistMemoryOp(
-                    persistType, persistPath, milvusHost, milvusPort, milvusCollection);
-            default ->
-                new com.openjiuwen.extensions.context_evolver.summary.task.ace.PersistMemoryOp(
+            default -> new com.openjiuwen.extensions.context_evolver.summary.task.ace.PersistMemoryOp(
                     persistType, persistPath, milvusHost, milvusPort, milvusCollection);
         };
     }
@@ -345,17 +384,50 @@ public class TaskMemoryService {
         return milvusCollection;
     }
 
+    private void registerServices(BaseOp flow, Object llmService, Object embeddingService, String apiKey) {
+        if (flow == null) {
+            return;
+        }
+        ServiceContext context = flow.getServiceContext();
+        context.registerService("llm", llmService);
+        context.registerService("embedding_model", embeddingService);
+        context.registerService("vector_store", vectorStore);
+        if (apiKey != null) {
+            context.registerService("api_key", apiKey);
+        }
+        for (BaseOp child : flow.children()) {
+            registerServices(child, llmService, embeddingService, apiKey);
+        }
+    }
+
+    public String getApiBase() {
+        return apiBase;
+    }
+
     public void reconfigure(String algorithm) {
-        String normalized = normalizeAlgoName(algorithm);
-        retrievalAlgorithm = normalized;
-        summaryAlgorithm = normalized;
-        retrieveFlow = createRetrieveFlow();
-        summaryFlow = createSummaryFlow();
-        log.info(
-            "TaskMemoryService reconfigured: retrieval={}, summary={}",
-            retrievalAlgorithm,
-            summaryAlgorithm
-        );
+        stateLock.lock();
+        try {
+            String normalized = normalizeAlgoName(algorithm);
+            retrievalAlgorithm = normalized;
+            summaryAlgorithm = normalized;
+            retrieveFlow = createRetrieveFlow(configPath);
+            summaryFlow = createSummaryFlow(configPath);
+            retrieveFlow.bindServiceContext(serviceContext);
+            summaryFlow.bindServiceContext(serviceContext);
+            registerServices(retrieveFlow, serviceContext.getLlm(),
+                    serviceContext.getEmbeddingModel(), serviceContext.getService("api_key") == null
+                            ? null : String.valueOf(serviceContext.getService("api_key")));
+            registerServices(summaryFlow, serviceContext.getLlm(),
+                    serviceContext.getEmbeddingModel(), serviceContext.getService("api_key") == null
+                            ? null : String.valueOf(serviceContext.getService("api_key")));
+            log.info(
+                    "TaskMemoryService reconfigured: retrieval={}, summary={}",
+                    retrievalAlgorithm,
+                    summaryAlgorithm
+            );
+        } finally {
+            stateLock.unlock();
+        }
     }
 
     public MemoryPersistenceHelper getPersistenceHelper() {
@@ -364,6 +436,14 @@ public class TaskMemoryService {
 
     public MemoryVectorStore getVectorStore() {
         return vectorStore;
+    }
+
+    @Override
+    public void close() {
+        Object embedding = serviceContext.getEmbeddingModel();
+        if (embedding instanceof com.openjiuwen.core.foundation.store.Embedding closeableEmbedding) {
+            closeableEmbedding.close();
+        }
     }
 
     public BaseOp getRetrieveFlow() {
@@ -403,9 +483,9 @@ public class TaskMemoryService {
 
     public CompletableFuture<RetrieveResponse> retrieveResponse(String userId, String query) {
         log.info(
-            "Retrieving task memory for user={}, query='{}'",
-            userId,
-            query != null && query.length() > 50 ? query.substring(0, 50) + "..." : query
+                "Retrieving task memory for user={}, query='{}'",
+                userId,
+                query != null && query.length() > 50 ? query.substring(0, 50) + "..." : query
         );
 
         RuntimeContext context = new RuntimeContext();
@@ -484,7 +564,7 @@ public class TaskMemoryService {
             List<? extends Number> scores
     ) {
         return summarizeResponse(userId, matts, query, trajectories, labels, scores)
-            .thenApply(SummarizeResponse::toMap);
+                .thenApply(SummarizeResponse::toMap);
     }
 
     public CompletableFuture<Map<String, Object>> addMemory(String userId, AddMemoryRequest request) {
@@ -562,9 +642,9 @@ public class TaskMemoryService {
 
         Instant now = Instant.now();
         ACEMemory memory = new ACEMemory(
-            ACEMemory.generateId(section, request.getContent()),
-            section,
-            request.getContent()
+                ACEMemory.generateId(section, request.getContent()),
+                section,
+                request.getContent()
         );
         memory.setWorkspaceId(userId);
         memory.setHelpful(0);
@@ -578,7 +658,7 @@ public class TaskMemoryService {
     private ReasoningBankMemory createReasoningBankMemory(String userId, AddMemoryRequest request) {
         if (request.getTitle() == null || request.getDescription() == null) {
             throw new IllegalArgumentException(
-                "ReasoningBank requires 'title', 'description' and 'content' parameters"
+                    "ReasoningBank requires 'title', 'description' and 'content' parameters"
             );
         }
 
@@ -587,7 +667,7 @@ public class TaskMemoryService {
         memory.setQuery(request.getQuery() != null ? request.getQuery() : request.getDescription());
         memory.setLabel(request.getLabel());
         memory.setMemory(List.of(
-            new ReasoningBankMemoryItem(request.getTitle(), request.getDescription(), request.getContent())
+                new ReasoningBankMemoryItem(request.getTitle(), request.getDescription(), request.getContent())
         ));
         return memory;
     }
@@ -820,10 +900,10 @@ public class TaskMemoryService {
             return null;
         }
         return "[" + memory.getId() + "] helpful=" + memory.getHelpful()
-            + " harmful=" + memory.getHarmful()
-            + " neutral=" + memory.getNeutral()
-            + "\nSection: " + memory.getSection()
-            + "\nContent: " + memory.getContent();
+                + " harmful=" + memory.getHarmful()
+                + " neutral=" + memory.getNeutral()
+                + "\nSection: " + memory.getSection()
+                + "\nContent: " + memory.getContent();
     }
 
     private String formatReasoningBankMemory(Object item) {
@@ -832,8 +912,8 @@ public class TaskMemoryService {
             return null;
         }
         return "Title: " + memory.getTitle()
-            + "\nDescription: " + memory.getDescription()
-            + "\nContent: " + memory.getContent();
+                + "\nDescription: " + memory.getDescription()
+                + "\nContent: " + memory.getContent();
     }
 
     private String formatReMeMemory(Object item) {
@@ -842,7 +922,7 @@ public class TaskMemoryService {
             return null;
         }
         return "When to use: " + memory.getWhenToUse()
-            + "\nContent: " + memory.getContent();
+                + "\nContent: " + memory.getContent();
     }
 
     private void persistNodes(String userId, List<VectorNode> nodes) {
@@ -873,15 +953,141 @@ public class TaskMemoryService {
         return value == null ? defaultValue : String.valueOf(value);
     }
 
+    static String configString(String configPath, String key, String defaultValue) {
+        if (configPath == null || configPath.isBlank()) {
+            return configString(key, defaultValue);
+        }
+        Object value = Config.get(Config.loadSnapshot(configPath, null), key, defaultValue);
+        return value == null ? defaultValue : String.valueOf(value);
+    }
+
     static int configInt(String key, int defaultValue) {
         Object value = Config.get(key, defaultValue);
         return SchemaUtils.intValue(value, defaultValue);
     }
 
-    static boolean configBoolean(String key, boolean defaultValue) {
-        Object value = Config.get(key, defaultValue);
-        Boolean bool = SchemaUtils.booleanValue(value);
-        return bool != null ? bool : defaultValue;
+    static int configInt(String configPath, String key, int defaultValue) {
+        if (configPath == null || configPath.isBlank()) {
+            return configInt(key, defaultValue);
+        }
+        return SchemaUtils.intValue(Config.get(Config.loadSnapshot(configPath, null), key, defaultValue), defaultValue);
+    }
+
+    static boolean configBoolean(String key, boolean isDefaultValue) {
+        Object value = Config.get(key, isDefaultValue);
+        Boolean parsedValue = SchemaUtils.booleanValue(value);
+        return parsedValue == null ? isDefaultValue : parsedValue.booleanValue();
+    }
+
+    static boolean configBoolean(String configPath, String key, boolean isDefaultValue) {
+        if (configPath == null || configPath.isBlank()) {
+            return configBoolean(key, isDefaultValue);
+        }
+        Boolean parsedValue = SchemaUtils.booleanValue(
+                Config.get(Config.loadSnapshot(configPath, null), key, isDefaultValue));
+        return parsedValue == null ? isDefaultValue : parsedValue.booleanValue();
+    }
+
+    private Object createLlm(String model, String apiKey) {
+        if (apiKey == null || apiKey.isBlank()) {
+            return model;
+        }
+        return new HttpTaskMemoryLlm(model, apiBase, apiKey);
+    }
+
+    private Object createEmbeddingModel(String model, String apiKey) {
+        if (apiKey == null || apiKey.isBlank()) {
+            return model;
+        }
+        return new APIEmbedding(EmbeddingConfig.builder()
+                .modelName(model)
+                .baseUrl(apiBase)
+                .apiKey(apiKey)
+                .build());
+    }
+
+    private static final class HttpTaskMemoryLlm implements AceAsyncLlm, ReMeAsyncLlm,
+            ReMeSummaryAsyncLlm, ReasoningBankAsyncLlm, MattsAsyncLlm {
+        private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+                new com.fasterxml.jackson.databind.ObjectMapper();
+
+        private final String model;
+        private final String apiBase;
+        private final String apiKey;
+        private final HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(30))
+                .build();
+
+        private HttpTaskMemoryLlm(String model, String apiBase, String apiKey) {
+            this.model = model;
+            this.apiBase = apiBase;
+            this.apiKey = apiKey;
+        }
+
+        @Override
+        public CompletableFuture<String> asyncGenerate(String prompt) {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("model", model);
+            request.put("messages", List.of(Map.of("role", "user", "content", prompt)));
+            return sendRequest(request);
+        }
+
+        @Override
+        public CompletableFuture<String> asyncGenerate(String prompt, String systemPrompt) {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("model", model);
+            request.put("messages", List.of(
+                    Map.of("role", "system", "content", systemPrompt == null ? "" : systemPrompt),
+                    Map.of("role", "user", "content", prompt)
+            ));
+            return sendRequest(request);
+        }
+
+        @Override
+        public CompletableFuture<String> asyncGenerate(String prompt, double temperature) {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("model", model);
+            request.put("temperature", temperature);
+            request.put("messages", List.of(Map.of("role", "user", "content", prompt)));
+            return sendRequest(request);
+        }
+
+        private CompletableFuture<String> sendRequest(Map<String, Object> request) {
+            try {
+                HttpRequest httpRequest = HttpRequest.newBuilder()
+                        .uri(URI.create(trimTrailingSlash(apiBase) + "/chat/completions"))
+                        .timeout(Duration.ofSeconds(120))
+                        .header("Content-Type", "application/json")
+                        .header("Authorization", "Bearer " + apiKey)
+                        .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(request)))
+                        .build();
+                return client.sendAsync(httpRequest, HttpResponse.BodyHandlers.ofString())
+                        .thenApply(response -> {
+                            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                                throw new CompletionException(new IllegalStateException(
+                                        "task memory LLM request failed: HTTP " + response.statusCode()));
+                            }
+                            try {
+                                com.fasterxml.jackson.databind.JsonNode root = JSON.readTree(response.body());
+                                com.fasterxml.jackson.databind.JsonNode content = root.path("choices")
+                                        .path(0).path("message").path("content");
+                                return content.isMissingNode() || content.isNull() ? "" : content.asText("");
+                            } catch (java.io.IOException error) {
+                                throw new CompletionException(error);
+                            }
+                        });
+            } catch (java.io.IOException error) {
+                return CompletableFuture.failedFuture(error);
+            }
+        }
+
+        private static String trimTrailingSlash(String value) {
+            String result = value == null ? "" : value.strip();
+            while (result.endsWith("/")) {
+                result = result.substring(0, result.length() - 1);
+            }
+            return result;
+        }
     }
 
     static List<Object> contextList(RuntimeContext context, String key) {

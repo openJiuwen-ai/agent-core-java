@@ -113,9 +113,18 @@ class EmbeddingsTest {
     }
 
     @Test
-    void createEmbeddingProviderReturnsNullWhenConfigMissing() {
+    void createEmbeddingProviderFallsBackToMockWhenConfigMissing() {
         EmbeddingProvider provider = EmbeddingProviders.createEmbeddingProvider("auto", null, "mock", null).join();
-        assertNull(provider);
+        assertInstanceOf(MockEmbeddingProvider.class, provider);
+    }
+
+    @Test
+    void createEmbeddingProviderFailsWhenConfigAndFallbackAreMissing() {
+        CompletionException exception = assertThrows(
+                CompletionException.class,
+                () -> EmbeddingProviders.createEmbeddingProvider("auto", null, "none", null).join()
+        );
+        assertTrue(exception.getCause().getMessage().contains("no fallback"));
     }
 
     @Test

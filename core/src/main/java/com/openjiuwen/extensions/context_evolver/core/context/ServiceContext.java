@@ -6,6 +6,7 @@ package com.openjiuwen.extensions.context_evolver.core.context;
 
 import com.openjiuwen.core.common.logging.LoggerProtocol;
 import com.openjiuwen.core.common.logging.Loggers;
+
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,23 +18,35 @@ import java.util.Map;
 public class ServiceContext {
 
     private static final LoggerProtocol LOGGER = Loggers.COMMON;
-    private static final Map<String, Object> SERVICES = new LinkedHashMap<>();
-    private static boolean initialized;
+    private static final Map<String, Object> SHARED_SERVICES = new LinkedHashMap<>();
+
+    private final Map<String, Object> services;
 
     public ServiceContext() {
-        if (!initialized) {
-            initialized = true;
-            LOGGER.info("ServiceContext initialized");
-        }
+        this(false);
+    }
+
+    private ServiceContext(boolean isIsolated) {
+        this.services = isIsolated ? new LinkedHashMap<>() : SHARED_SERVICES;
+        LOGGER.info("ServiceContext initialized");
+    }
+
+    /**
+     * Creates a context whose services are visible only to the owning
+     * instance. The default constructor intentionally keeps the historical
+     * singleton behavior for existing standalone operations.
+     */
+    public static ServiceContext isolated() {
+        return new ServiceContext(true);
     }
 
     public void registerService(String name, Object service) {
-        SERVICES.put(name, service);
+        services.put(name, service);
         LOGGER.info("Registered service: %s", name);
     }
 
     public Object getService(String name) {
-        return SERVICES.get(name);
+        return services.get(name);
     }
 
     public Object getLlm() {
@@ -49,12 +62,12 @@ public class ServiceContext {
     }
 
     public void clear() {
-        SERVICES.clear();
+        services.clear();
         LOGGER.info("ServiceContext cleared");
     }
 
     @Override
     public String toString() {
-        return "ServiceContext(services=" + List.copyOf(SERVICES.keySet()) + ")";
+        return "ServiceContext(services=" + List.copyOf(services.keySet()) + ")";
     }
 }

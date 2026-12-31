@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * OpenAI-compatible embedding provider.
@@ -35,6 +36,7 @@ public class OpenAICompatibleEmbeddingProvider extends EmbeddingProvider {
 
     private final String apiKey;
     private final String baseUrl;
+    private final ReentrantLock clientLock = new ReentrantLock();
     private volatile HttpClient client;
 
     public OpenAICompatibleEmbeddingProvider(String apiKey, String model, String baseUrl) {
@@ -51,12 +53,15 @@ public class OpenAICompatibleEmbeddingProvider extends EmbeddingProvider {
 
     protected HttpClient getClient() {
         if (client == null) {
-            synchronized (this) {
+            clientLock.lock();
+            try {
                 if (client == null) {
                     client = HttpClient.newBuilder()
                             .connectTimeout(Duration.ofSeconds(60))
                             .build();
                 }
+            } finally {
+                clientLock.unlock();
             }
         }
         return client;

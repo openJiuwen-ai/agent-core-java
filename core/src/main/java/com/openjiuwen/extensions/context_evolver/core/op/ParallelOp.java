@@ -5,6 +5,7 @@
 package com.openjiuwen.extensions.context_evolver.core.op;
 
 import com.openjiuwen.extensions.context_evolver.core.context.RuntimeContext;
+import com.openjiuwen.extensions.context_evolver.core.context.ServiceContext;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -30,6 +31,19 @@ public class ParallelOp extends BaseOp {
 
     public List<BaseOp> getOps() {
         return new ArrayList<>(ops);
+    }
+
+    @Override
+    public List<BaseOp> children() {
+        return getOps();
+    }
+
+    @Override
+    public void bindServiceContext(ServiceContext context) {
+        super.bindServiceContext(context);
+        for (BaseOp op : ops) {
+            op.bindServiceContext(context);
+        }
     }
 
     @Override

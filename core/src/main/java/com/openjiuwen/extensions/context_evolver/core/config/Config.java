@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.Map;
+
 import org.yaml.snakeyaml.Yaml;
 
 /**
@@ -51,6 +52,68 @@ public final class Config {
 
     public static synchronized void load() {
         load(null, null);
+    }
+
+    /**
+     * Reads one config file pair into an isolated map without changing the
+     * process-wide config state. This is used by instance-scoped services
+     * that must not race with other TaskMemoryService instances.
+     */
+    public static synchronized Map<String, Object> loadSnapshot(String configPath, String envPath) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        String rootDir = resolveDefaultRootDir();
+        if (envPath == null) {
+            envPath = Paths.get(rootDir, ".env").toString();
+        }
+
+        Path envFile = Paths.get(envPath);
+        if (Files.exists(envFile)) {
+            loadEnvironmentFile(envFile, values);
+        }
+
+        if (configPath == null) {
+            configPath = Paths.get(rootDir, "config.yaml").toString();
+        }
+        Path yamlFile = Paths.get(configPath);
+        if (Files.exists(yamlFile)) {
+            loadYamlFile(yamlFile, values);
+        }
+        return values;
+    }
+
+    private static void loadEnvironmentFile(Path envFile, Map<String, Object> values) {
+        try (BufferedReader reader = Files.newBufferedReader(envFile, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#") || !trimmed.contains("=")) {
+                    continue;
+                }
+                int separator = trimmed.indexOf('=');
+                String key = trimmed.substring(0, separator).trim();
+                String value = trimmed.substring(separator + 1).trim();
+                values.put(key, convertValue(value));
+            }
+        } catch (IOException ignored) {
+            // Mirrors load(): unreadable optional config inputs are ignored.
+        }
+    }
+
+    private static void loadYamlFile(Path yamlFile, Map<String, Object> values) {
+        try (BufferedReader reader = Files.newBufferedReader(yamlFile, StandardCharsets.UTF_8)) {
+            Object loaded = new Yaml().load(reader);
+            if (!(loaded instanceof Map<?, ?> yamlConfig)) {
+                return;
+            }
+            for (Map.Entry<?, ?> entry : yamlConfig.entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                if (!values.containsKey(key)) {
+                    values.put(key, entry.getValue());
+                }
+            }
+        } catch (IOException ignored) {
+            // Mirrors load(): unreadable optional config inputs are ignored.
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -121,6 +184,21 @@ public final class Config {
             return convertValue(envValue);
         }
 
+        return defaultValue;
+    }
+
+    /**
+     * Reads a value from an isolated config snapshot, falling back to the
+     * environment exactly like {@link #get(String, Object)}.
+     */
+    public static Object get(Map<String, Object> values, String key, Object defaultValue) {
+        if (values != null && values.containsKey(key)) {
+            return values.get(key);
+        }
+        String envValue = System.getenv(key);
+        if (envValue != null) {
+            return convertValue(envValue);
+        }
         return defaultValue;
     }
 

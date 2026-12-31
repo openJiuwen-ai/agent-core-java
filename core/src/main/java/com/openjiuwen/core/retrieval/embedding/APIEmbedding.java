@@ -83,7 +83,11 @@ public class APIEmbedding extends Embedding {
         this.config = Objects.requireNonNull(config, "config");
         this.modelName = config.getModelName();
         this.apiKey = config.getApiKey();
-        this.apiUrl = config.getBaseUrl() == null ? "" : config.getBaseUrl();
+        String baseUrl = config.getBaseUrl() == null ? "" : config.getBaseUrl().strip();
+        String trimmedBaseUrl = trimTrailingSlash(baseUrl);
+        this.apiUrl = trimmedBaseUrl.endsWith("/embeddings")
+                ? trimmedBaseUrl
+                : trimTrailingSlash(baseUrl) + "/embeddings";
         this.timeout = timeout;
         this.maxRetries = maxRetries;
         this.maxBatchSize = maxBatchSize;
@@ -294,6 +298,14 @@ public class APIEmbedding extends Embedding {
                 "error_msg",
                 "No embeddings in response: " + result
         );
+    }
+
+    private static String trimTrailingSlash(String value) {
+        String result = value == null ? "" : value;
+        while (result.endsWith("/")) {
+            result = result.substring(0, result.length() - 1);
+        }
+        return result;
     }
 
     public static List<String> validateEmbedDocs(List<String> texts, Map<String, Object> kwargs) {
