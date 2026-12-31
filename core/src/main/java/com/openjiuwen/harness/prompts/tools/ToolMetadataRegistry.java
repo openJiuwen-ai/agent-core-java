@@ -64,6 +64,14 @@ public final class ToolMetadataRegistry {
         registerBuiltinProvider(new PaidSearchMetadataProvider());
         registerBuiltinProvider(new FreeSearchMetadataProvider());
         registerBuiltinProvider(new FetchWebpageMetadataProvider());
+        // Only the six runtime subagent tools are registered here. task_tool and sessions_* stay
+        // unregistered on purpose: adding their schemas would change the existing tool declarations.
+        registerBuiltinProvider(new SubagentToolsPromptToolProviders.SubagentSpawnMetadataProvider());
+        registerBuiltinProvider(new SubagentToolsPromptToolProviders.SubagentWaitMetadataProvider());
+        registerBuiltinProvider(new SubagentToolsPromptToolProviders.SubagentListMetadataProvider());
+        registerBuiltinProvider(new SubagentToolsPromptToolProviders.SubagentSendInputMetadataProvider());
+        registerBuiltinProvider(new SubagentToolsPromptToolProviders.SubagentCloseMetadataProvider());
+        registerBuiltinProvider(new SubagentToolsPromptToolProviders.SubagentResumeMetadataProvider());
     }
 
     private ToolMetadataRegistry() {

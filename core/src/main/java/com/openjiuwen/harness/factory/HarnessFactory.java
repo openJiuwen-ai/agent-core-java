@@ -6,6 +6,7 @@ package com.openjiuwen.harness.factory;
 
 import com.openjiuwen.core.common.exception.ErrorHelper;
 import com.openjiuwen.core.common.exception.StatusCode;
+import com.openjiuwen.core.common.eventbus.EventBusHolder;
 import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.common.utils.IsolatedActions;
 import com.openjiuwen.core.foundation.tool.Tool;
@@ -28,6 +29,7 @@ import com.openjiuwen.harness.rails.subagent.SubagentRail;
 import com.openjiuwen.harness.schema.config.DeepAgentConfig;
 import com.openjiuwen.harness.security.ToolPermissionHost;
 import com.openjiuwen.harness.subagents.SubAgentConfig;
+import com.openjiuwen.harness.subagent_runtime.compose.SubagentComposer;
 import com.openjiuwen.harness.tools.CheckpointerRedisTodoStorageProvider;
 import com.openjiuwen.harness.workspace.Workspace;
 import com.openjiuwen.spi.store.BaseKVStore;
@@ -218,6 +220,9 @@ public final class HarnessFactory {
         List<Object> subagents = new ArrayList<>(source.getSubagents() != null ? source.getSubagents() : List.of());
         List<Object> tools = new ArrayList<>(source.getTools() != null ? source.getTools() : List.of());
 
+        subagents = new ArrayList<>(SubagentComposer.composeSubagentSpecs(subagents,
+                EventBusHolder.getInstance(), language, List.of(DeepAgentConfig.GENERAL_PURPOSE_AGENT_NAME)));
+
         if (source.isAddGeneralPurposeAgent()) {
             injectGeneralPurposeSubagent(subagents, language, source, tools);
         }
@@ -302,6 +307,7 @@ public final class HarnessFactory {
                 .factoryKwargs(new java.util.LinkedHashMap<>(
                         source.getFactoryKwargs() != null ? source.getFactoryKwargs() : Map.of()))
                 .isAsyncSubagentEnabled(source.isEnableAsyncSubagent())
+                .isSubagentRuntimeEnabled(source.isEnableSubagentRuntime())
                 .addGeneralPurposeAgent(source.isAddGeneralPurposeAgent())
                 .restrictToWorkDir(source.isRestrictToWorkDir())
                 .autoCreateWorkspace(source.isAutoCreateWorkspace())
@@ -349,7 +355,9 @@ public final class HarnessFactory {
             addSkillUseRailIfAbsent(rails, source);
         }
         if (!subagents.isEmpty()) {
-            if (source.isEnableAsyncSubagent()) {
+            if (source.isEnableSubagentRuntime()) {
+                addDefaultRailIfAbsent(rails, SubagentRail.class, () -> new SubagentRail(false, true));
+            } else if (source.isEnableAsyncSubagent()) {
                 addDefaultRailIfAbsent(rails, SessionRail.class, SessionRail::new);
             } else {
                 addDefaultRailIfAbsent(rails, SubagentRail.class, SubagentRail::new);

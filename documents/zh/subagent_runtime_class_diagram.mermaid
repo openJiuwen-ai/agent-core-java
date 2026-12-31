@@ -1,0 +1,297 @@
+classDiagram
+    direction LR
+
+    class SubagentTypeResolver {
+        +normalizeSubagentType(value) String
+        +canonicalSubagentKey(value) String
+        +registeredSubagentName(spec) String
+        +legacyMatches(registeredName, requested) boolean
+        +findCandidate(candidates, requested) Candidate
+        +resolveSubagentTypeName(parentAgent, requested, allowed) String
+    }
+
+    class SubagentStatusKind {
+        <<enumeration>>
+        PENDING_INIT
+        RUNNING
+        COMPLETED
+        INTERRUPTED
+        ERRORED
+        CLOSED
+        NOT_FOUND
+        +wireName() String
+    }
+
+    class SubagentStatus {
+        <<record>>
+        +kind SubagentStatusKind
+        +message String
+        +errorCode String
+        +closeReason String
+        +isFinal() boolean
+        +pendingInit() SubagentStatus
+        +running() SubagentStatus
+        +completed(message) SubagentStatus
+        +interrupted() SubagentStatus
+        +errored(message, code) SubagentStatus
+        +closed(reason) SubagentStatus
+        +notFound() SubagentStatus
+    }
+
+    class StatusChannel {
+        -status SubagentStatus
+        -version int
+        -closed boolean
+        +current() SubagentStatus
+        +version() int
+        +isClosed() boolean
+        +newReceiver() StatusReceiver
+        +set(next) void
+        +close() void
+        +awaitChange(seen, timeoutMillis) boolean
+    }
+
+    class StatusReceiver {
+        -seen int
+        +current() SubagentStatus
+        +awaitChange(timeoutMillis) boolean
+        +waitForFinal(timeoutMillis) SubagentStatus
+    }
+
+    class SubagentOp {
+        <<sealed interface>>
+    }
+    class UserInputOp {
+        <<record>>
+        +query String
+        +taskId String
+    }
+    class ShutdownOp {
+        <<record>>
+        +reason String
+    }
+
+    class SubagentMetadata {
+        +subagentId String
+        +subagentType String
+        +displayName String
+        +role String
+        +parentSessionId String
+        +createdAtNanos long
+        +lastUsedAtNanos long
+        +currentTaskId String
+        +taskDescription String
+        +createdAtMs long
+        +updatedAtMs long
+        +closedAtMs Long
+    }
+
+    class SpawnReservation {
+        -active boolean
+        +commit(metadata) void
+        +rollback() void
+        +close() void
+    }
+
+    class SubagentRegistry {
+        -table Map
+        -pending int
+        +count() int
+        +reserveSlot() SpawnReservation
+        +register(metadata) void
+        +release(subagentId) void
+        +touch(subagentId) void
+        +findMetadata(subagentId) SubagentMetadata
+        +listLive() List
+        +lruCandidates() List
+    }
+
+    class SubagentInstance {
+        +subagentId String
+        +subagentType String
+        +displayName String
+        +role String
+        +parentSessionId String
+        +agentStatus() SubagentStatus
+        +revision() int
+        +subscribeStatus() StatusReceiver
+        +startWorker() void
+        +enqueue(op) void
+        +interrupt() boolean
+        +shutdown(reason) void
+        +isEvictable() boolean
+        +isClosed() boolean
+        +hasPendingWork() boolean
+        +hasActiveTurn() boolean
+        +lastOutput() String
+        +lastTaskId() String
+        +currentTaskId() String
+    }
+
+    class SubagentInstanceHooks {
+        <<interface>>
+        +onChunk(chunk) void
+        +onTurnStart(session) void
+        +onTurnFinished(session, succeeded) void
+        +onStatusChanged(status) void
+        +onTurnStreamStart(op) void
+        +onTurnStreamEnd(op, aggregator) void
+    }
+
+    class SubagentSessionManager {
+        +create(params) SubagentInstance
+        +find(subagentId) SubagentInstance
+        +get(subagentId) SubagentInstance
+        +remove(subagentId, reason) SubagentInstance
+        +listIds() List
+        +restore(params) SubagentInstance
+    }
+
+    class SubagentControl {
+        -registry SubagentRegistry
+        -runningSemaphore Semaphore
+        -closedRecords Map
+        -turns Map
+        -activities Map
+        -dispatcher SubagentEventDispatcher
+        +spawn(type, query, sid, name, role) SpawnResult
+        +waitFor(ids, timeoutMs) WaitResult
+        +sendInput(sid, query, interrupt) String
+        +close(sid, reason) SubagentStatus
+        +resume(sid) ResumeResult
+        +cancelAll(reason) List
+        +getStatus(sid) SubagentStatus
+        +describeOne(sid) Map
+        +describeList() Map
+        +emitStatusUpdate(sid, session) void
+        +hydrate() void
+        +flush() void
+        +persist() void
+        +snapshot(cursor, pageSize) SubagentSnapshot
+        +close() void
+    }
+
+    class SubagentPersistence {
+        <<utility>>
+        +SUBAGENTS_KEY String
+        +emptyBucket() Map
+        +readBucket(session) Map
+        +mergeBucket(session, partial) void
+        +maxPersistedRecords(maxSubagents) int
+        +trimBucket(records, turns, maxRecords, activities) Trimmed
+    }
+
+    class TurnOutputAggregator {
+        +consume(chunk) void
+        +output() String
+        +reasoningText() String
+        +isError() boolean
+    }
+
+    class ActivityProjector {
+        +resetForTurn(taskId) void
+        +phaseId() int
+        +project(chunk, taskId) List
+        +flushPending(taskId) List
+    }
+
+    class TranscriptProjector {
+        +resetForTurn(taskId) void
+        +phaseId() int
+        +beginTurn(taskId, userQuery) SubagentMessage
+        +project(chunk, taskId) Optional
+        +endTurn(taskId, aggregator) SubagentMessage
+    }
+
+    class SubagentEventDispatcher {
+        +offerStatus(projection) void
+        +offerActivity(activity) void
+        +offerTranscript(message) void
+        +awaitIdle(timeoutMillis) boolean
+        +close() void
+    }
+
+    class SubagentTools {
+        <<utility>>
+        +buildSubagentTools(parentAgent, language, availableAgents, agentId, allowed) List
+    }
+
+    class SubagentSpawnTool
+    class SubagentWaitTool
+    class SubagentListTool
+    class SubagentSendInputTool
+    class SubagentCloseTool
+    class SubagentResumeTool
+
+    class SubagentControlRegistry {
+        <<utility>>
+        +getControl(parentAgent, session) SubagentControl
+        +releaseForSession(parentAgent, sessionId, reason) void
+        +releaseAll(parentAgent, reason) void
+    }
+
+    class SubagentComposer {
+        <<utility>>
+        +composeSubagentSpecs(specs, bus, language, reservedNames) List
+        +sameSubagentDeclaration(left, right) boolean
+        +loadManifest(dir, language) List
+    }
+
+    class SubagentRegisterEvent {
+        +language String
+        +occupiedNames List
+        +addSpec(spec) void
+        +specs() List
+    }
+
+    class SubagentDisposeEvent {
+        +language String
+        +presetNames List
+        +remove(name) void
+        +removedNames() Set
+    }
+
+    SubagentStatus --> SubagentStatusKind
+    StatusChannel "1" --> "1" SubagentStatus : holds
+    StatusChannel "1" --> "0..*" StatusReceiver : creates
+    StatusReceiver --> StatusChannel : observes
+
+    SubagentOp <|.. UserInputOp
+    SubagentOp <|.. ShutdownOp
+    SubagentInstance "1" --> "0..*" SubagentOp : queues
+    SubagentInstance "1" --> "1" StatusChannel : owns
+    SubagentInstance "1" --> "1" SubagentInstanceHooks : calls
+    SubagentInstance --> SubagentMetadata : referenced by
+
+    SubagentRegistry "1" --> "0..*" SubagentMetadata : indexes
+    SubagentRegistry "1" --> "0..*" SpawnReservation : issues
+    SpawnReservation --> SubagentMetadata : commits
+
+    SubagentSessionManager "1" --> "0..*" SubagentInstance : owns
+    SubagentControl "1" --> "1" SubagentRegistry : uses
+    SubagentControl "1" --> "1" SubagentSessionManager : uses
+    SubagentControl "1" --> "1" SubagentEventDispatcher : emits through
+    SubagentControl "1" --> "0..*" SubagentTurn : persists
+    SubagentControl --> SubagentPersistence : reads/writes bucket
+    SubagentControl --> SubagentInstance : lifecycle
+
+    SubagentInstance --> TurnOutputAggregator : runs per turn
+    ActivityProjector --> SubagentInstanceHooks : invoked via
+    TranscriptProjector --> SubagentInstanceHooks : invoked via
+
+    SubagentTools --> SubagentSpawnTool
+    SubagentTools --> SubagentWaitTool
+    SubagentTools --> SubagentListTool
+    SubagentTools --> SubagentSendInputTool
+    SubagentTools --> SubagentCloseTool
+    SubagentTools --> SubagentResumeTool
+    SubagentSpawnTool --> SubagentControlRegistry : resolves control
+    SubagentWaitTool --> SubagentControlRegistry : resolves control
+    SubagentListTool --> SubagentControlRegistry : resolves control
+    SubagentSendInputTool --> SubagentControlRegistry : resolves control
+    SubagentCloseTool --> SubagentControlRegistry : resolves control
+    SubagentResumeTool --> SubagentControlRegistry : resolves control
+    SubagentControlRegistry "1" --> "0..*" SubagentControl : caches
+
+    SubagentComposer --> SubagentRegisterEvent : publishes
+    SubagentComposer --> SubagentDisposeEvent : publishes

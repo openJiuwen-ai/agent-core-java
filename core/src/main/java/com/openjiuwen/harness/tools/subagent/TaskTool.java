@@ -14,6 +14,14 @@ import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.kvcache.KVCacheSubagentLifecycle;
+import com.openjiuwen.harness.subagent_runtime.SubagentControl;
+import com.openjiuwen.harness.subagent_runtime.SubagentControlRegistry;
+import com.openjiuwen.harness.subagent_runtime.SubagentTypeResolver;
+import com.openjiuwen.harness.subagent_runtime.model.SpawnResult;
+import com.openjiuwen.harness.subagent_runtime.model.WaitResult;
+import com.openjiuwen.harness.subagent_runtime.status.SubagentStatus;
+import com.openjiuwen.harness.subagent_runtime.status.SubagentStatusKind;
+import com.openjiuwen.harness.subagent_runtime.tools.SubagentDispatchTool;
 import com.openjiuwen.harness.tools.AbstractHarnessTool;
 import com.openjiuwen.harness.tools.ToolOutput;
 
@@ -21,6 +29,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,7 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>Mirrors Python's {@code TaskTool} and {@code create_task_tool} in
  * {@code openjiuwen/harness/tools/subagent/task_tool.py}.</p>
  */
-public class TaskTool extends AbstractHarnessTool {
+public class TaskTool extends AbstractHarnessTool implements SubagentDispatchTool {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TaskTool.class);
 
@@ -138,6 +147,21 @@ public class TaskTool extends AbstractHarnessTool {
                 subSessionId, runtimeParentSessionId, parentCacheId);
     }
 
+    /**
+     * Reports the subagent types this tool may dispatch to.
+     *
+     * <p>The synchronous task tool never carried a dispatch allowlist: it accepts any type the
+     * parent declares, so {@code null} keeps that behaviour exactly and only lets the runtime list
+     * tool describe the route without inventing a restriction.</p>
+     *
+     * @return {@code null}, meaning "every configured type is dispatchable"
+     * @since 0.1.19
+     */
+    @Override
+    public Collection<String> allowedSubagentTypes() {
+        return null;
+    }
+
     public static List<Tool> createTaskTool(DeepAgent parentAgent, String availableAgents, String language) {
         return createTaskTool(parentAgent, availableAgents, language, null);
     }
@@ -161,6 +185,10 @@ public class TaskTool extends AbstractHarnessTool {
         }
         String subagentType = requiredString(inputs, "subagent_type");
         String taskDescription = requiredString(inputs, "task_description");
+        subagentType = SubagentTypeResolver.resolveSubagentTypeName(parentAgent, subagentType, null);
+        if (isRuntimeMode()) {
+            return runtimeDelegate(parentSession, subagentType, taskDescription);
+        }
         Map<String, Object> extraInputs = extractExtraInputs(inputs);
         PendingTaskKey taskKey = new PendingTaskKey(parentSession.getSessionId(), subagentType, taskDescription);
         if (inputs.containsKey("query")) {
@@ -172,6 +200,50 @@ public class TaskTool extends AbstractHarnessTool {
             throw new IllegalStateException("An identical subagent task is already pending");
         }
         return spawnSubagent(parentSession, subagentType, taskDescription, taskKey, pendingTask);
+    }
+
+    /**
+     * Reports whether this parent delegates through the subagent runtime.
+     *
+     * @return {@code true} when the parent config enables the subagent runtime
+     */
+    private boolean isRuntimeMode() {
+        return parentAgent != null
+                && parentAgent.deepConfig() != null
+                && parentAgent.deepConfig().isEnableSubagentRuntime();
+    }
+
+    /**
+     * Runs one task through the runtime control instead of the synchronous child session.
+     *
+     * <p>{@code spawn} returns immediately and {@code waitFor} collects the terminal answer, so the
+     * resulting payload keeps the historical {@code {output, agent_id}} shape while the quota,
+     * events and persistence of the runtime own the execution. No pending task is recorded: the
+     * runtime drives interrupts and follow-up input through {@code subagent_send_input}.</p>
+     *
+     * @param parentSession parent product session owning the runtime control
+     * @param subagentType resolved subagent type name
+     * @param taskDescription task description forwarded as the first turn query
+     * @return tool output carrying {@code {output, agent_id}}, or a failure when the turn failed
+     */
+    private Object runtimeDelegate(AgentSessionApi parentSession, String subagentType, String taskDescription) {
+        SubagentControl control = SubagentControlRegistry.getControl(parentAgent, parentSession);
+        SpawnResult spawnResult = control.spawn(subagentType, taskDescription, null, null, null);
+        String subagentId = spawnResult.subagentId();
+        WaitResult waitResult = control.waitFor(List.of(subagentId), null);
+        control.emitStatusUpdate(subagentId, parentSession);
+
+        SubagentStatus status = waitResult.statuses().get(subagentId);
+        if (status == null || status.kind() != SubagentStatusKind.COMPLETED) {
+            String output = waitResult.results().getOrDefault(subagentId, "");
+            String message = status == null || status.message() == null || status.message().isBlank()
+                    ? "Subagent execution failed" : status.message();
+            return ToolOutput.failure(output.isEmpty() ? message : output);
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("output", waitResult.results().getOrDefault(subagentId, ""));
+        data.put("agent_id", subagentId);
+        return ToolOutput.success(data);
     }
 
     private String deriveSubSessionId(AgentSessionApi parentSession, String subagentType) {

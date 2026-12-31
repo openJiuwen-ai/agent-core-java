@@ -147,6 +147,11 @@ public enum StatusCode {
     AGENT_CONTROLLER_EVENT_HANDLER_ERROR(123009, "controller event handler error, reason: {error_msg}"),
     AGENT_CONTROLLER_EVENT_QUEUE_ERROR(123010, "agent controller event queue execution error, reason: {error_msg}"),
 
+    // DeepAgent Subagent 123020 - 123031 (aligned with Python codes.py:223-235)
+    DEEPAGENT_SUBAGENT_NOT_FOUND(123029, "subagent instance not found, reason: {error_msg}"),
+    DEEPAGENT_SUBAGENT_CAPACITY_INVALID(123030, "subagent capacity invalid, reason: {error_msg}"),
+    DEEPAGENT_SUBAGENT_RUNTIME_ERROR(123031, "subagent runtime error, reason: {error_msg}"),
+
     // =============================================================================================================
     // 110 Runner / Distributed 110000–110999
     // =============================================================================================================

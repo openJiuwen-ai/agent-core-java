@@ -7,10 +7,13 @@ package com.openjiuwen.harness.rails.subagent;
 import com.openjiuwen.core.foundation.tool.Tool;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.prompts.sections.SessionToolsSection;
+import com.openjiuwen.harness.prompts.sections.SubagentToolsSection;
 import com.openjiuwen.harness.prompts.sections.TaskToolSection;
 import com.openjiuwen.harness.rails.CallbackContext;
 import com.openjiuwen.harness.rails.DeepAgentRail;
 import com.openjiuwen.harness.schema.DeepAgentConfig;
+import com.openjiuwen.harness.subagent_runtime.SubagentControlRegistry;
+import com.openjiuwen.harness.subagent_runtime.tools.SubagentTools;
 import com.openjiuwen.harness.tools.subagent.SessionTools;
 
 import java.util.ArrayList;
@@ -33,7 +36,9 @@ public class SubagentRail extends DeepAgentRail {
     );
 
     private final boolean enableAsyncSubagent;
+    private final boolean enableSubagentRuntime;
     private final Set<String> registeredToolNames = new LinkedHashSet<>();
+    private List<Tool> registeredTools = new ArrayList<>();
     private SessionTools.SessionToolkit toolkit;
     private String availableAgentsDescription = "";
     private String language = "cn";
@@ -43,8 +48,23 @@ public class SubagentRail extends DeepAgentRail {
     }
 
     public SubagentRail(boolean enableAsyncSubagent) {
+        this(enableAsyncSubagent, false);
+    }
+
+    /**
+     * Creates a rail in the explicitly selected delegation mode.
+     *
+     * <p>Runtime mode wins over async mode when both flags are set, mirroring Python's
+     * {@code _runtime_mode} precedence.</p>
+     *
+     * @param enableAsyncSubagent whether the deprecated async session tools are used
+     * @param enableSubagentRuntime whether the runtime {@code subagent_*} tools are used
+     * @since 0.1.19
+     */
+    public SubagentRail(boolean enableAsyncSubagent, boolean enableSubagentRuntime) {
         setPriority(95);
         this.enableAsyncSubagent = enableAsyncSubagent;
+        this.enableSubagentRuntime = enableSubagentRuntime;
     }
 
     @Override
@@ -56,6 +76,11 @@ public class SubagentRail extends DeepAgentRail {
         language = agent.deepConfig().getLanguage();
         availableAgentsDescription = buildAvailableAgentsDescription(new ArrayList<>(agent.getSubagents().values()));
         registeredToolNames.clear();
+        if (enableSubagentRuntime) {
+            toolkit = null;
+            registeredTools = registerRuntimeTools(agent);
+            return;
+        }
         if (enableAsyncSubagent) {
             toolkit = new EmptySessionToolkit();
             // DeepAgent.setSessionToolkit only accepts harness.tools.SessionToolkit.
@@ -69,6 +94,25 @@ public class SubagentRail extends DeepAgentRail {
         }
     }
 
+    /**
+     * Builds and registers the six runtime subagent tools on the agent.
+     *
+     * @param agent agent owning the subagent registry
+     * @return the registered tools, in declaration order
+     */
+    private List<Tool> registerRuntimeTools(DeepAgent agent) {
+        String agentId = agent.getCard() == null ? null : agent.getCard().getId();
+        List<Tool> toolList = SubagentTools.buildSubagentTools(agent, language,
+                availableAgentsDescription, agentId, null);
+        for (Tool tool : toolList) {
+            agent.registerTool(tool);
+            if (tool.getCard() != null && tool.getCard().getName() != null) {
+                registeredToolNames.add(tool.getCard().getName());
+            }
+        }
+        return new ArrayList<>(toolList);
+    }
+
     @Override
     public void uninit(DeepAgent agent) {
         registeredToolNames.clear();
@@ -77,6 +121,15 @@ public class SubagentRail extends DeepAgentRail {
             agent.setSessionToolkit(null);
         }
         toolkit = null;
+        if (enableSubagentRuntime) {
+            for (Tool tool : registeredTools) {
+                if (agent != null && tool.getCard() != null) {
+                    agent.unregisterTool(tool.getCard().getName());
+                }
+            }
+            registeredTools = new ArrayList<>();
+            SubagentControlRegistry.releaseAll(agent, "rail_uninit");
+        }
     }
 
     @Override
@@ -85,7 +138,9 @@ public class SubagentRail extends DeepAgentRail {
             return;
         }
         String resolvedLanguage = String.valueOf(ctx.getValues().getOrDefault("language", language));
-        if (enableAsyncSubagent) {
+        if (enableSubagentRuntime) {
+            ctx.put("subagent_tools_section", SubagentToolsSection.buildSubagentToolsSection(resolvedLanguage));
+        } else if (enableAsyncSubagent) {
             ctx.put("session_tools_section", SessionToolsSection.buildSessionToolsSection(resolvedLanguage));
         } else {
             ctx.put("task_tool_section", TaskToolSection.buildTaskSection(resolvedLanguage));
@@ -96,6 +151,16 @@ public class SubagentRail extends DeepAgentRail {
 
     public boolean isEnableAsyncSubagent() {
         return enableAsyncSubagent;
+    }
+
+    /**
+     * Reports whether the runtime delegation mode is active.
+     *
+     * @return {@code true} when the six {@code subagent_*} tools are registered
+     * @since 0.1.19
+     */
+    public boolean isEnableSubagentRuntime() {
+        return enableSubagentRuntime;
     }
 
     public Set<String> getRegisteredToolNames() {
@@ -121,6 +186,12 @@ public class SubagentRail extends DeepAgentRail {
     }
 
     private String extractAgentName(Object spec) {
+        if (spec instanceof com.openjiuwen.harness.subagents.SubAgentConfig subAgentSpec) {
+            if (subAgentSpec.getAgentCard() != null && subAgentSpec.getAgentCard().getName() != null) {
+                return subAgentSpec.getAgentCard().getName();
+            }
+            return "general-purpose";
+        }
         if (spec instanceof DeepAgentConfig.SubAgentConfig subAgentSpec) {
             if (subAgentSpec.getAgentCard() != null && subAgentSpec.getAgentCard().getName() != null) {
                 return subAgentSpec.getAgentCard().getName();
@@ -137,6 +208,12 @@ public class SubagentRail extends DeepAgentRail {
     }
 
     private String extractAgentDescription(Object spec) {
+        if (spec instanceof com.openjiuwen.harness.subagents.SubAgentConfig subAgentSpec) {
+            if (subAgentSpec.getAgentCard() != null && subAgentSpec.getAgentCard().getDescription() != null) {
+                return subAgentSpec.getAgentCard().getDescription();
+            }
+            return "DeepAgent instance";
+        }
         if (spec instanceof DeepAgentConfig.SubAgentConfig subAgentSpec) {
             if (subAgentSpec.getAgentCard() != null && subAgentSpec.getAgentCard().getDescription() != null) {
                 return subAgentSpec.getAgentCard().getDescription();
@@ -153,12 +230,18 @@ public class SubagentRail extends DeepAgentRail {
     }
 
     private String extractAgentTools(Object spec, String agentName) {
-        if (spec instanceof DeepAgentConfig.SubAgentConfig subAgentSpec
-                && subAgentSpec.getTools() != null && !subAgentSpec.getTools().isEmpty()) {
+        List<?> configuredTools = null;
+        if (spec instanceof com.openjiuwen.harness.subagents.SubAgentConfig subAgentSpec) {
+            configuredTools = subAgentSpec.getTools();
+        } else if (spec instanceof DeepAgentConfig.SubAgentConfig subAgentSpec) {
+            configuredTools = subAgentSpec.getTools();
+        }
+        if (configuredTools != null && !configuredTools.isEmpty()) {
             List<String> names = new ArrayList<>();
-            for (Tool tool : subAgentSpec.getTools()) {
-                if (tool != null && tool.getCard() != null && tool.getCard().getName() != null) {
-                    names.add(tool.getCard().getName());
+            for (Object tool : configuredTools) {
+                if (tool instanceof Tool toolInstance && toolInstance.getCard() != null
+                        && toolInstance.getCard().getName() != null) {
+                    names.add(toolInstance.getCard().getName());
                 }
             }
             if (!names.isEmpty()) {

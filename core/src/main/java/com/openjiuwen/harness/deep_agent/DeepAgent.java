@@ -92,6 +92,8 @@ import com.openjiuwen.harness.schema.config.ModelConfigMapper;
 import com.openjiuwen.harness.factory.HarnessFactory;
 import com.openjiuwen.harness.security.PermissionFactory;
 import com.openjiuwen.harness.subagents.SubAgentConfig;
+import com.openjiuwen.harness.subagent_runtime.SubagentControlRegistry;
+import com.openjiuwen.harness.subagent_runtime.SubagentTypeResolver;
 import com.openjiuwen.spi.store.BaseKVStore;
 
 import com.openjiuwen.harness.task_loop.CoreTaskLoopEventExecutor;
@@ -1977,6 +1979,7 @@ public class DeepAgent implements AutoCloseable {
         effectiveSession.postRun();
         if (session != null) {
             session.copyRunState(effectiveSession);
+            SubagentControlRegistry.mergeFor(this, session);
         }
     }
 
@@ -2180,48 +2183,23 @@ public class DeepAgent implements AutoCloseable {
     }
 
     private Object findSubagentSpec(String subagentType) {
-        if (config.getSubagents() == null) {
-            return nullValue();
-        }
-        for (Object item : config.getSubagents()) {
-            if (item instanceof SubAgentConfig spec) {
-                String name = spec.getAgentCard() != null ? spec.getAgentCard().getName() : null;
-                if (matchesSubagentName(name, subagentType)) {
-                    return spec;
-                }
-            }
-            if (item instanceof com.openjiuwen.harness.schema.DeepAgentConfig.SubAgentConfig legacy) {
-                String name = legacy.getName();
-                if (matchesSubagentName(name, subagentType)) {
-                    return legacy;
-                }
-            }
-            if (item instanceof DeepAgent agent) {
-                String name = agent.getCard() != null ? agent.getCard().getName() : null;
-                if (matchesSubagentName(name, subagentType)) {
-                    return agent;
-                }
+        List<Object> subagents = config.getSubagents() == null ? List.of() : config.getSubagents();
+        List<SubagentTypeResolver.Candidate> candidates = new ArrayList<>(subagents.size());
+        for (Object item : subagents) {
+            String name = SubagentTypeResolver.registeredSubagentName(item);
+            if (!name.isEmpty()) {
+                candidates.add(new SubagentTypeResolver.Candidate(item, name));
             }
         }
-        return nullValue();
+        SubagentTypeResolver.Candidate matched = SubagentTypeResolver.findCandidate(candidates, subagentType);
+        return matched == null ? nullValue() : matched.spec();
     }
 
     private boolean matchesSubagentName(String name, String requested) {
         if (name == null || requested == null) {
             return false;
         }
-        if (name.equalsIgnoreCase(requested)) {
-            return true;
-        }
-        return switch (requested) {
-            case "code" -> "code_agent".equalsIgnoreCase(name);
-            case "explore" -> "explore_agent".equalsIgnoreCase(name);
-            case "plan" -> "plan_agent".equalsIgnoreCase(name);
-            case "research" -> "research_agent".equalsIgnoreCase(name);
-            case "verification" -> "verification_agent".equalsIgnoreCase(name);
-            case "browser" -> "browser_agent".equalsIgnoreCase(name);
-            default -> false;
-        };
+        return SubagentTypeResolver.legacyMatches(name, requested);
     }
 
     private DeepAgent instantiateConfiguredSubagent(SubAgentConfig spec, String normalizedType, String sessionId) {
@@ -3297,6 +3275,7 @@ public class DeepAgent implements AutoCloseable {
         runDestructiveStep("rails", this::destroyRails);
         runDestructiveStep("tools", this::destroyTools);
         runDestructiveStep("taskLoopRuntime", this::destroyTaskLoopRuntime);
+        runDestructiveStep("subagentControls", this::releaseSubagentControls);
         runDestructiveStep("sessionState", this::clearInstanceSessionState);
         reportDestroyResidue();
     }
@@ -3317,6 +3296,18 @@ public class DeepAgent implements AutoCloseable {
             Loggers.AGENT.error("[destroy] step '{}' failed; continue", step, error);
             destroyStepFailures.add(step);
         });
+    }
+
+    /**
+     * Closes and drops every subagent runtime control owned by this parent agent.
+     *
+     * <p>The parent ended, so every live subagent is closed with reason {@code parent_ended}:
+     * their pools, quota ledger and cached controls must not outlive the parent.</p>
+     *
+     * @since 0.1.19
+     */
+    private void releaseSubagentControls() {
+        SubagentControlRegistry.releaseAll(this, "parent_ended");
     }
 
     private void stopTmpFileCleanerSafely() {
@@ -3642,7 +3633,11 @@ public class DeepAgent implements AutoCloseable {
             ));
         }
         if (config.getSubagents() != null && !config.getSubagents().isEmpty()) {
-            if (config.isEnableAsyncSubagent()) {
+            if (config.isEnableSubagentRuntime()) {
+                if (!containsRailType(rails, SubagentRail.class)) {
+                    rails.add(new SubagentRail(false, true));
+                }
+            } else if (config.isEnableAsyncSubagent()) {
                 if (!containsRailType(rails, SessionRail.class)) {
                     rails.add(new SessionRail());
                 }
