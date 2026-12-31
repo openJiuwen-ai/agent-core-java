@@ -142,6 +142,48 @@ class SpanRecordProcessorTest {
     }
 
     @Test
+    void revisionsAdvanceIndependentlyForMatchingSpanIdsInDifferentTraces() {
+        processor.registerConsumer(new RecordingConsumer());
+        var traceIds = List.of("a".repeat(32), "b".repeat(32)).iterator();
+        var ids = new io.opentelemetry.sdk.trace.IdGenerator() {
+            @Override
+            public String generateSpanId() {
+                return "1".repeat(16);
+            }
+
+            @Override
+            public String generateTraceId() {
+                return traceIds.next();
+            }
+        };
+        try (SdkTracerProvider local = SdkTracerProvider.builder()
+                .setIdGenerator(ids)
+                .addSpanProcessor(processor)
+                .build()) {
+            Tracer localTracer = local.get("revisions");
+            Span first = localTracer.spanBuilder("first").setNoParent().startSpan();
+            Span second = localTracer.spanBuilder("second").setNoParent().startSpan();
+            second.end();
+            first.end();
+        }
+
+        assertThat(snapshots).extracting(OtlpSpanSnapshotRecord::recordRevision).containsExactly(1L, 1L);
+        assertThat(finals).extracting(OtlpSpanRecord::recordRevision).containsExactly(2L, 2L);
+        assertThat(finals).extracting(OtlpSpanRecord::recordId)
+                .containsExactly(snapshots.get(1).recordId(), snapshots.get(0).recordId());
+    }
+
+    @Test
+    void finalRecordStartsAtOneWhenConsumerRegistersAfterSpanStart() {
+        Span span = tracer.spanBuilder("late-registration").startSpan();
+        processor.registerConsumer(new RecordingConsumer());
+        span.end();
+
+        assertThat(snapshots).isEmpty();
+        assertThat(finals).extracting(OtlpSpanRecord::recordRevision).containsExactly(1L);
+    }
+
+    @Test
     void errorSpanFlagsHasError() {
         processor.registerConsumer(new RecordingConsumer());
         Span span = tracer.spanBuilder("failed")

@@ -5,6 +5,7 @@
 package com.openjiuwen.extensions.trajectory;
 
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.sdk.trace.ReadWriteSpan;
@@ -20,7 +21,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * SDK span processor that turns trajectory spans into self-contained records
@@ -40,7 +40,7 @@ public final class SpanRecordProcessor implements SpanProcessor {
     private static final String SNAPSHOT_UPDATE_STARTED = "started";
 
     private final List<TrajectoryRecordConsumer> consumers = new CopyOnWriteArrayList<>();
-    private final ConcurrentHashMap<String, AtomicLong> snapshotRevisions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> snapshotRevisions = new ConcurrentHashMap<>();
     private final String serviceName;
 
     /**
@@ -95,7 +95,7 @@ public final class SpanRecordProcessor implements SpanProcessor {
         }
         try {
             SpanData data = span.toSpanData();
-            long revision = snapshotRevision(data.getSpanContext().getSpanId());
+            long revision = snapshotRevisions.merge(recordId(data.getSpanContext()), 1L, Long::sum);
             OtlpSpanSnapshotRecord record = new OtlpSpanSnapshotRecord(
                     data.getSpanContext().getTraceId(),
                     data.getSpanContext().getSpanId(),
@@ -128,7 +128,7 @@ public final class SpanRecordProcessor implements SpanProcessor {
 
     @Override
     public void onEnd(ReadableSpan span) {
-        snapshotRevisions.remove(span.getSpanContext().getSpanId());
+        Long previousRevision = snapshotRevisions.remove(recordId(span.getSpanContext()));
         if (consumers.isEmpty()) {
             return;
         }
@@ -148,7 +148,7 @@ public final class SpanRecordProcessor implements SpanProcessor {
                     stringValue(data, TrajectorySemConv.OJ_EXECUTION_SUBJECT_PARENT_ID).orElse(null),
                     stringValue(data, TrajectorySemConv.OJ_EXECUTION_SUBJECT_SESSION_ID).orElse(null),
                     stringValue(data, TrajectorySemConv.OJ_TRAJECTORY_RECORD_KIND).orElse(null),
-                    0L,
+                    previousRevision == null ? 1L : previousRevision + 1L,
                     schemaVersion(data),
                     data.getStatus() != null
                             && data.getStatus().getStatusCode() == StatusCode.ERROR,
@@ -181,13 +181,8 @@ public final class SpanRecordProcessor implements SpanProcessor {
         }
     }
 
-    private long snapshotRevision(String spanId) {
-        AtomicLong counter = new AtomicLong();
-        AtomicLong existing = snapshotRevisions.putIfAbsent(spanId, counter);
-        if (existing == null) {
-            return 0L;
-        }
-        return existing.incrementAndGet();
+    private static String recordId(SpanContext context) {
+        return context.getTraceId() + ":" + context.getSpanId();
     }
 
     private static Optional<String> parentSpanId(SpanData span) {
