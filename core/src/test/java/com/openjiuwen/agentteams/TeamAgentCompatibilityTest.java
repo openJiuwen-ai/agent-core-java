@@ -18,8 +18,10 @@ import com.openjiuwen.agentteams.schema.team.TeamRole;
 import com.openjiuwen.agentteams.spawn.SpawnContext;
 import com.openjiuwen.core.session.interaction.InteractiveInput;
 import com.openjiuwen.core.session.stream.OutputSchema;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
+import com.openjiuwen.harness.task_loop.LoopQueues;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptEntry;
 import com.openjiuwen.core.singleagent.interrupt.ToolInterruptionState;
 
@@ -249,6 +251,54 @@ public class TeamAgentCompatibilityTest {
     }
 
     @Test
+    void runningDeliverInputWithInternalOriginStillUsesSteer() throws Exception {
+        TeamAgent agent = TeamFactory.createAgentTeam(TeamAgentSpec.builder().name("origin-steer-team")
+                .members(List.of(TeamMemberSpec.builder().name(TeamConstants.DEFAULT_LEADER_MEMBER_NAME)
+                        .role(TeamRole.LEADER).build(),
+                        TeamMemberSpec.builder().name("worker-1").role(TeamRole.MEMBER).build()))
+                .build());
+        StreamController controller = agent.getStreamController();
+        java.lang.reflect.Field running = StreamController.class.getDeclaredField("isStreamingActive");
+        running.setAccessible(true);
+        running.setBoolean(controller, true);
+        try {
+            agent.deliverInput("internal coordination", true, ContextMessageOrigin.INTERNAL_MESSAGE);
+
+            LoopQueues queues = agent.getDeepAgent().loopController().getInteractionQueues();
+            LoopQueues.FollowUpSnapshot snapshot = queues.drainFollowUpSnapshot();
+            assertThat(snapshot.messages()).isEmpty();
+            assertThat(queues.drainSteering()).containsExactly("internal coordination");
+            assertThat(agent.getContext().getMetadata())
+                    .containsEntry("last_running_input_route", "steer");
+        } finally {
+            running.setBoolean(controller, false);
+        }
+    }
+
+    @Test
+    void runningDeliverInputWithNullContentDoesNotThrow() throws Exception {
+        TeamAgent agent = TeamFactory.createAgentTeam(TeamAgentSpec.builder().name("null-content-team")
+                .members(List.of(TeamMemberSpec.builder().name(TeamConstants.DEFAULT_LEADER_MEMBER_NAME)
+                        .role(TeamRole.LEADER).build(),
+                        TeamMemberSpec.builder().name("worker-1").role(TeamRole.MEMBER).build()))
+                .build());
+        StreamController controller = agent.getStreamController();
+        java.lang.reflect.Field running = StreamController.class.getDeclaredField("isStreamingActive");
+        running.setAccessible(true);
+        running.setBoolean(controller, true);
+        try {
+            agent.deliverInput((Object) null, true, ContextMessageOrigin.INTERNAL_MESSAGE);
+
+            assertThat(agent.getContext().getMetadata())
+                    .containsEntry("last_running_input_route", "steer");
+            assertThat(agent.getDeepAgent().loopController().getInteractionQueues()
+                    .drainFollowUpSnapshot().messages()).isEmpty();
+        } finally {
+            running.setBoolean(controller, false);
+        }
+    }
+
+    @Test
     void streamShouldStartRoundThroughCoordinationQueueAndCloseAfterChunk() throws Exception {
         TeamAgent agent = TeamFactory.createAgentTeam(TeamAgentSpec.builder().name("stream-coordination-team")
                 .members(List.of(TeamMemberSpec.builder().name(TeamConstants.DEFAULT_LEADER_MEMBER_NAME)
@@ -280,6 +330,42 @@ public class TeamAgentCompatibilityTest {
         assertThat(agent.getContext().getMetadata()).containsEntry("last_route", "stream_round");
         assertThat(agent.getContext().getMetadata()).doesNotContainKey("streaming_coordination");
         assertThat(agent.getStreamController().getPendingInputs()).isEmpty();
+    }
+
+    @Test
+    void streamShouldForwardMessageOriginFromInputs() throws Exception {
+        TeamAgent agent = TeamFactory.createAgentTeam(TeamAgentSpec.builder().name("stream-origin-team")
+                .members(List.of(TeamMemberSpec.builder().name(TeamConstants.DEFAULT_LEADER_MEMBER_NAME)
+                        .role(TeamRole.LEADER).build(),
+                        TeamMemberSpec.builder().name("worker-1").role(TeamRole.MEMBER).build()))
+                .build());
+        List<Map<String, Object>> streamedInputs = new ArrayList<>();
+        StreamController controller = new StreamController(agent::getDeepAgent, agent::resolveLocalMemberName,
+                status -> agent.getTeamBackend().updateMemberStatus(agent.resolveLocalMemberName(), status),
+                ignored -> {
+                }, agent::getAgentSession, () -> {
+                }, (deepAgent, inputs, sessionId) -> {
+                    streamedInputs.add(new java.util.LinkedHashMap<>(inputs));
+                    return List.<Object>of(new OutputSchema("answer", 0, Map.of("output", inputs.get("query"))))
+                            .iterator();
+                });
+        java.lang.reflect.Field field = TeamAgent.class.getDeclaredField("streamController");
+        field.setAccessible(true);
+        field.set(agent, controller);
+
+        Iterator<Object> iterator = agent.stream(Map.of(
+                "query", "stream with origin",
+                ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.INTERNAL_MESSAGE), "origin-session");
+
+        assertThat(iterator.hasNext()).isTrue();
+        iterator.next();
+        assertThat(iterator.hasNext()).isFalse();
+        assertThat(streamedInputs).singleElement()
+                .satisfies(inputs -> {
+                    assertThat(inputs).containsEntry("query", "stream with origin");
+                    assertThat(inputs).containsEntry(ContextMessageOrigin.METADATA_KEY,
+                            ContextMessageOrigin.INTERNAL_MESSAGE);
+                });
     }
 
     @Test

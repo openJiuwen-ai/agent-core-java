@@ -4,6 +4,7 @@
 
 package com.openjiuwen.harness.task_loop;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.controller.modules.EventHandler;
 import com.openjiuwen.core.controller.modules.EventHandlerInput;
 import com.openjiuwen.core.controller.schema.DataFrame;
@@ -15,6 +16,7 @@ import com.openjiuwen.core.controller.schema.TaskCompletionEvent;
 import com.openjiuwen.core.controller.schema.TaskFailedEvent;
 import com.openjiuwen.core.controller.schema.TaskInteractionEvent;
 import com.openjiuwen.core.controller.schema.TaskStatus;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.session.AgentSessionApi;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
@@ -444,7 +446,12 @@ public class TaskLoopEventHandler extends EventHandler {
             }
         }
         if (!message.isBlank() && interactionQueues != null) {
-            interactionQueues.pushFollowUp(message);
+            Object originValue = event != null && event.getMetadata() != null
+                    ? event.getMetadata().get(
+                            ContextMessageOrigin.METADATA_KEY)
+                    : null;
+            String origin = originValue instanceof String text && !text.isBlank() ? text : null;
+            interactionQueues.pushFollowUp(message, origin);
         }
         Map<String, Object> result = resultMap("status", "follow_up_queued");
         result.put("msg", message);
@@ -606,8 +613,7 @@ public class TaskLoopEventHandler extends EventHandler {
                 return textDataFrame.text();
             }
             if (frame instanceof DataFrame.JsonDataFrame jsonDataFrame && jsonDataFrame.data() != null) {
-                Object query = jsonDataFrame.data().get("query");
-                return query == null ? String.valueOf(jsonDataFrame.data()) : String.valueOf(query);
+                return jsonFrameText(jsonDataFrame.data());
             }
         }
         return "";
@@ -618,9 +624,56 @@ public class TaskLoopEventHandler extends EventHandler {
             return textDataFrame.text();
         }
         if (frame instanceof DataFrame.JsonDataFrame jsonDataFrame && jsonDataFrame.data() != null) {
-            return String.valueOf(jsonDataFrame.data());
+            return jsonFrameText(jsonDataFrame.data());
         }
         return frame == null ? "" : String.valueOf(frame);
+    }
+
+    private static String jsonFrameText(Map<?, ?> data) {
+        if (data == null) {
+            return "";
+        }
+        Object query = data.get("query");
+        if (query != null) {
+            return query instanceof String text ? text : contentTextOrString(query);
+        }
+        Object content = data.get("content");
+        if (content != null) {
+            return content instanceof String text ? text : contentTextOrString(content);
+        }
+        if (ContextUtils.isTextOrMediaMap(data)) {
+            return ContextUtils.extractTextContent(data);
+        }
+        return String.valueOf(data);
+    }
+
+    private static String contentTextOrString(Object value) {
+        if (isContentValue(value)) {
+            return ContextUtils.extractTextContent(value);
+        }
+        return String.valueOf(value);
+    }
+
+    private static boolean isContentValue(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            return ContextUtils.isTextOrMediaMap(map);
+        }
+        if (value instanceof List<?> list) {
+            if (list.isEmpty()) {
+                return true;
+            }
+            for (Object item : list) {
+                if (item instanceof String) {
+                    continue;
+                }
+                if (item instanceof Map<?, ?> map && ContextUtils.isTextOrMediaMap(map)) {
+                    continue;
+                }
+                return false;
+            }
+            return true;
+        }
+        return false;
     }
 
     private static boolean isStructuredInterruptFrame(DataFrame frame) {

@@ -7,6 +7,7 @@ package com.openjiuwen.harness.tools.mobile_gui.rails;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.harness.rails.CallbackContext;
 import com.openjiuwen.harness.rails.DeepAgentRail;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -49,19 +50,27 @@ public class MultimodalContextSummarizerRail extends DeepAgentRail {
     }
 
     private void archiveOldScreenshotImages(List<BaseMessage> messages) {
-        List<Integer> screenshotIndices = new ArrayList<>();
+        List<Integer> realUserScreenshotIndices = new ArrayList<>();
+        List<Integer> syntheticScreenshotIndices = new ArrayList<>();
         for (int i = 0; i < messages.size(); i++) {
             BaseMessage message = messages.get(i);
-            if (!"user".equals(message.getRole())) {
+            if (!"user".equals(message.getRole()) || !hasImageUrl(message)) {
                 continue;
             }
             if (MultimodalSkillReadRail.MULTIMODAL_SKILL_USER_MESSAGE_NAME.equals(message.getName())) {
                 continue;
             }
-            if (hasImageUrl(message)) {
-                screenshotIndices.add(i);
+            if (ContextUtils.isRealUserMessage(message)) {
+                realUserScreenshotIndices.add(i);
+            } else {
+                syntheticScreenshotIndices.add(i);
             }
         }
+        archiveBeyondQuota(messages, syntheticScreenshotIndices);
+        archiveBeyondQuota(messages, realUserScreenshotIndices);
+    }
+
+    private void archiveBeyondQuota(List<BaseMessage> messages, List<Integer> screenshotIndices) {
         if (screenshotIndices.size() <= screenshotsToKeep) {
             return;
         }

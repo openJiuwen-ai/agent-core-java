@@ -17,6 +17,7 @@ import com.openjiuwen.agentteams.schema.team.TeamLifecycle;
 import com.openjiuwen.agentteams.tools.TeamBackend;
 import com.openjiuwen.agentteams.tools.TeamMessageManager;
 import com.openjiuwen.core.common.logging.Loggers;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -243,7 +244,9 @@ public class CoordinationManager {
         if (inputs instanceof Map<?, ?> map) {
             query = map.containsKey("query") ? map.get("query") : "";
         }
-        host.getCoordinationKernel().enqueueUserInput(query != null ? String.valueOf(query) : "");
+        Object content = query == null ? "" : query;
+        String text = ContextUtils.extractTextContent(content);
+        host.getCoordinationKernel().enqueueUserInput(text);
     }
 
     /**

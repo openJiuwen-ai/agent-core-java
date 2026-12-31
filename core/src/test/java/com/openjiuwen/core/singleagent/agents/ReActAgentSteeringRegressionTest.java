@@ -9,6 +9,7 @@ import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.stream.OutputSchema;
 import com.openjiuwen.core.session.stream.StreamMode;
@@ -100,6 +101,11 @@ class ReActAgentSteeringRegressionTest {
         assertThat(capturedRequests.size()).isGreaterThanOrEqualTo(2);
         assertThat(capturedRequests.get(1).stream().map(BaseMessage::getContent).map(String::valueOf))
                 .anyMatch(content -> content.contains("[STEERING] Continue"));
+        BaseMessage steeringMessage = capturedRequests.get(1).stream()
+                .filter(message -> String.valueOf(message.getContent()).contains("[STEERING] Continue"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(ContextMessageOrigin.origin(steeringMessage)).isEqualTo(ContextMessageOrigin.STEERING);
     }
 
     @Test

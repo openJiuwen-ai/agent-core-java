@@ -9,6 +9,7 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UsageMetadata;
 import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.singleagent.BaseAgent;
@@ -18,6 +19,7 @@ import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.InvokeInputs;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.ToolCallInputs;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -732,8 +734,8 @@ public class ObservabilityRail extends AgentRail {
      */
     private static void stampToolCalls(Span llmSpan, Object rawResponse) {
         if (rawResponse instanceof AssistantMessage assistantMsg) {
-            List<ToolCall> toolCalls = assistantMsg.getToolCalls();
-            if (toolCalls != null && !toolCalls.isEmpty()) {
+            List<Object> toolCalls = ContextUtils.extractToolCalls(assistantMsg);
+            if (!toolCalls.isEmpty()) {
                 try {
                     llmSpan.setAttribute(ObservabilitySemConv.GEN_AI_TOOL_CALLS,
                             MAPPER.writeValueAsString(toolCalls));
@@ -793,9 +795,30 @@ public class ObservabilityRail extends AgentRail {
         if (msg instanceof BaseMessage baseMsg) {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("role", baseMsg.getRole() != null ? baseMsg.getRole() : "");
-            map.put("content", baseMsg.getContentAsString());
+            Object baseContent = baseMsg.getContent();
+            map.put("content", baseContent == null ? "" : ContextUtils.extractTextContent(baseContent));
             if (baseMsg.getName() != null && !baseMsg.getName().isEmpty()) {
                 map.put("name", baseMsg.getName());
+            }
+            if (baseMsg.getMetadata() != null && !baseMsg.getMetadata().isEmpty()) {
+                map.put("metadata", sanitizeMetadata(baseMsg.getMetadata()));
+            }
+            if (baseMsg instanceof AssistantMessage assistantMessage) {
+                List<Object> toolCalls = ContextUtils.extractToolCalls(assistantMessage);
+                if (!toolCalls.isEmpty()) {
+                    map.put("tool_calls", toolCalls);
+                }
+                if (assistantMessage.getReasoningContent() != null) {
+                    map.put("reasoning_content", assistantMessage.getReasoningContent());
+                }
+                if (assistantMessage.getFinishReason() != null) {
+                    map.put("finish_reason", assistantMessage.getFinishReason());
+                }
+            }
+            if (baseMsg instanceof ToolMessage toolMessage) {
+                if (toolMessage.getToolCallId() != null) {
+                    map.put("tool_call_id", toolMessage.getToolCallId());
+                }
             }
             return map;
         }
@@ -807,6 +830,52 @@ public class ObservabilityRail extends AgentRail {
         } catch (IllegalArgumentException e) {
             return String.valueOf(msg);
         }
+    }
+
+    /**
+     * Copies message metadata into a JSON-serializable structure.
+     *
+     * <p>Non-serializable metadata values are converted to strings so one bad entry cannot make
+     * {@link #serializeMessages(List)} fail and drop the whole prompt snapshot.</p>
+     *
+     * @param metadata source metadata map
+     * @return sanitized metadata map preserving entry values where possible
+     */
+    private static Map<String, Object> sanitizeMetadata(Map<?, ?> metadata) {
+        Map<String, Object> sanitized = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : metadata.entrySet()) {
+            if (entry.getKey() == null) {
+                continue;
+            }
+            sanitized.put(String.valueOf(entry.getKey()), sanitizeMetadataValue(entry.getValue()));
+        }
+        return sanitized;
+    }
+
+    private static Object sanitizeMetadataValue(Object value) {
+        if (value == null || value instanceof String || value instanceof Number
+                || value instanceof Boolean) {
+            return value;
+        }
+        if (value instanceof Map<?, ?> map) {
+            return sanitizeMetadata(map);
+        }
+        if (value instanceof Iterable<?> iterable) {
+            List<Object> items = new ArrayList<>();
+            for (Object item : iterable) {
+                items.add(sanitizeMetadataValue(item));
+            }
+            return items;
+        }
+        if (value.getClass().isArray()) {
+            int length = java.lang.reflect.Array.getLength(value);
+            List<Object> items = new ArrayList<>(length);
+            for (int i = 0; i < length; i++) {
+                items.add(sanitizeMetadataValue(java.lang.reflect.Array.get(value, i)));
+            }
+            return items;
+        }
+        return String.valueOf(value);
     }
 
     /**
@@ -852,7 +921,8 @@ public class ObservabilityRail extends AgentRail {
             return "";
         }
         if (msg instanceof BaseMessage baseMsg) {
-            return baseMsg.getContentAsString();
+            Object baseContent = baseMsg.getContent();
+            return baseContent == null ? "" : ContextUtils.extractTextContent(baseContent);
         }
         if (msg instanceof Map<?, ?> map) {
             Object content = map.get("content");
@@ -861,6 +931,9 @@ public class ObservabilityRail extends AgentRail {
             }
             if (content instanceof String s) {
                 return s;
+            }
+            if (content instanceof List<?> || content instanceof Map<?, ?>) {
+                return ContextUtils.extractTextContent(content);
             }
             try {
                 return MAPPER.writeValueAsString(content);

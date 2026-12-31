@@ -4,6 +4,7 @@
 
 package com.openjiuwen.core.singleagent.agents;
 
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,10 +39,14 @@ class ReActAgentAdmitUserMessageTest {
             Map.of("type", "image_url", "image_url", Map.of("url", "data:image/png;base64,AAAA")));
 
     private UserMessage admit(ReActAgent agent, Object userInput) throws Exception {
+        return admit(agent, Map.of(), userInput);
+    }
+
+    private UserMessage admit(ReActAgent agent, Map<String, Object> inputs, Object userInput) throws Exception {
         Method admit = ReActAgent.class.getDeclaredMethod("admitUserMessage",
                 Object.class, Object.class, AgentCallbackContext.class, String.class);
         admit.setAccessible(true);
-        return (UserMessage) admit.invoke(agent, Map.of(), userInput,
+        return (UserMessage) admit.invoke(agent, inputs, userInput,
                 new AgentCallbackContext(agent), "query");
     }
 
@@ -55,6 +61,26 @@ class ReActAgentAdmitUserMessageTest {
             }
         }).toCompletableFuture().join();
         return agent;
+    }
+
+    @Test
+    void admitUserMessage_carriesMessageOriginFromInvokeInputs() throws Exception {
+        ReActAgent agent = new ReActAgent(new AgentCard("origin-probe", "origin-probe", "test"));
+        AtomicReference<String> captured = new AtomicReference<>();
+        agent.registerRail(new AgentRail() {
+            @Override
+            public void onUserMessage(AgentCallbackContext context) {
+                if (context.getInputs() instanceof UserMessageInputs inputs) {
+                    captured.set(inputs.getMessageOrigin());
+                }
+            }
+        }).toCompletableFuture().join();
+
+        UserMessage admitted = admit(agent, Map.of("query", "internal task",
+                ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.INTERNAL_MESSAGE), "internal task");
+
+        assertThat(captured.get()).isEqualTo(ContextMessageOrigin.INTERNAL_MESSAGE);
+        assertThat(ContextMessageOrigin.origin(admitted)).isEqualTo(ContextMessageOrigin.INTERNAL_MESSAGE);
     }
 
     @Test

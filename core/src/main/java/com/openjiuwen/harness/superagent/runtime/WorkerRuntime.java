@@ -4,6 +4,7 @@
 
 package com.openjiuwen.harness.superagent.runtime;
 
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.harness.superagent.api.ProgressContract;
 import com.openjiuwen.harness.superagent.api.WorkerSnapshot;
 import com.openjiuwen.harness.superagent.api.WorkerState;
@@ -107,6 +108,8 @@ public final class WorkerRuntime implements AutoCloseable {
                 context.spec().kind(), contract == null ? null : contract.taskId());
         Map<String, Object> inputs = new LinkedHashMap<>();
         inputs.put("query", context.spec().initialTask());
+        inputs.put(ContextMessageOrigin.METADATA_KEY,
+                ContextMessageOrigin.INTERNAL_MESSAGE);
         inputs.put("conversation_id", context.sessionId());
         try {
             current = CompletableFuture.supplyAsync(

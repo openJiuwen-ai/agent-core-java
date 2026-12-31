@@ -56,6 +56,20 @@ class SkillBranchPreviousStepsTest {
     }
 
     @Test
+    void includesAssistantTextBlocksWithoutTypeField() {
+        String rendered = SkillBranchPreviousSteps.formatPreviousStepsForBranch(
+                List.of(Map.of(
+                        "role", "assistant",
+                        "content", List.of(Map.of("text", "missing type text"))
+                )),
+                null,
+                10
+        );
+
+        assertTrue(rendered.contains("missing type text"));
+    }
+
+    @Test
     void skipToolCallIdRemovesMatchingToolResultAndTruncatesTurns() {
         String rendered = SkillBranchPreviousSteps.formatPreviousStepsForBranch(
                 List.of(

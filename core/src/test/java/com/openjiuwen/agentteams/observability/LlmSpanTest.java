@@ -559,6 +559,71 @@ class LlmSpanTest extends ObservabilityTestBase {
                 .doesNotContain("@");
     }
 
+    @Test
+    @DisplayName("llm.call serializes message metadata with non-serializable values")
+    void test_llm_call_serializes_unserializable_metadata_safely() {
+        ObservabilitySetup.startTeamTrace("test_team", "test_session");
+
+        StubAgent agent = stubAgent("test_team", "leader");
+        AgentCallbackContext ctx = invokeContext(agent, "hello");
+        ObservabilityRail rail = new ObservabilityRail();
+        rail.beforeInvoke(ctx);
+
+        com.openjiuwen.core.foundation.llm.schema.UserMessage userMsg =
+                new com.openjiuwen.core.foundation.llm.schema.UserMessage("hello metadata");
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("origin", "user");
+        metadata.put("opaque", new Object());
+        userMsg.setMetadata(metadata);
+        List<Object> messages = new ArrayList<>();
+        messages.add(userMsg);
+        ctx.setInputs(modelCallInputs(messages, null));
+        rail.beforeModelCall(ctx);
+
+        ctx.setInputs(modelCallInputs(messages, simpleResult("response")));
+        rail.afterModelCall(ctx);
+        ctx.setInputs(invokeInputsWithResult("hello", simpleResult("response")));
+        rail.afterInvoke(ctx);
+        ObservabilitySetup.finalizeTeamTrace("test_team");
+
+        SpanData llmSpan = spansByName("llm.call").get(0);
+        String prompt = attr(llmSpan, ObservabilitySemConv.GEN_AI_PROMPT);
+        assertThat(prompt)
+                .isNotEqualTo("[]")
+                .contains("hello metadata")
+                .contains("\"origin\":\"user\"")
+                .contains("\"opaque\"");
+    }
+
+    @Test
+    @DisplayName("llm.call serializes null message content as empty string")
+    void test_llm_call_serializes_null_message_content() {
+        ObservabilitySetup.startTeamTrace("test_team", "test_session");
+
+        StubAgent agent = stubAgent("test_team", "leader");
+        AgentCallbackContext ctx = invokeContext(agent, "hello");
+        ObservabilityRail rail = new ObservabilityRail();
+        rail.beforeInvoke(ctx);
+
+        com.openjiuwen.core.foundation.llm.schema.UserMessage userMsg =
+                new com.openjiuwen.core.foundation.llm.schema.UserMessage("placeholder");
+        userMsg.setContent(null);
+        List<Object> messages = new ArrayList<>();
+        messages.add(userMsg);
+        ctx.setInputs(modelCallInputs(messages, null));
+        rail.beforeModelCall(ctx);
+
+        ctx.setInputs(modelCallInputs(messages, simpleResult("response")));
+        rail.afterModelCall(ctx);
+        ctx.setInputs(invokeInputsWithResult("hello", simpleResult("response")));
+        rail.afterInvoke(ctx);
+        ObservabilitySetup.finalizeTeamTrace("test_team");
+
+        SpanData llmSpan = spansByName("llm.call").get(0);
+        String prompt = attr(llmSpan, ObservabilitySemConv.GEN_AI_PROMPT);
+        assertThat(prompt).isNotEqualTo("[]").contains("\"content\":\"\"");
+    }
+
     // ================================================================
     // afterModelCall skips when exception is set
     // ================================================================

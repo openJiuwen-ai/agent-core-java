@@ -13,6 +13,7 @@ import com.openjiuwen.agentteams.schema.events.CoordinationEvent;
 import com.openjiuwen.agentteams.schema.events.EventMessage;
 import com.openjiuwen.agentteams.schema.events.TeamEvent;
 import com.openjiuwen.agentteams.schema.team.TeamRole;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.Map;
 import java.util.Optional;
@@ -67,7 +68,7 @@ public class WorkflowHandler extends BaseCoordinationHandler {
         if (line.isEmpty()) {
             return;
         }
-        round.deliverInput(line.get(), true);
+        round.deliverInput(line.get(), true, ContextMessageOrigin.INTERNAL_MESSAGE);
     }
 
     private static Optional<String> render(String kind, String workflowName, String phase) {
