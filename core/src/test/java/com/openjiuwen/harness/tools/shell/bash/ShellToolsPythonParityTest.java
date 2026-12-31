@@ -81,8 +81,6 @@ class ShellToolsPythonParityTest {
     @ParameterizedTest(name = "{0}")
     @CsvSource({
             "'rm -rf /tmp/foo','rm -rf'",
-            "'shutdown -h now','shutdown'",
-            "'reboot','reboot'",
             "'diskpart','diskpart'",
             "'mkfs.ext4 /dev/sda','mkfs'",
             "'reg delete HKLM\\Software\\Test','reg delete'",
@@ -94,6 +92,26 @@ class ShellToolsPythonParityTest {
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getData()).isNull();
         assertThat(result.getError()).contains("safety", label);
+    }
+
+    /**
+     * The two commands that the hard refusal names as well as the safety policy. The hard refusal is asked
+     * first, so the tool reports its reason; the safety policy is asked separately, so its pattern is covered
+     * as the patterns of the other commands are.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "'shutdown -h now','shutdown'",
+            "'reboot','reboot'"
+    })
+    void testCommandNamedByBothTheHardRefusalAndTheSafetyPolicyIsBlocked(String command, String label)
+            throws Exception {
+        ToolOutput result = invoke(new BashTool(), command(command));
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getData()).isNull();
+        assertThat(result.getError()).isEqualTo("system service and mount control commands are disabled");
+        assertThat(BashSecurity.checkSafety(command).getReason()).contains("safety", label);
     }
 
     @Test

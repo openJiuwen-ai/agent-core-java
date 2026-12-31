@@ -40,6 +40,11 @@ public class PowerShellTool extends AbstractHarnessTool {
     private final PermissionConfig permission;
     private final String agentId;
 
+    /**
+     * Directory a command runs in when the call names none. Empty means the current directory of the thread.
+     */
+    private String defaultWorkdir = "";
+
     public PowerShellTool() {
         this(null, "cn", PermissionMode.AUTO, null, null, null);
     }
@@ -57,6 +62,25 @@ public class PowerShellTool extends AbstractHarnessTool {
     public PowerShellTool(SysOperation operation, java.util.function.Supplier<SysOperation> sandbox) {
         this(operation);
         this.sandbox = sandbox == null ? () -> null : sandbox;
+    }
+
+    /**
+     * Executes through the active sandbox when the agent or skill session is sandboxed, and in the given
+     * directory when the call names none.
+     *
+     * <p>The tool body runs on a shared worker thread, so the directory cannot be read from the thread that
+     * built the agent: the caller passes the workspace of the agent instead.</p>
+     *
+     * @param operation local or sandbox operation used when no skill sandbox is active
+     * @param sandbox supplies the active sandbox operation when configured
+     * @param defaultWorkdir directory used when the call has no {@code workdir}; null or blank keeps the
+     *        current directory of the thread
+     * @since 0.1.19
+     */
+    public PowerShellTool(SysOperation operation, java.util.function.Supplier<SysOperation> sandbox,
+            String defaultWorkdir) {
+        this(operation, sandbox);
+        this.defaultWorkdir = defaultWorkdir == null ? "" : defaultWorkdir.trim();
     }
 
     public PowerShellTool(SysOperation operation, PermissionMode permissionMode, String agentId) {
@@ -194,13 +218,16 @@ public class PowerShellTool extends AbstractHarnessTool {
         ).join();
     }
 
-    private static String resolveCwd(PowerShellInputs parsed, boolean isSandbox) {
+    private String resolveCwd(PowerShellInputs parsed, boolean isSandbox) {
         String workdir = parsed.workdir();
         boolean isUnspecified = workdir == null || workdir.isBlank();
         if (isSandbox) {
             return isUnspecified ? null : workdir;
         }
-        return isUnspecified ? Cwd.getCwd() : workdir;
+        if (!isUnspecified) {
+            return workdir;
+        }
+        return defaultWorkdir.isBlank() ? Cwd.getCwd() : defaultWorkdir;
     }
 
     private static PowerShellInputs parseInputs(Map<String, Object> inputs) {
