@@ -218,6 +218,15 @@ class DialogueCompressorTest {
     }
 
     @Test
+    void compressPairsAnchorConsecutiveRealUsersAtLatestPrompt() {
+        assertThat(DialogueCompressor.getCompressPairs(List.of(
+                new UserMessage("u1"),
+                new UserMessage("u2"),
+                new AssistantMessage("done")
+        ))).containsExactly(new DialogueCompressor.CompressPair(1, 2));
+    }
+
+    @Test
     void compressionRoundKeepsCitedOffloadMarkersAndRecordsUsage() {
         DialogueCompressorConfig config = new DialogueCompressorConfig();
         config.setMessagesThreshold(2);

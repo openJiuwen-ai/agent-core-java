@@ -22,6 +22,7 @@ import com.openjiuwen.core.context.processor.ContextEvent;
 import com.openjiuwen.core.context.processor.ContextProcessor;
 import com.openjiuwen.core.context.schema.OffloadMessage;
 import com.openjiuwen.core.context.schema.OffloadMessages;
+import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
@@ -35,6 +36,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -267,7 +269,8 @@ public class MessageOffloader extends ContextProcessor {
         try {
             // postTokenCount = the token footprint of what stays context-visible
             // after offloading (preview + marker), AC-6-04.
-            String preview = TextTruncate.safePrefix(message.getContentAsString(), config.getTrimSize())
+            String preview = TextTruncate.safePrefix(
+                    ContextUtils.extractTextContent(message.getContent()), config.getTrimSize())
                     + OMIT_STRING;
             long postTokens = ContextUtils.estimateTokens(preview + markerSuffix());
             OffloadRequest request = OffloadRequest.builder()
@@ -305,7 +308,8 @@ public class MessageOffloader extends ContextProcessor {
                 return supplied;
             }
         }
-        return OffloadNamespace.of("", context == null ? "" : context.sessionId(), "");
+        return OffloadNamespace.of("", context == null ? "" : context.sessionId(),
+                context == null ? "" : context.contextId());
     }
 
     private static long estimateTokens(BaseMessage message, SessionModelContext context) {
@@ -335,14 +339,38 @@ public class MessageOffloader extends ContextProcessor {
 
     int getOffloadRange(List<BaseMessage> messages) {
         List<BaseMessage> safeMessages = messages == null ? List.of() : messages;
-        Optional<Integer> lastAiMessageIndex = Optional.empty();
-        if (config.isKeepLastRound()) {
-            lastAiMessageIndex = ContextUtils.findLastAiMessageWithoutToolCall(safeMessages);
-        }
         int keepIndex = config.getMessagesToKeep() == null
                 ? safeMessages.size()
-                : safeMessages.size() - config.getMessagesToKeep();
-        return lastAiMessageIndex.map(index -> Math.min(index, keepIndex)).orElse(keepIndex);
+                : Math.max(0, safeMessages.size() - config.getMessagesToKeep());
+        if (!config.isKeepLastRound()) {
+            return keepIndex;
+        }
+        return Math.min(keepIndex, resolveProtectedRoundStart(safeMessages));
+    }
+
+    private static int resolveProtectedRoundStart(List<BaseMessage> messages) {
+        Optional<Integer> lastFinalAssistant = ContextUtils.findLastAiMessageWithoutToolCall(messages);
+        OptionalInt lastRealUser = ContextUtils.findLastRealUserMessageIndex(messages);
+        if (lastFinalAssistant.isEmpty() && lastRealUser.isEmpty()) {
+            return 0;
+        }
+        int roundAnchor = Math.max(lastFinalAssistant.orElse(-1), lastRealUser.orElse(-1));
+        if (roundAnchor > 0 || lastFinalAssistant.isPresent()) {
+            return roundAnchor;
+        }
+        // A leading real user opens an unfinished turn: protect its active tool-call step while
+        // older completed steps fall inside the normal offload window.
+        return Math.max(findActiveToolCallStart(messages), 0);
+    }
+
+    private static int findActiveToolCallStart(List<BaseMessage> messages) {
+        for (int index = messages.size() - 1; index >= 0; index--) {
+            BaseMessage message = messages.get(index);
+            if (message instanceof AssistantMessage && ContextUtils.hasToolCalls(message)) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     boolean hasOffloadCandidate(List<BaseMessage> messages, SessionModelContext context) {
@@ -408,11 +436,7 @@ public class MessageOffloader extends ContextProcessor {
      * results (共享约定 5), mirroring the flag into the anti-recursion check.
      */
     private static boolean hasOffloadDoneTailLine(BaseMessage message) {
-        if (message == null) {
-            return false;
-        }
-        String content = message.getContentAsString();
-        if (content == null) {
+        if (message == null || !(message.getContent() instanceof String content)) {
             return false;
         }
         int lineStart = content.lastIndexOf(OFFLOAD_DONE_METADATA_KEY);
@@ -536,6 +560,9 @@ public class MessageOffloader extends ContextProcessor {
         if ("tool".equals(source.getRole()) && source instanceof ToolMessage toolMessage) {
             safeKwargs.putIfAbsent("tool_call_id", toolMessage.getToolCallId());
         }
+        if (source instanceof AssistantMessage assistantMessage) {
+            OffloadMessages.mergeAssistantFields(safeKwargs, assistantMessage);
+        }
         String marker = String.format(OFFLOAD_MESSAGE_MARKER, ref.handle(), ref.type(),
                 ref.pathOrKey() == null ? "" : ref.pathOrKey());
         return OffloadMessages.createOffloadMessage(
@@ -556,6 +583,9 @@ public class MessageOffloader extends ContextProcessor {
         Map<String, Object> safeKwargs = new LinkedHashMap<>(kwargs == null ? Map.of() : kwargs);
         if ("tool".equals(source.getRole()) && source instanceof ToolMessage toolMessage) {
             safeKwargs.putIfAbsent("tool_call_id", toolMessage.getToolCallId());
+        }
+        if (source instanceof AssistantMessage assistantMessage) {
+            OffloadMessages.mergeAssistantFields(safeKwargs, assistantMessage);
         }
         return OffloadMessages.createOffloadMessage(
                 source.getRole(),

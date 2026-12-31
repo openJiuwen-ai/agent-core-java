@@ -115,6 +115,7 @@ class MessageOffloaderTenantWiringSnapshotTest {
         config.setLargeMessageThreshold(10);
         config.setTrimSize(5);
         config.setRecentMessageProtectionCount(0);
+        config.setKeepLastRound(false);
         return config;
     }
 

@@ -5,6 +5,7 @@
 package com.openjiuwen.core.context.processor.compressor;
 
 import com.openjiuwen.core.context.ContextEngine;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.context.context.SessionModelContext;
 import com.openjiuwen.core.context.processor.ContextEvent;
 import com.openjiuwen.core.context.processor.ContextProcessor;
@@ -72,9 +73,7 @@ public class MultimodalHistoryCompactor extends ContextProcessor {
         List<BaseMessage> allMessages = concatenate(
                 context == null ? List.of() : context.getMessages(),
                 messages == null ? List.of() : messages);
-        int mediaTurnCount = base64MultimodalMessageIndices(allMessages).size();
-        int excessTurnCount = mediaTurnCount - config.getKeepRecentTurns();
-        return CompletableFuture.completedFuture(excessTurnCount >= config.getTriggerThreshold());
+        return CompletableFuture.completedFuture(!indicesToCompact(allMessages, kwargsForce(kwargs)).isEmpty());
     }
 
     @Override
@@ -119,10 +118,10 @@ public class MultimodalHistoryCompactor extends ContextProcessor {
                 continue;
             }
             BaseMessage message = allMessages.get(index);
-            if (!(message instanceof UserMessage userMessage) || !hasBase64MultimodalContent(userMessage)) {
+            if (message == null || !"user".equals(message.getRole()) || !hasBase64MultimodalContent(message)) {
                 continue;
             }
-            allMessages.set(index, compactedMessage(userMessage));
+            allMessages.set(index, compactedMessage(message));
             modifiedIndices.add(index);
         }
         return modifiedIndices;
@@ -130,25 +129,83 @@ public class MultimodalHistoryCompactor extends ContextProcessor {
 
     private List<Integer> indicesToCompact(List<BaseMessage> messages, boolean isForced) {
         List<Integer> mediaIndices = base64MultimodalMessageIndices(messages);
-        int threshold = isForced ? 0 : config.getKeepRecentTurns() + config.getTriggerThreshold() - 1;
-        if (mediaIndices.size() <= threshold) {
+        if (mediaIndices.isEmpty()) {
             return List.of();
         }
-        int retainedTurns = Math.min(config.getKeepRecentTurns(), mediaIndices.size());
-        return List.copyOf(mediaIndices.subList(0, mediaIndices.size() - retainedTurns));
+        // Attribute every media message to the real-user turn that produced it: synthetic tool
+        // images stay with the latest preceding real user message, so they never evict a real
+        // user screenshot from the retention quota and fresh tool screenshots stay visible.
+        Map<Integer, Integer> anchorByMediaIndex = new LinkedHashMap<>();
+        List<Integer> anchors = new ArrayList<>();
+        int lastRealUserIndex = -1;
+        int mediaCursor = 0;
+        for (int index = 0; index < messages.size() && mediaCursor < mediaIndices.size(); index++) {
+            BaseMessage message = messages.get(index);
+            if (ContextUtils.isRealUserMessage(message)) {
+                lastRealUserIndex = index;
+            }
+            if (mediaIndices.get(mediaCursor) == index) {
+                anchorByMediaIndex.put(index, lastRealUserIndex);
+                if (!anchors.contains(lastRealUserIndex)) {
+                    anchors.add(lastRealUserIndex);
+                }
+                mediaCursor++;
+            }
+        }
+        List<Integer> retainedAnchors = anchors.subList(
+                Math.max(0, anchors.size() - config.getKeepRecentTurns()), anchors.size());
+        List<Integer> toCompact = new ArrayList<>();
+        for (Integer anchor : anchors) {
+            List<Integer> anchorMedia = new ArrayList<>();
+            for (Integer index : mediaIndices) {
+                if (anchor.equals(anchorByMediaIndex.get(index))) {
+                    anchorMedia.add(index);
+                }
+            }
+            if (retainedAnchors.contains(anchor)) {
+                collectExcessMediaInTurn(anchor, anchorMedia, toCompact);
+            } else {
+                toCompact.addAll(anchorMedia);
+            }
+        }
+        if (toCompact.isEmpty() || (!isForced && toCompact.size() < config.getTriggerThreshold())) {
+            return List.of();
+        }
+        toCompact.sort(Integer::compareTo);
+        return List.copyOf(toCompact);
+    }
+
+    private void collectExcessMediaInTurn(int anchor, List<Integer> anchorMedia, List<Integer> toCompact) {
+        int syntheticLimit = config.getKeepRecentTurns();
+        int syntheticCount = 0;
+        for (int i = anchorMedia.size() - 1; i >= 0; i--) {
+            int mediaIndex = anchorMedia.get(i);
+            if (mediaIndex == anchor) {
+                // Keep the real user's own screenshot/attachment regardless of tool screenshots.
+                continue;
+            }
+            syntheticCount++;
+            if (syntheticCount > syntheticLimit) {
+                toCompact.add(mediaIndex);
+            }
+        }
     }
 
     private static List<Integer> base64MultimodalMessageIndices(List<BaseMessage> messages) {
         List<Integer> mediaIndices = new ArrayList<>();
         for (int index = 0; index < messages.size(); index++) {
-            if (messages.get(index) instanceof UserMessage userMessage && hasBase64MultimodalContent(userMessage)) {
+            BaseMessage message = messages.get(index);
+            if (message != null && "user".equals(message.getRole()) && hasBase64MultimodalContent(message)) {
                 mediaIndices.add(index);
             }
         }
         return mediaIndices;
     }
 
-    private static boolean hasBase64MultimodalContent(UserMessage message) {
+    private static boolean hasBase64MultimodalContent(BaseMessage message) {
+        if (message == null) {
+            return false;
+        }
         List<?> parts = message.getContentAsList();
         if (parts == null || parts.isEmpty()) {
             return false;
@@ -160,19 +217,42 @@ public class MultimodalHistoryCompactor extends ContextProcessor {
         if (!(part instanceof Map<?, ?> rawPart) || !(rawPart.get("type") instanceof String partType)) {
             return false;
         }
-        if (!"image_url".equals(partType) && !"video_url".equals(partType)) {
-            return false;
+        if ("image_url".equals(partType) || "video_url".equals(partType) || "audio_url".equals(partType)) {
+            Object holder = rawPart.get(partType);
+            if (holder instanceof String urlText) {
+                return urlText.startsWith(multimodalDataPrefix(partType));
+            }
+            return holder instanceof Map<?, ?> media
+                    && media.get("url") instanceof String url
+                    && url.startsWith(multimodalDataPrefix(partType));
         }
-        return rawPart.get(partType) instanceof Map<?, ?> media
-                && media.get("url") instanceof String url
-                && url.startsWith(multimodalDataPrefix(partType));
+        if ("input_audio".equals(partType) || "audio".equals(partType)) {
+            Object holder = rawPart.get(partType);
+            if (holder instanceof String holderText) {
+                return !holderText.isBlank();
+            }
+            if (holder instanceof Map<?, ?> holderMap) {
+                Object data = holderMap.get("data");
+                if (data instanceof String dataText && !dataText.isBlank()) {
+                    return true;
+                }
+                Object url = holderMap.get("url");
+                return url instanceof String urlText && urlText.startsWith("data:audio/");
+            }
+            Object data = rawPart.get("data");
+            return data instanceof String dataText && !dataText.isBlank();
+        }
+        return false;
     }
 
     private static String multimodalDataPrefix(String partType) {
-        return "image_url".equals(partType) ? "data:image/" : "data:video/";
+        if ("image_url".equals(partType)) {
+            return "data:image/";
+        }
+        return "video_url".equals(partType) ? "data:video/" : "data:audio/";
     }
 
-    private UserMessage compactedMessage(UserMessage source) {
+    private UserMessage compactedMessage(BaseMessage source) {
         List<?> sourceParts = source.getContentAsList();
         List<Object> compactedParts = new ArrayList<>(sourceParts == null ? List.of() : sourceParts);
         for (int index = 0; index < compactedParts.size(); index++) {

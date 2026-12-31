@@ -23,8 +23,8 @@ import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
 import com.openjiuwen.core.foundation.llm.output_parsers.JsonOutputParser;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
-import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
@@ -419,12 +419,7 @@ public class RoundLevelCompressor extends ContextProcessor {
             if (!hasToolCalls(message)) {
                 continue;
             }
-            Set<String> toolCallIds = new LinkedHashSet<>();
-            for (ToolCall toolCall : ((AssistantMessage) message).getToolCalls()) {
-                if (notBlank(toolCall.getId())) {
-                    toolCallIds.add(toolCall.getId());
-                }
-            }
+            Set<String> toolCallIds = new LinkedHashSet<>(ContextUtils.extractToolCallIds(message));
             for (String toolCallId : toolCallIds) {
                 if (tailToolIds.contains(toolCallId)) {
                     protectedEndIndex = Math.min(protectedEndIndex, index - 1);
@@ -446,7 +441,8 @@ public class RoundLevelCompressor extends ContextProcessor {
                 break;
             }
             lastNonRoundLevelIndex = index;
-            if (messages.get(index) instanceof AssistantMessage && !hasToolCalls(messages.get(index))) {
+            if (messages.get(index) instanceof AssistantMessage && !hasToolCalls(messages.get(index))
+                    && !ContextMessageOrigin.isSynthetic(messages.get(index))) {
                 return new BlockEnd(index, "completed_react");
             }
         }
@@ -879,7 +875,8 @@ public class RoundLevelCompressor extends ContextProcessor {
     }
 
     BaseMessage buildMemoryMessage(String summary, CompressTarget target) {
-        UserMessage message = new UserMessage(wrapMemoryBlock(summary, target.scope()));
+        UserMessage message = ContextMessageOrigin.markSynthetic(
+                new UserMessage(wrapMemoryBlock(summary, target.scope())), ContextMessageOrigin.MEMORY_BLOCK);
         Map<String, Object> metadata = message.getMetadata() == null
                 ? new LinkedHashMap<>()
                 : new LinkedHashMap<>(message.getMetadata());
@@ -913,16 +910,17 @@ public class RoundLevelCompressor extends ContextProcessor {
     }
 
     private UserMessage buildMinimalTruncatedMessage() {
-        return new UserMessage(compressionMarker + "\n"
+        return ContextMessageOrigin.markSynthetic(new UserMessage(compressionMarker + "\n"
                 + "processor: RoundLevelCompressor\n"
                 + "type: historical_memory_block\n"
                 + "scope: truncated_full_context\n"
                 + "Summary:\n"
-                + truncatedMarker);
+                + truncatedMarker), ContextMessageOrigin.MEMORY_BLOCK);
     }
 
     private UserMessage buildCompactTruncatedMessage() {
-        return new UserMessage(compressionMarker + "\n" + truncatedMarker);
+        return ContextMessageOrigin.markSynthetic(
+                new UserMessage(compressionMarker + "\n" + truncatedMarker), ContextMessageOrigin.MEMORY_BLOCK);
     }
 
     private List<BaseMessage> truncateToTarget(List<BaseMessage> contextMessages,
@@ -952,7 +950,8 @@ public class RoundLevelCompressor extends ContextProcessor {
             String candidateContent = wrapMemoryBlock(
                     buildHeadTailTruncatedText(serialized, middle),
                     "truncated_full_context");
-            List<BaseMessage> candidateMessages = List.of(new UserMessage(candidateContent));
+            List<BaseMessage> candidateMessages = List.of(ContextMessageOrigin.markSynthetic(
+                    new UserMessage(candidateContent), ContextMessageOrigin.MEMORY_BLOCK));
             int candidateTokens = countContextWindowTokens(systemMessages, candidateMessages, tools, context);
             if (candidateTokens <= targetTotalTokens) {
                 bestMessages = candidateMessages;
@@ -1086,9 +1085,7 @@ public class RoundLevelCompressor extends ContextProcessor {
         List<String> parts = new ArrayList<>();
         parts.add("[" + index + "] role=" + message.getRole());
         if (hasToolCalls(message)) {
-            parts.add("tool_calls=" + String.join(", ", ((AssistantMessage) message).getToolCalls().stream()
-                    .map(call -> call.getName() == null ? "" : call.getName())
-                    .toList()));
+            parts.add("tool_calls=" + String.join(", ", ContextUtils.extractToolCallNames(message)));
         }
         if (message instanceof ToolMessage toolMessage) {
             parts.add("tool_call_id=" + toolMessage.getToolCallId());
@@ -1121,11 +1118,12 @@ public class RoundLevelCompressor extends ContextProcessor {
     }
 
     private static String toText(Object content) {
-        return content instanceof String text ? text : String.valueOf(content);
+        return CompressorUtils.contentToText(content);
     }
 
     boolean isRoundLevelFallbackBlock(BaseMessage message) {
-        return message instanceof UserMessage && toText(message.getContent()).startsWith(compressionMarker);
+        return message != null && "user".equals(message.getRole())
+                && toText(message.getContent()).startsWith(compressionMarker);
     }
 
     private int findRoundLevelBlockEnd(List<BaseMessage> messages, int start, int compressEnd) {
@@ -1245,9 +1243,7 @@ public class RoundLevelCompressor extends ContextProcessor {
     }
 
     private static boolean hasToolCalls(BaseMessage message) {
-        return message instanceof AssistantMessage assistantMessage
-                && assistantMessage.getToolCalls() != null
-                && !assistantMessage.getToolCalls().isEmpty();
+        return ContextUtils.hasToolCalls(message);
     }
 
     private static boolean notBlank(String value) {

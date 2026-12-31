@@ -339,8 +339,8 @@ public class ContextEngine {
             if (message == null) {
                 continue;
             }
-            String content = message.getContentAsString();
-            contentChars += content == null ? 0 : content.length();
+            String content = ContextUtils.extractTextContent(message.getContent());
+            contentChars += content.length();
         }
         return messages.size() + contentChars;
     }

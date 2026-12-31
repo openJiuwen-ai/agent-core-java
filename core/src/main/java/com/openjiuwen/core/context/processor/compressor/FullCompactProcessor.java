@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.common.utils.TextTruncate;
 import com.openjiuwen.core.context.ContextEngine;
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.context.context.SessionMemorySupport;
 import com.openjiuwen.core.context.context.SessionModelContext;
 import com.openjiuwen.core.context.processor.ContextEvent;
@@ -17,8 +18,8 @@ import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
-import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.runner.Runner;
@@ -223,7 +224,9 @@ public class FullCompactProcessor extends ContextProcessor {
             return null;
         }
         List<BaseMessage> messagesToKeep = selectMessagesToKeep(activeMessages);
-        UserMessage summaryMessage = new UserMessage(buildSummaryMessage(summary, !messagesToKeep.isEmpty()));
+        UserMessage summaryMessage = ContextMessageOrigin.markSynthetic(
+                new UserMessage(buildSummaryMessage(summary, !messagesToKeep.isEmpty())),
+                ContextMessageOrigin.COMPACT_STATE);
         SystemMessage boundary = new SystemMessage(marker + "\nConversation compacted");
 
         List<BaseMessage> newContextMessages = new ArrayList<>(prefix == null ? List.of() : prefix);
@@ -253,8 +256,9 @@ public class FullCompactProcessor extends ContextProcessor {
         }
         SystemMessage boundary = new SystemMessage(
                 sessionMemoryMarker + "\nEarlier conversation replaced with session memory");
-        UserMessage sessionMemoryMessage = new UserMessage(
-                buildSessionMemoryMessage(sessionMemoryText, !preservedMessages.isEmpty()));
+        UserMessage sessionMemoryMessage = ContextMessageOrigin.markSynthetic(new UserMessage(
+                buildSessionMemoryMessage(sessionMemoryText, !preservedMessages.isEmpty())),
+                ContextMessageOrigin.COMPACT_STATE);
         List<BaseMessage> candidateMessages = new ArrayList<>(prefix == null ? List.of() : prefix);
         candidateMessages.add(boundary);
         candidateMessages.add(sessionMemoryMessage);
@@ -289,7 +293,8 @@ public class FullCompactProcessor extends ContextProcessor {
                                                    List<BaseMessage> messagesToKeep, UserMessage summaryMessage,
                                                    SystemMessage boundaryMessage, List<String> builderNames) {
         List<BaseMessage> candidateMessages = prepareMessagesForPrompt(sourceMessages);
-        if (candidateMessages.isEmpty()) {
+        List<BaseMessage> previousSkills = previousStateMessages(sourceMessages, "SKILLS");
+        if (candidateMessages.isEmpty() && previousSkills.isEmpty()) {
             return List.of();
         }
         Set<String> activeBuilderNames = builderNames == null ? null : new LinkedHashSet<>(builderNames);
@@ -300,19 +305,66 @@ public class FullCompactProcessor extends ContextProcessor {
             }
             Object content = spec.builder().apply(new FullCompactStateReinjector.BuildContext(this, context,
                     candidateMessages, messagesToKeep == null ? List.of() : messagesToKeep));
-            if (content instanceof List<?> list) {
-                for (Object item : list) {
-                    if (item instanceof BaseMessage message) {
-                        stateMessages.add(message);
-                    }
-                }
-                continue;
-            }
-            if (content != null && !String.valueOf(content).isBlank()) {
-                stateMessages.add(makeStateMessage(spec.label(), String.valueOf(content)));
+            List<BaseMessage> builtMessages = toStateMessages(spec, content);
+            if ("skills".equals(spec.name())) {
+                stateMessages.addAll(mergeSkillStateMessages(previousSkills, builtMessages));
+            } else {
+                stateMessages.addAll(builtMessages);
             }
         }
         return stateMessages;
+    }
+
+    private List<BaseMessage> toStateMessages(FullCompactStateReinjector.BuilderSpec spec, Object content) {
+        List<BaseMessage> messages = new ArrayList<>();
+        if (content instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof BaseMessage message) {
+                    messages.add(message);
+                }
+            }
+            return messages;
+        }
+        if (content != null && !String.valueOf(content).isBlank()) {
+            messages.add(makeStateMessage(spec.label(), String.valueOf(content)));
+        }
+        return messages;
+    }
+
+    private List<BaseMessage> previousStateMessages(List<BaseMessage> sourceMessages, String label) {
+        List<BaseMessage> previous = new ArrayList<>();
+        if (sourceMessages == null || label == null) {
+            return previous;
+        }
+        String prefix = stateMarker + "\n[" + label + "]";
+        for (BaseMessage message : sourceMessages) {
+            if (isStateMessage(message) && message.getContent() instanceof String text && text.startsWith(prefix)) {
+                previous.add(message);
+            }
+        }
+        return previous;
+    }
+
+    private List<BaseMessage> mergeSkillStateMessages(
+            List<BaseMessage> previousMessages,
+            List<BaseMessage> newMessages) {
+        List<BaseMessage> merged = new ArrayList<>();
+        Set<String> seenContents = new HashSet<>();
+        for (BaseMessage message : previousMessages) {
+            if (message != null && seenContents.add(String.valueOf(message.getContent()))) {
+                merged.add(message);
+            }
+        }
+        for (BaseMessage message : newMessages) {
+            if (message != null && seenContents.add(String.valueOf(message.getContent()))) {
+                merged.add(message);
+            }
+        }
+        int keepLimit = Math.max(1, config.getReinjectRecentSkills());
+        if (merged.size() > keepLimit) {
+            return new ArrayList<>(merged.subList(merged.size() - keepLimit, merged.size()));
+        }
+        return merged;
     }
 
     public String truncateStateText(String text) {
@@ -363,8 +415,8 @@ public class FullCompactProcessor extends ContextProcessor {
             for (BaseMessage message : selectedRounds.get(index)) {
                 lines.add("role=" + message.getRole() + ", content=" + CompressorUtils.messageToText(message));
             }
-            reinjectedMessages.add(new UserMessage(stateMarker + "\n[SKILLS]\n"
-                    + truncateStateText(String.join("\n", lines))));
+            reinjectedMessages.add(ContextMessageOrigin.markSynthetic(new UserMessage(stateMarker + "\n[SKILLS]\n"
+                    + truncateStateText(String.join("\n", lines))), ContextMessageOrigin.COMPACT_STATE));
         }
         return reinjectedMessages;
     }
@@ -481,11 +533,25 @@ public class FullCompactProcessor extends ContextProcessor {
         if (messagesToKeep <= 0 || safeMessages.isEmpty()) {
             return List.of();
         }
-        int startIndex = Math.max(safeMessages.size() - messagesToKeep, 0);
-        if (keepToolMessagePairs) {
-            startIndex = adjustStartIndexForToolPairs(safeMessages, startIndex);
+        // Boundary/state/session-memory markers are regenerated or carried over by
+        // buildReinjectedStateMessages, so they do not consume messagesToKeep slots.
+        List<BaseMessage> eligible = new ArrayList<>();
+        for (BaseMessage message : safeMessages) {
+            if (isBoundaryMessage(message) || isStateMessage(message)
+                    || isSessionMemoryBoundaryMessage(message) || isSessionMemorySummaryMessage(message)
+                    || isSyntheticMarkerMessage(message)) {
+                continue;
+            }
+            eligible.add(message);
         }
-        return new ArrayList<>(safeMessages.subList(startIndex, safeMessages.size()));
+        if (eligible.isEmpty()) {
+            return List.of();
+        }
+        int startIndex = Math.max(eligible.size() - messagesToKeep, 0);
+        if (keepToolMessagePairs) {
+            startIndex = adjustStartIndexForToolPairs(eligible, startIndex);
+        }
+        return new ArrayList<>(eligible.subList(startIndex, eligible.size()));
     }
 
     private int adjustStartIndexForToolPairs(List<BaseMessage> messages, int startIndex) {
@@ -506,13 +572,7 @@ public class FullCompactProcessor extends ContextProcessor {
         }
         Set<String> presentToolCalls = new HashSet<>();
         for (BaseMessage message : messages.subList(startIndex, messages.size())) {
-            if (message instanceof AssistantMessage assistantMessage && assistantMessage.getToolCalls() != null) {
-                for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-                    if (toolCall.getId() != null && !toolCall.getId().isBlank()) {
-                        presentToolCalls.add(toolCall.getId());
-                    }
-                }
-            }
+            presentToolCalls.addAll(ContextUtils.extractToolCallIds(message));
         }
         Set<String> missingToolCalls = new LinkedHashSet<>(neededToolIds);
         missingToolCalls.removeAll(presentToolCalls);
@@ -521,12 +581,13 @@ public class FullCompactProcessor extends ContextProcessor {
         }
         for (int index = startIndex - 1; index >= 0; index--) {
             BaseMessage message = messages.get(index);
-            if (!(message instanceof AssistantMessage assistantMessage) || assistantMessage.getToolCalls() == null) {
+            List<String> ids = ContextUtils.extractToolCallIds(message);
+            if (ids.isEmpty()) {
                 continue;
             }
             boolean matched = false;
-            for (ToolCall toolCall : assistantMessage.getToolCalls()) {
-                if (missingToolCalls.remove(toolCall.getId())) {
+            for (String id : ids) {
+                if (missingToolCalls.remove(id)) {
                     matched = true;
                 }
             }
@@ -620,16 +681,16 @@ public class FullCompactProcessor extends ContextProcessor {
     private String serializeMessage(BaseMessage message) {
         List<String> parts = new ArrayList<>();
         parts.add("role=" + (message == null ? "" : message.getRole()));
-        if (message instanceof AssistantMessage assistantMessage && assistantMessage.getToolCalls() != null
-                && !assistantMessage.getToolCalls().isEmpty()) {
+        List<Object> toolCalls = ContextUtils.extractToolCalls(message);
+        if (!toolCalls.isEmpty()) {
             try {
                 List<Map<String, Object>> serializedToolCalls = new ArrayList<>();
-                for (ToolCall toolCall : assistantMessage.getToolCalls()) {
+                for (Object toolCall : toolCalls) {
                     Map<String, Object> toolCallMap = new LinkedHashMap<>();
-                    toolCallMap.put("id", toolCall.getId());
-                    toolCallMap.put("name", toolCall.getName());
-                    toolCallMap.put("arguments", toolCall.getArguments());
-                    toolCallMap.put("type", toolCall.getType());
+                    toolCallMap.put("id", ContextUtils.extractToolCallId(toolCall));
+                    toolCallMap.put("name", ContextUtils.extractToolName(toolCall).orElse(null));
+                    toolCallMap.put("arguments", ContextUtils.extractToolArguments(toolCall).orElse(null));
+                    toolCallMap.put("type", "function");
                     serializedToolCalls.add(toolCallMap);
                 }
                 parts.add("tool_calls=" + JSON_MAPPER.writeValueAsString(serializedToolCalls));
@@ -656,7 +717,120 @@ public class FullCompactProcessor extends ContextProcessor {
     }
 
     private List<BaseMessage> stripMediaMessages(List<BaseMessage> messages) {
-        return new ArrayList<>(messages == null ? List.of() : messages);
+        List<BaseMessage> result = new ArrayList<>();
+        for (BaseMessage message : messages == null ? List.<BaseMessage>of() : messages) {
+            if (message == null) {
+                continue;
+            }
+            Object stripped = stripMediaContent(message.getContent());
+            if (stripped == message.getContent()) {
+                result.add(message);
+            } else {
+                result.add(copyMessageWithContent(message, stripped));
+            }
+        }
+        return result;
+    }
+
+    private static Object stripMediaContent(Object content) {
+        if (content instanceof List<?> parts) {
+            List<Object> strippedParts = new ArrayList<>(parts.size());
+            boolean hasChanges = false;
+            for (Object part : parts) {
+                if (part instanceof Map<?, ?> partMap && isBase64MediaPart(partMap)) {
+                    strippedParts.add(Map.of("type", "text", "text", "[media omitted]"));
+                    hasChanges = true;
+                } else {
+                    strippedParts.add(part);
+                }
+            }
+            if (!hasChanges) {
+                return content;
+            }
+            return strippedParts;
+        }
+        if (content instanceof String text && (text.contains("data:image/") || text.contains("data:video/")
+                || text.contains("data:audio/"))) {
+            return text.replaceAll("data:(image|video|audio)/[^\\s\"')]+", "[media omitted]");
+        }
+        return content;
+    }
+
+    private static boolean isBase64MediaPart(Map<?, ?> part) {
+        Object type = part.get("type");
+        if (!(type instanceof String typeName)) {
+            return false;
+        }
+        if ("image_url".equals(typeName) || "video_url".equals(typeName) || "audio_url".equals(typeName)) {
+            Object holder = part.get(typeName);
+            if (holder instanceof String urlText) {
+                return isBase64DataUri(urlText);
+            }
+            if (holder instanceof Map<?, ?> holderMap && holderMap.get("url") instanceof String url) {
+                return isBase64DataUri(url);
+            }
+            return false;
+        }
+        if ("input_audio".equals(typeName) || "audio".equals(typeName)) {
+            Object holder = part.get(typeName);
+            if (holder instanceof String holderText) {
+                // Audio holders may carry an inline data URI or raw base64 payload.
+                return !holderText.isBlank();
+            }
+            if (holder instanceof Map<?, ?> holderMap) {
+                Object url = holderMap.get("url");
+                if (url instanceof String urlText && isBase64DataUri(urlText)) {
+                    return true;
+                }
+                Object data = holderMap.get("data");
+                return data instanceof String dataText && !dataText.isBlank();
+            }
+            return part.get("data") instanceof String dataText && !dataText.isBlank();
+        }
+        return false;
+    }
+
+    private static boolean isBase64DataUri(String value) {
+        return value.startsWith("data:image/") || value.startsWith("data:video/") || value.startsWith("data:audio/");
+    }
+
+    private static BaseMessage copyMessageWithContent(BaseMessage message, Object content) {
+        if (message instanceof AssistantMessage assistant) {
+            return AssistantMessage.builder()
+                    .role(assistant.getRole())
+                    .name(assistant.getName())
+                    .content(content)
+                    .toolCalls(assistant.getToolCalls())
+                    .usageMetadata(assistant.getUsageMetadata())
+                    .responseModel(assistant.getResponseModel())
+                    .finishReason(assistant.getFinishReason())
+                    .parserContent(assistant.getParserContent())
+                    .reasoningContent(assistant.getReasoningContent())
+                    .promptTokenIds(assistant.getPromptTokenIds())
+                    .completionTokenIds(assistant.getCompletionTokenIds())
+                    .logprobs(assistant.getLogprobs())
+                    // Copy the full metadata map so raw singular tool_call / plural tool_calls
+                    // forms survive the rebuild alongside the normalized toolCalls entities.
+                    .metadata(assistant.getMetadata() == null ? null : new LinkedHashMap<>(assistant.getMetadata()))
+                    .build();
+        }
+        BaseMessage copy;
+        if (message instanceof UserMessage) {
+            copy = new UserMessage();
+        } else if (message instanceof SystemMessage) {
+            copy = new SystemMessage();
+        } else if (message instanceof ToolMessage toolMessage) {
+            ToolMessage toolCopy = new ToolMessage();
+            toolCopy.setToolCallId(toolMessage.getToolCallId());
+            copy = toolCopy;
+        } else {
+            copy = new BaseMessage();
+        }
+        copy.setRole(message.getRole());
+        copy.setName(message.getName());
+        copy.setContent(content);
+        copy.setMetadata(message.getMetadata() == null ? null : new LinkedHashMap<>(message.getMetadata()));
+        return copy;
     }
 
     private List<BaseMessage> prepareMessagesForPrompt(List<BaseMessage> messages) {
@@ -762,7 +936,9 @@ public class FullCompactProcessor extends ContextProcessor {
     }
 
     private UserMessage makeStateMessage(String label, String content) {
-        return new UserMessage(stateMarker + "\n[" + label + "]\n" + truncateStateText(content));
+        return ContextMessageOrigin.markSynthetic(
+                new UserMessage(stateMarker + "\n[" + label + "]\n" + truncateStateText(content)),
+                ContextMessageOrigin.COMPACT_STATE);
     }
 
     private int findLastCompactionBoundaryIndex(List<BaseMessage> messages) {
@@ -781,8 +957,8 @@ public class FullCompactProcessor extends ContextProcessor {
     }
 
     private boolean isStateMessage(BaseMessage message) {
-        return message instanceof UserMessage && message.getContent() instanceof String text
-                && text.startsWith(stateMarker);
+        return message != null && "user".equals(message.getRole())
+                && message.getContent() instanceof String text && text.startsWith(stateMarker);
     }
 
     private boolean isSessionMemoryBoundaryMessage(BaseMessage message) {
@@ -791,12 +967,13 @@ public class FullCompactProcessor extends ContextProcessor {
     }
 
     private boolean isSessionMemorySummaryMessage(BaseMessage message) {
-        return message instanceof UserMessage && message.getContent() instanceof String text
-                && text.startsWith(sessionMemoryIntro);
+        return message != null && "user".equals(message.getRole())
+                && message.getContent() instanceof String text && text.startsWith(sessionMemoryIntro);
     }
 
     private boolean isSyntheticMarkerMessage(BaseMessage message) {
-        return message instanceof UserMessage && syntheticUserMarker.equals(message.getContent());
+        return message != null && "user".equals(message.getRole())
+                && syntheticUserMarker.equals(message.getContent());
     }
 
     private String buildHeadTailTruncatedText(String text, int keptChars) {

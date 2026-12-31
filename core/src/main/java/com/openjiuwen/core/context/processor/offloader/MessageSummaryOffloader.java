@@ -14,6 +14,7 @@ import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.context.context.SessionModelContext;
 import com.openjiuwen.core.context.processor.ContextEvent;
+import com.openjiuwen.core.context.processor.compressor.CompressorUtils;
 import com.openjiuwen.core.context.schema.OffloadMessage;
 import com.openjiuwen.core.context.schema.OffloadMessages;
 import com.openjiuwen.core.foundation.llm.Model;
@@ -21,7 +22,7 @@ import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
-import com.openjiuwen.core.foundation.llm.schema.ToolCall;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.runner.Runner;
@@ -201,12 +202,10 @@ public class MessageSummaryOffloader extends MessageOffloader {
         if (message == null || !summaryConfig.getOffloadMessageType().contains(message.getRole())) {
             return false;
         }
-        if (message instanceof OffloadMessage) {
+        if (message instanceof OffloadMessage || isOffloadDone(message)) {
             return false;
         }
-        if (message instanceof AssistantMessage assistant
-                && assistant.getToolCalls() != null
-                && !assistant.getToolCalls().isEmpty()) {
+        if (message instanceof AssistantMessage && ContextUtils.hasToolCalls(message)) {
             return false;
         }
         List<BaseMessage> safeContextMessages = contextMessages == null && context != null
@@ -297,25 +296,14 @@ public class MessageSummaryOffloader extends MessageOffloader {
             return null;
         }
         List<BaseMessage> safeMessages = contextMessages == null ? List.of() : contextMessages;
-        for (int index = safeMessages.size() - 1; index >= 0; index--) {
-            BaseMessage message = safeMessages.get(index);
-            if (!(message instanceof AssistantMessage assistant) || assistant.getToolCalls() == null) {
-                continue;
-            }
-            for (ToolCall toolCall : assistant.getToolCalls()) {
-                if (ContextUtils.toolCallMatchesId(toolCall, toolCallId)) {
-                    return toolCall;
-                }
-            }
-        }
-        return null;
+        return ContextUtils.resolveToolCallFromMessage(toolMessage, safeMessages).orElse(null);
     }
 
     String getStepFromChainDefault(List<BaseMessage> contextMessages) {
         List<BaseMessage> safeMessages = contextMessages == null ? List.of() : contextMessages;
         for (int index = safeMessages.size() - 1; index >= 0; index--) {
             BaseMessage message = safeMessages.get(index);
-            if (!"user".equals(message.getRole())) {
+            if (!ContextUtils.isRealUserMessage(message)) {
                 continue;
             }
             return contentToText(message.getContent());
@@ -505,11 +493,11 @@ public class MessageSummaryOffloader extends MessageOffloader {
         if (message == null) {
             return false;
         }
-        if ("user".equals(message.getRole())) {
+        if (ContextUtils.isRealUserMessage(message)) {
             return true;
         }
-        return message instanceof AssistantMessage assistant
-                && (assistant.getToolCalls() == null || assistant.getToolCalls().isEmpty());
+        return message instanceof AssistantMessage && !ContextUtils.hasToolCalls(message)
+                && !ContextMessageOrigin.isSynthetic(message);
     }
 
     private static String buildStepContextText(List<BaseMessage> messagesToUse) {
@@ -531,6 +519,9 @@ public class MessageSummaryOffloader extends MessageOffloader {
         Map<String, Object> safeKwargs = new LinkedHashMap<>(kwargs == null ? Map.of() : kwargs);
         if ("tool".equals(source.getRole()) && source instanceof ToolMessage toolMessage) {
             safeKwargs.putIfAbsent("tool_call_id", toolMessage.getToolCallId());
+        }
+        if (source instanceof AssistantMessage assistantMessage) {
+            OffloadMessages.mergeAssistantFields(safeKwargs, assistantMessage);
         }
         return OffloadMessages.createOffloadMessage(
                 source.getRole(),
@@ -572,14 +563,7 @@ public class MessageSummaryOffloader extends MessageOffloader {
     }
 
     private static String contentToText(Object content) {
-        if (content instanceof String text) {
-            return text;
-        }
-        try {
-            return JSON_MAPPER.writeValueAsString(content);
-        } catch (JsonProcessingException exc) {
-            return String.valueOf(content);
-        }
+        return CompressorUtils.contentToText(content);
     }
 
     private static Map<String, Object> asStringObjectMap(Object value) {

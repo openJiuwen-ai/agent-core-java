@@ -4,10 +4,12 @@
 
 package com.openjiuwen.core.context.token;
 
+import com.openjiuwen.core.context.context.ContextUtils;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.ToIntFunction;
 
@@ -85,7 +88,8 @@ public class TiktokenCounter implements TokenCounter {
         int total = 0;
         for (BaseMessage message : messages) {
             Objects.requireNonNull(message, "message");
-            String piece = "<|start|>" + message.getRole() + "\n" + message.getContent() + "<|end|>";
+            String piece = "<|start|>" + message.getRole() + "\n"
+                    + ContextUtils.extractTextContent(message.getContent()) + "<|end|>";
             total += count(piece, model, kwargs);
             if (message instanceof AssistantMessage assistantMessage) {
                 List<Map<String, Object>> toolCalls = toolCallsForCounting(assistantMessage);
@@ -156,12 +160,19 @@ public class TiktokenCounter implements TokenCounter {
     }
 
     private static List<Map<String, Object>> toolCallsForCounting(AssistantMessage assistantMessage) {
-        List<ToolCall> toolCalls = assistantMessage.getToolCalls();
-        if (toolCalls == null || toolCalls.isEmpty()) {
+        List<Object> toolCalls = ContextUtils.extractToolCalls(assistantMessage);
+        if (toolCalls.isEmpty()) {
             return List.of();
         }
         List<Map<String, Object>> serializedCalls = new ArrayList<>();
-        for (ToolCall call : toolCalls) {
+        for (Object toolCall : toolCalls) {
+            toolCallForCounting(toolCall).ifPresent(serializedCalls::add);
+        }
+        return serializedCalls;
+    }
+
+    private static Optional<Map<String, Object>> toolCallForCounting(Object toolCall) {
+        if (toolCall instanceof ToolCall call) {
             Map<String, Object> callMap = new LinkedHashMap<>();
             callMap.put("id", call.getId());
             callMap.put("type", call.getType());
@@ -169,9 +180,14 @@ public class TiktokenCounter implements TokenCounter {
             functionMap.put("name", call.getName());
             functionMap.put("arguments", call.getArguments());
             callMap.put("function", functionMap);
-            serializedCalls.add(callMap);
+            return Optional.of(callMap);
         }
-        return serializedCalls;
+        if (toolCall instanceof Map<?, ?> map) {
+            Map<String, Object> callMap = new LinkedHashMap<>();
+            map.forEach((key, value) -> callMap.put(String.valueOf(key), value));
+            return Optional.of(callMap);
+        }
+        return Optional.empty();
     }
 
     private static String jsonDumps(Object value, boolean compact) {

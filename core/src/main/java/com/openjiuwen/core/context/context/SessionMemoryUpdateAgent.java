@@ -9,6 +9,7 @@ import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.modelclients.ModelTimeoutResolver;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
@@ -101,6 +102,8 @@ public class SessionMemoryUpdateAgent {
         String query = SessionMemorySupport.buildSessionMemoryPrompt(String.valueOf(notesPath), currentNotes);
         Map<String, Object> inputs = new LinkedHashMap<>();
         inputs.put("query", query);
+        inputs.put(ContextMessageOrigin.METADATA_KEY,
+                ContextMessageOrigin.INTERNAL_MESSAGE);
         inputs.put("conversation_id", toolNamespace);
 
         UpdateAgentSessionPort session = createAgentSession();

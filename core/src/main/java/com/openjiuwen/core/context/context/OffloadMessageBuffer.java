@@ -12,6 +12,7 @@ import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
+import com.openjiuwen.core.context.schema.OffloadMessages;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -173,8 +174,9 @@ public class OffloadMessageBuffer {
         Object content = map.getOrDefault("content", "");
         BaseMessage message;
         if ("assistant".equals(role)) {
-            AssistantMessage assistantMessage = new AssistantMessage(content == null ? "" : String.valueOf(content));
-            if (map.get("tool_calls") instanceof List<?> toolCalls) {
+            AssistantMessage assistantMessage = new AssistantMessage();
+            assistantMessage.setContent(content == null ? "" : content);
+            if (OffloadMessages.rawToolCalls(map) instanceof List<?> toolCalls) {
                 assistantMessage.setToolCallsRaw(toolCalls);
             }
             message = assistantMessage;
@@ -184,11 +186,15 @@ public class OffloadMessageBuffer {
             toolMessage.setContent(content == null ? "" : content);
             message = toolMessage;
         } else if ("system".equals(role)) {
-            message = new SystemMessage(content == null ? "" : String.valueOf(content));
-        } else {
+            SystemMessage systemMessage = new SystemMessage();
+            systemMessage.setContent(content == null ? "" : content);
+            message = systemMessage;
+        } else if ("user".equals(role)) {
             UserMessage userMessage = new UserMessage();
             userMessage.setContent(content == null ? "" : content);
             message = userMessage;
+        } else {
+            message = new BaseMessage(role, content == null ? "" : content);
         }
         if (map.get("name") instanceof String name) {
             message.setName(name);
@@ -198,7 +204,10 @@ public class OffloadMessageBuffer {
             metadataMap.forEach((key, metadataValue) -> metadata.put(String.valueOf(key), metadataValue));
             message.setMetadata(metadata);
         }
-        return message;
+        if (message instanceof AssistantMessage assistantMessage) {
+            OffloadMessages.restoreAssistantFields(assistantMessage, map);
+        }
+        return OffloadMessages.rebuildOffloadMessage(message, map);
     }
 
     private static List<BaseMessage> copyMessages(List<BaseMessage> messages) {
