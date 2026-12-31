@@ -359,7 +359,7 @@ class ReActAgentStreamCancelTest {
                 "query", "again",
                 "conversation_id", inputs1.get("conversation_id"));
         Iterator<Object> iterator2 = agent.stream(inputs2, session, List.of());
-        Thread.sleep(SETTLE_MS);
+        assertThat(resultType(drain(iterator2))).isEqualTo("answer");
         assertThat(client2.calls.get())
                 .as("session must not be poisoned: second invocation should call the model at least once")
                 .isGreaterThanOrEqualTo(1);
@@ -654,6 +654,10 @@ class ReActAgentStreamCancelTest {
             Iterator<Object> reused = agent.stream(Map.of("query", "again"), session, List.of());
             try {
                 assertThat(client.reuseCalled.await(5, TimeUnit.SECONDS)).isTrue();
+                List<Object> outputs = drain(reused);
+                assertThat(resultType(outputs)).isEqualTo("answer");
+                assertThat(outputs).filteredOn(item -> item instanceof OutputSchema frame
+                        && "answer".equals(frame.getType())).hasSize(1);
                 assertThat(client.streamCalls.get()).isEqualTo(2);
                 assertThat(client.invokeCalls.get()).isZero();
             } finally {

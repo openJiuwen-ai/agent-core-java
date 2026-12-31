@@ -31,6 +31,39 @@ public interface AgentSessionApi {
 
     void writeStream(Object data);
 
+    /**
+     * Publish a progress frame immediately.
+     *
+     * @param data progress frame
+     */
+    default void writeProgress(Object data) {
+        writeStream(data);
+    }
+
+    /**
+     * Publish a completed round after its checkpoint boundary.
+     *
+     * @param data completed round output
+     */
+    default void writeRoundResult(Object data) {
+        writeStream(data);
+    }
+
+    /**
+     * Publish a final result after the stream checkpoint succeeds.
+     *
+     * @param data final output
+     */
+    default void writeFinalResult(Object data) {
+        writeStream(data);
+    }
+
+    /**
+     * Release the producer's completed round outputs.
+     */
+    default void publishCompletedRound() {
+    }
+
     Iterator<Object> streamIterator();
 
     /**
@@ -186,6 +219,32 @@ public interface AgentSessionApi {
     }
 
     default void commit() {
+    }
+
+    /**
+     * Record a checkpoint failure for propagation through the stream.
+     *
+     * @param failure failure to propagate
+     */
+    default void recordCheckpointFailure(RuntimeException failure) {
+    }
+
+    /**
+     * Return a checkpoint failure recorded by an inner producer, if any.
+     *
+     * @return recorded failure, or {@code null} if none was recorded
+     */
+    default RuntimeException checkpointFailure() {
+        return null;
+    }
+
+    /**
+     * Whether this session has an active checkpoint store for this run.
+     *
+     * @return true when checkpointing is enabled
+     */
+    default boolean isCheckpointEnabled() {
+        return false;
     }
 
     /**

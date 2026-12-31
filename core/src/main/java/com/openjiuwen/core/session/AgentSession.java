@@ -35,6 +35,7 @@ public class AgentSession implements AgentSessionApi {
     private final com.openjiuwen.core.session.internal.AgentSession inner;
     private boolean preRunDone;
     private boolean postRunDone;
+    private boolean isForwardedStream;
     private SimpleAgentInteraction interaction;
     private final boolean closeStreamOnPostRun;
     private final Map<String, Object> sourceMetadata;
@@ -183,6 +184,13 @@ public class AgentSession implements AgentSessionApi {
         return inner.state().dump();
     }
 
+    /**
+     * Leave callback registration and publication of forwarded output to the outer stream.
+     */
+    public void forwardThroughOuterSession() {
+        isForwardedStream = true;
+    }
+
     @Override
     public void writeStream(Object data) {
         if (data instanceof TraceSchema trace && !(data instanceof OutputSchema)) {
@@ -197,6 +205,27 @@ public class AgentSession implements AgentSessionApi {
         OutputSchema streamData = normalizeOutput(tagStreamPayload(data));
         triggerWriteStream(streamData);
         inner.streamWriterManager().getOutputWriter().write(streamData);
+    }
+
+    @Override
+    public void writeFinalResult(Object data) {
+        StreamWriterManager manager = inner.streamWriterManager();
+        if (!manager.streamEmitter().defer(() -> writeStream(data))) {
+            writeStream(data);
+        }
+    }
+
+    @Override
+    public void writeRoundResult(Object data) {
+        StreamWriterManager manager = inner.streamWriterManager();
+        if (!manager.streamEmitter().deferRound(() -> writeStream(data))) {
+            writeStream(data);
+        }
+    }
+
+    @Override
+    public void publishCompletedRound() {
+        inner.streamWriterManager().streamEmitter().publishRound();
     }
 
     public void writeCustomStream(Object data) {
@@ -236,6 +265,9 @@ public class AgentSession implements AgentSessionApi {
     @Override
     public void closeStream() {
         inner.streamWriterManager().streamEmitter().close();
+        if (isForwardedStream) {
+            return;
+        }
         DecoratorFramework callbackFramework;
         try {
             callbackFramework = CallbackUtils.getCallbackFramework();
@@ -315,6 +347,21 @@ public class AgentSession implements AgentSessionApi {
             inner.checkpointer().postAgentExecute(inner);
             inner.checkpointer().agentExecutionFinished(inner);
         }
+    }
+
+    @Override
+    public void recordCheckpointFailure(RuntimeException failure) {
+        inner.streamWriterManager().streamEmitter().checkpointFailed(failure);
+    }
+
+    @Override
+    public RuntimeException checkpointFailure() {
+        return inner.streamWriterManager().streamEmitter().streamFailure();
+    }
+
+    @Override
+    public boolean isCheckpointEnabled() {
+        return inner.checkpointer() != null;
     }
 
     public WorkflowSession createWorkflowSession() {
@@ -504,6 +551,9 @@ public class AgentSession implements AgentSessionApi {
     }
 
     private void triggerWriteStream(Object streamData) {
+        if (isForwardedStream && streamData instanceof OutputSchema) {
+            return;
+        }
         LinkedHashMap<String, Object> kwargs = new LinkedHashMap<>();
         kwargs.put("data", streamData);
         CallbackUtils.trigger(sessionId + "write_stream", kwargs);

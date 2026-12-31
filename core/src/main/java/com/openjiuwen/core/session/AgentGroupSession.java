@@ -200,6 +200,41 @@ public class AgentGroupSession implements AgentSessionApi {
         inner.writeStream(enrichWithTeamMetadata(data));
     }
 
+    @Override
+    public void writeProgress(Object data) {
+        inner.writeProgress(enrichWithTeamMetadata(data));
+    }
+
+    @Override
+    public void writeRoundResult(Object data) {
+        inner.writeRoundResult(enrichWithTeamMetadata(data));
+    }
+
+    @Override
+    public void writeFinalResult(Object data) {
+        inner.writeFinalResult(enrichWithTeamMetadata(data));
+    }
+
+    @Override
+    public void publishCompletedRound() {
+        inner.publishCompletedRound();
+    }
+
+    @Override
+    public void recordCheckpointFailure(RuntimeException failure) {
+        inner.recordCheckpointFailure(failure);
+    }
+
+    @Override
+    public RuntimeException checkpointFailure() {
+        return inner.checkpointFailure();
+    }
+
+    @Override
+    public boolean isCheckpointEnabled() {
+        return inner.isCheckpointEnabled();
+    }
+
     @SuppressWarnings("unchecked")
     private Object enrichWithTeamMetadata(Object data) {
         String agentId = currentAgentId.get();

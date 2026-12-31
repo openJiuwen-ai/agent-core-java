@@ -13,6 +13,8 @@ import com.openjiuwen.core.controller.schema.DataFrame;
 import com.openjiuwen.core.controller.schema.EventType;
 import com.openjiuwen.core.controller.schema.Task;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.session.stream.OutputSchema;
+import com.openjiuwen.core.singleagent.interrupt.InterruptConstants;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.schema.DeepAgentState;
 import com.openjiuwen.harness.schema.task.TaskPlan;
@@ -370,6 +372,79 @@ public class CoreTaskLoopEventExecutor extends TaskExecutor {
         return Map.of("output", effective.getOrDefault("query", ""));
     }
 
+    /** Retains answer provenance without adding fields to the serialized map. */
+    public static final class AnswerPayload extends LinkedHashMap<String, Object> {
+        private static final long serialVersionUID = 1L;
+
+        /**
+         * Retain the original answer fields for delivery after the round.
+         *
+         * @param source normalized answer fields
+         */
+        public AnswerPayload(Map<String, Object> source) {
+            super(source);
+        }
+    }
+
+    /** A processing view of a terminal frame. Its delivery follows the original frame. */
+    private static final class ResultChunk extends ControllerOutputChunk {
+        private static final long serialVersionUID = 1L;
+
+        private final transient Delivery delivery;
+
+        private ResultChunk(int index, ControllerOutputPayload payload, Delivery delivery) {
+            super(index, payload, false);
+            this.delivery = delivery;
+        }
+    }
+
+    /** Progress is immediate, round results can precede a follow-up, final results require a successful save. */
+    public enum Delivery {
+        PROGRESS, ROUND, FINAL
+    }
+
+    /**
+     * Determine when a controller frame can be delivered, including frames without an explicit origin.
+     *
+     * @param chunk controller output frame
+     * @return delivery policy for the frame
+     */
+    public static Delivery deliveryOf(ControllerOutputChunk chunk) {
+        if (chunk instanceof ResultChunk result && result.delivery != null) {
+            return result.delivery;
+        }
+        ControllerOutputPayload payload = chunk.getControllerPayload();
+        if (payload == null) {
+            return Delivery.PROGRESS;
+        }
+        String type = payload.getType();
+        if (EventType.TASK_COMPLETION.getValue().equals(type)) {
+            return Delivery.ROUND;
+        }
+        if (EventType.TASK_INTERACTION.getValue().equals(type)
+                || ControllerOutputPayload.ALL_TASKS_PROCESSED.equals(type)) {
+            return Delivery.FINAL;
+        }
+        if (!ControllerOutputPayload.TASK_PROCESSING.equals(type)) {
+            return Delivery.PROGRESS;
+        }
+        Delivery delivery = Delivery.PROGRESS;
+        for (DataFrame frame : payload.getData()) {
+            if (!(frame instanceof DataFrame.JsonDataFrame json) || json.data() == null) {
+                continue;
+            }
+            Object kind = json.data().get("result_type");
+            // Model deltas also carry result_type=answer but have content instead of output.
+            if ("answer".equals(kind) && json.data().containsKey("output")) {
+                return Delivery.ROUND;
+            }
+            if ("external_tool_call_required".equals(kind) || "interrupt".equals(kind)) {
+                delivery = Delivery.FINAL;
+            }
+        }
+        return delivery;
+    }
+
     /**
      * Convert inner stream chunks into controller output chunks.
      *
@@ -389,7 +464,7 @@ public class CoreTaskLoopEventExecutor extends TaskExecutor {
         List<ControllerOutputChunk> chunks = new java.util.ArrayList<>();
         List<DataFrame> interactionFrames = new java.util.ArrayList<>();
         for (Object item : iterable) {
-            if (item instanceof com.openjiuwen.core.session.stream.OutputSchema outputSchema
+            if (item instanceof OutputSchema outputSchema
                     && "__interaction__".equals(outputSchema.getType())) {
                 interactionFrames.add(new DataFrame.JsonDataFrame(
                         Map.of("type", outputSchema.getType(), "payload", outputSchema.getPayload())));
@@ -448,7 +523,7 @@ public class CoreTaskLoopEventExecutor extends TaskExecutor {
             data = List.of(frame);
         } else if (item instanceof Map<?, ?> map) {
             data = List.of(new DataFrame.JsonDataFrame(castMap(map)));
-        } else if (item instanceof com.openjiuwen.core.session.stream.OutputSchema outputSchema) {
+        } else if (item instanceof OutputSchema outputSchema) {
             // Processing frame (interactions are batched in processingChunks).
             Object payload = outputSchema.getPayload();
             if (payload instanceof Map<?, ?> map) {
@@ -463,8 +538,12 @@ public class CoreTaskLoopEventExecutor extends TaskExecutor {
         } else {
             return null;
         }
-        return new ControllerOutputChunk(index,
-                new ControllerOutputPayload(ControllerOutputPayload.TASK_PROCESSING, data, metadata), false);
+        var payload = new ControllerOutputPayload(ControllerOutputPayload.TASK_PROCESSING, data, metadata);
+        if (item instanceof AnswerPayload || item instanceof OutputSchema frame
+                && InterruptConstants.INTERACTION.equals(frame.getType())) {
+            return new ResultChunk(index, payload, item instanceof AnswerPayload ? Delivery.ROUND : Delivery.FINAL);
+        }
+        return new ControllerOutputChunk(index, payload, false);
     }
 
     /**
