@@ -400,8 +400,23 @@ public class OtelAgentHandler extends TraceExtAgentHandler {
                 return;
             }
             state.getSpan().addEvent("llm.request", attributesFromMap(kwargs));
+            if (kwargs != null && kwargs.get("llm_params") instanceof Map<?, ?> params) {
+                setRequestAttributes(state.getSpan(), params);
+            }
         } catch (NullPointerException | ClassCastException | IllegalArgumentException | IllegalStateException exc) {
             Loggers.SESSION.warn("otel agent handler: on_llm_request failed: {}", exc.toString());
+        }
+    }
+
+    private static void setRequestAttributes(Span span, Map<?, ?> params) {
+        if (params.get("temperature") instanceof Number temperature && Double.isFinite(temperature.doubleValue())) {
+            span.setAttribute(SemConv.GEN_AI_REQUEST_TEMPERATURE, temperature.doubleValue());
+        }
+        if (params.get("top_p") instanceof Number topP && Double.isFinite(topP.doubleValue())) {
+            span.setAttribute(SemConv.GEN_AI_REQUEST_TOP_P, topP.doubleValue());
+        }
+        if (params.get("max_tokens") instanceof Number count && (count instanceof Integer || count instanceof Long)) {
+            span.setAttribute(SemConv.GEN_AI_REQUEST_MAX_TOKENS, count.longValue());
         }
     }
 
