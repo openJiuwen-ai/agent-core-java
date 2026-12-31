@@ -11,6 +11,8 @@ import com.openjiuwen.core.runner.callback.CallbackUtils;
 import com.openjiuwen.core.runner.callback.DecoratorFramework;
 import com.openjiuwen.core.runner.callback.ToolCallEvents;
 
+import java.io.Closeable;
+import java.io.IOException;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -23,8 +25,13 @@ import java.util.NoSuchElementException;
  *
  * <p>Mirrors Python's {@code Tool} in
  * {@code openjiuwen/core/foundation/tool/base.py}.</p>
+ *
+ * <p>Implements {@link Closeable} so a plugin-owned tool can release resources when its owning plugin
+ * is disabled. The default {@link #close()} is a no-op, so the roughly fifty existing subclasses keep
+ * compiling and behaving exactly as before; only tools that actually hold resources (sockets,
+ * executors, file handles) need to override it.</p>
  */
-public abstract class Tool {
+public abstract class Tool implements Closeable {
 
     private static DecoratorFramework callbackFramework;
 
@@ -135,6 +142,44 @@ public abstract class Tool {
 
     protected final void triggerCallback(String event, Map<String, Object> kwargs) {
         trigger(CallbackUtils.resolveCallbackFramework(callbackFramework), event, new Object[0], kwargs);
+    }
+
+    /**
+     * Releases resources held by this tool.
+     *
+     * <p>Called by the plugin platform after every in-flight invocation has completed, which makes it
+     * safe to shut down executors and close connections here. The default implementation does nothing,
+     * so tools without resources need not care.</p>
+     *
+     * <p>Implementations must be idempotent: a tool may be closed during a normal disable and again
+     * during process shutdown.</p>
+     *
+     * @throws IOException when a resource cannot be released
+     */
+    @Override
+    public void close() throws IOException {
+        // Default no-op, matching the Python base class which has no teardown hook.
+    }
+
+    /**
+     * Whether this tool supports being unloaded while the process keeps running.
+     *
+     * <p>Reads the declaration from the card so a tool that pins process-wide state can say so, and the
+     * platform then defers its removal to the next restart instead of pretending it unloaded.</p>
+     *
+     * @return {@code true} when the tool may be unloaded at runtime
+     */
+    public boolean isUnloadable() {
+        return card.isUnloadable();
+    }
+
+    /**
+     * The plugin that owns this tool.
+     *
+     * @return the plugin id, or {@code null} for a platform built-in tool
+     */
+    public String owningPluginId() {
+        return card.getPluginId();
     }
 
     private static RuntimeException toolCardInvalid(ToolCard card, String reason) {
