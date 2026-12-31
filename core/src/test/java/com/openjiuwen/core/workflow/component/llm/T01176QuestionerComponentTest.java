@@ -10,6 +10,9 @@ import com.openjiuwen.core.context.ModelContext;
 import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
+import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.prompt.PromptTemplate;
 import com.openjiuwen.core.foundation.tool.schema.ToolInfo;
 import com.openjiuwen.core.common.constants.Constant;
@@ -21,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -70,6 +74,29 @@ class T01176QuestionerComponentTest {
         assertEquals("Bank A", output.get("bank"));
         assertEquals(5000, output.get("amount"));
         assertEquals(ExecutionStatus.END, resumed.getState().getStatus());
+    }
+
+    @Test
+    void dialogueHistoryExcludesSystemAndToolMessages() throws Exception {
+        QuestionerConfig config = new QuestionerConfig();
+        config.setAcceptLanguage("en");
+        config.setFieldNames(List.of());
+        QuestionerDirectReplyHandler handler = handler(config, "{}");
+        Method method = QuestionerDirectReplyHandler.class.getDeclaredMethod(
+                "createPromptTemplateKeywords", List.class);
+        method.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> keywords = (Map<String, Object>) method.invoke(handler, List.of(
+                new SystemMessage("system prompt"),
+                new ToolMessage("tool output", "tc-1"),
+                new UserMessage("hello"),
+                new AssistantMessage("hi there")));
+
+        String dialogueHistory = String.valueOf(keywords.get("dialogue_history"));
+        assertTrue(dialogueHistory.contains("user: hello"));
+        assertTrue(dialogueHistory.contains("assistant: hi there"));
+        assertFalse(dialogueHistory.contains("system prompt"));
+        assertFalse(dialogueHistory.contains("tool output"));
     }
 
     @Test

@@ -26,6 +26,7 @@ import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -124,7 +125,8 @@ public class IntentRecognizer {
         }
 
         String prompt = String.format(USER_PROMPT_TEMPLATE, taskPrompt, query);
-        return new UserMessage(prompt);
+        return ContextMessageOrigin.markSynthetic(new UserMessage(prompt),
+                ContextMessageOrigin.WORKFLOW_INSTRUCTION);
     }
 
     /**
@@ -191,7 +193,8 @@ public class IntentRecognizer {
             throw ErrorHelper.buildError(StatusCode.AGENT_CONTROLLER_RUNTIME_ERROR,
                     "error_msg", "LLM invocation failed: " + e.getMessage());
         }
-        context.addMessages(response).toCompletableFuture().join();
+        context.addMessages(ContextMessageOrigin.markSynthetic(
+                response, ContextMessageOrigin.WORKFLOW_INSTRUCTION)).toCompletableFuture().join();
 
         List<Intent> intents = new ArrayList<>();
         while (true) {
@@ -229,7 +232,8 @@ public class IntentRecognizer {
                 throw ErrorHelper.buildError(StatusCode.AGENT_CONTROLLER_RUNTIME_ERROR,
                         "error_msg", "LLM invocation failed: " + e.getMessage());
             }
-            context.addMessages(response).toCompletableFuture().join();
+            context.addMessages(ContextMessageOrigin.markSynthetic(
+                    response, ContextMessageOrigin.WORKFLOW_INSTRUCTION)).toCompletableFuture().join();
         }
 
         return intents;

@@ -8,10 +8,12 @@ import com.openjiuwen.core.common.constants.TaskType;
 import com.openjiuwen.core.context.ContextEngine;
 import com.openjiuwen.core.context.ModelContext;
 import com.openjiuwen.core.controller.legacy.config.IntentDetectionConfig;
+import com.openjiuwen.core.controller.legacy.constants.IntentDetectionConstants;
 import com.openjiuwen.core.controller.legacy.event.Event;
 import com.openjiuwen.core.controller.legacy.task.Task;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.llm.schema.ModelConfig;
 import com.openjiuwen.core.session.AgentSessionApi;
@@ -136,6 +138,66 @@ class IntentDetectorTest {
                 .contains("助手: old answer")
                 .contains("当前输入：")
                 .contains("new question");
+    }
+
+    @Test
+    void contextEngineChatHistoryWindowExcludesSyntheticHistoryMessages() {
+        ContextEngine contextEngine = new ContextEngine();
+        FakeSession session = new FakeSession("session-history");
+        ModelContext context = contextEngine.createContext(ContextEngine.DEFAULT_CONTEXT_ID, session);
+        context.addMessages(List.of(
+                new UserMessage("old user"),
+                new AssistantMessage("old assistant"),
+                new UserMessage("middle user"),
+                ContextMessageOrigin.markSynthetic(new AssistantMessage("synthetic assistant"),
+                        ContextMessageOrigin.WORKFLOW_INSTRUCTION),
+                ContextMessageOrigin.markSynthetic(new UserMessage("synthetic user"),
+                        ContextMessageOrigin.STEERING),
+                new AssistantMessage("new assistant")
+        )).toCompletableFuture().join();
+
+        IntentDetector.ContextEngineChatHistoryProvider provider =
+                new IntentDetector.ContextEngineChatHistoryProvider();
+        List<BaseMessage> history = provider.getChatHistory(contextEngine, session, 2);
+
+        assertThat(history).extracting(BaseMessage::getContentAsString)
+                .containsExactly("old user", "old assistant", "middle user", "new assistant");
+    }
+
+    @Test
+    void defaultIntentDetectorHistoryWindowExcludesSyntheticHistoryMessages() {
+        ContextEngine contextEngine = new ContextEngine();
+        FakeSession session = new FakeSession("session-default-history");
+        ModelContext context = contextEngine.createContext(null, session);
+        context.addMessages(List.of(
+                new UserMessage("old user"),
+                new AssistantMessage("old assistant"),
+                new UserMessage("middle user"),
+                ContextMessageOrigin.markSynthetic(new AssistantMessage("synthetic assistant"),
+                        ContextMessageOrigin.WORKFLOW_INSTRUCTION),
+                ContextMessageOrigin.markSynthetic(new UserMessage("synthetic user"),
+                        ContextMessageOrigin.STEERING),
+                new AssistantMessage("new assistant")
+        )).toCompletableFuture().join();
+        IntentDetectionConfig config = IntentDetectionConfig.builder()
+                .categoryList(List.of("Book travel"))
+                .enableHistory(true)
+                .enableInput(true)
+                .chatHistoryMaxTurn(2)
+                .build();
+        DefaultIntentDetector detector = new DefaultIntentDetector(config, null, contextEngine, session);
+
+        Map<String, Object> prepared = detector.prepareDetectionInput(
+                Event.createUserEvent("new question", "conv-1", "user-1", null));
+
+        String chatHistory = String.valueOf(prepared.get(IntentDetectionConstants.CHAT_HISTORY));
+        assertThat(chatHistory)
+                .contains("old user")
+                .contains("old assistant")
+                .contains("middle user")
+                .contains("new assistant")
+                .doesNotContain("synthetic assistant")
+                .doesNotContain("synthetic user");
     }
 
     @Test

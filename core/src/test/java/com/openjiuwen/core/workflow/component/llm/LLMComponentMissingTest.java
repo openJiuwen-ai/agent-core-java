@@ -12,9 +12,11 @@ import com.openjiuwen.core.foundation.llm.ModelInvokeOptions;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessageChunk;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ModelClientConfig;
 import com.openjiuwen.core.foundation.llm.schema.ModelRequestConfig;
 import com.openjiuwen.core.foundation.llm.schema.SystemMessage;
+import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.session.BaseSession;
 import com.openjiuwen.core.session.internal.WorkflowSession;
@@ -45,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -335,6 +338,85 @@ class LLMComponentMissingTest {
 
     private static WorkflowSession workflowSession() {
         return new WorkflowSession();
+    }
+
+    @Test
+    void historyMessageForPromptPreservesRolesForNonStringContent() {
+        List<Map<String, Object>> content = List.of(Map.of("type", "text", "text", "payload"));
+
+        BaseMessage tool = new BaseMessage("tool", new ArrayList<>(content));
+        tool.setMetadata(new LinkedHashMap<>(Map.of("tool_call_id", "tc-1")));
+        BaseMessage toolCopy = historyMessageForPrompt(tool);
+        assertInstanceOf(ToolMessage.class, toolCopy);
+        assertEquals("tool", toolCopy.getRole());
+        assertEquals("tc-1", ((ToolMessage) toolCopy).getToolCallId());
+        assertEquals("payload", toolCopy.getContent());
+
+        BaseMessage system = new BaseMessage("system", new ArrayList<>(content));
+        assertInstanceOf(SystemMessage.class, historyMessageForPrompt(system));
+
+        BaseMessage user = new BaseMessage("user", new ArrayList<>(content));
+        assertInstanceOf(UserMessage.class, historyMessageForPrompt(user));
+
+        BaseMessage custom = new BaseMessage("custom", new ArrayList<>(content));
+        BaseMessage customCopy = historyMessageForPrompt(custom);
+        assertEquals("custom", customCopy.getRole());
+        assertFalse(customCopy instanceof UserMessage);
+    }
+
+    private static BaseMessage historyMessageForPrompt(BaseMessage message) {
+        try {
+            Method method = LLMExecutable.class.getDeclaredMethod(
+                    "historyMessageForPrompt", BaseMessage.class);
+            method.setAccessible(true);
+            return (BaseMessage) method.invoke(null, message);
+        } catch (ReflectiveOperationException exception) {
+            throw new AssertionError(exception);
+        }
+    }
+
+    @Test
+    void appendVisibleHistoryKeepsSyntheticToolResultsAndDropsSyntheticDialogue() {
+        UserMessage realUser = new UserMessage("real question");
+        UserMessage steering = ContextMessageOrigin.markSynthetic(
+                new UserMessage("steer"), ContextMessageOrigin.STEERING);
+        AssistantMessage realAssistant = new AssistantMessage("real answer");
+        AssistantMessage syntheticAssistant = ContextMessageOrigin.markSynthetic(
+                new AssistantMessage("synthetic answer"), ContextMessageOrigin.INTERNAL_MESSAGE);
+        BaseMessage tool = new BaseMessage("tool",
+                new ArrayList<>(List.of(Map.of("type", "text", "text", "payload"))));
+        Map<String, Object> toolMetadata = new LinkedHashMap<>();
+        toolMetadata.put("tool_call_id", "tc-1");
+        toolMetadata.put(ContextMessageOrigin.METADATA_KEY, ContextMessageOrigin.TOOL_RESULT);
+        tool.setMetadata(toolMetadata);
+        UserMessage workflowInstruction = ContextMessageOrigin.markSynthetic(
+                new UserMessage("workflow instruction"), ContextMessageOrigin.WORKFLOW_INSTRUCTION);
+        List<BaseMessage> visible = new ArrayList<>();
+
+        appendVisibleHistory(visible, List.of(
+                realUser, steering, realAssistant, syntheticAssistant, tool, workflowInstruction));
+
+        assertEquals(4, visible.size());
+        assertSame(realUser, visible.get(0));
+        assertSame(realAssistant, visible.get(1));
+        BaseMessage toolCopy = visible.get(2);
+        assertInstanceOf(ToolMessage.class, toolCopy);
+        assertEquals("payload", toolCopy.getContent());
+        assertEquals("tc-1", ((ToolMessage) toolCopy).getToolCallId());
+        assertEquals(ContextMessageOrigin.TOOL_RESULT,
+                toolCopy.getMetadata().get(ContextMessageOrigin.METADATA_KEY));
+        assertSame(workflowInstruction, visible.get(3));
+    }
+
+    private static void appendVisibleHistory(List<BaseMessage> target, List<BaseMessage> history) {
+        try {
+            Method method = LLMExecutable.class.getDeclaredMethod(
+                    "appendVisibleHistory", List.class, List.class);
+            method.setAccessible(true);
+            method.invoke(null, target, history);
+        } catch (ReflectiveOperationException exception) {
+            throw new AssertionError(exception);
+        }
     }
 
     @SuppressWarnings("unchecked")

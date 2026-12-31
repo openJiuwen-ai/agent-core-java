@@ -11,6 +11,7 @@ import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
 import com.openjiuwen.core.singleagent.rail.AgentRail;
 import com.openjiuwen.core.singleagent.rail.ModelCallInputs;
 import com.openjiuwen.core.singleagent.rail.RetryRequest;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -381,7 +382,7 @@ public class RunBudgetRail extends AgentRail {
     private static boolean responseHasToolCalls(AgentCallbackContext ctx) {
         Optional<Object> response = modelResponse(ctx);
         return response.isPresent() && response.get() instanceof AssistantMessage assistantMessage
-                && assistantMessage.getToolCalls() != null && !assistantMessage.getToolCalls().isEmpty();
+                && ContextUtils.hasToolCalls(assistantMessage);
     }
 
     private void emitGuaranteeEffective(RunBudgetState state) {

@@ -161,6 +161,40 @@ class LegacyReActAgentTest {
         assertEquals(ModelHttpVersion.HTTP_1_1, agent.getLlm().getModelClientConfig().getHttpVersion());
     }
 
+    @Test
+    void promptTemplateAssistantKeepsCamelCaseToolCallsWhenSnakeCaseIsNull() {
+        LegacyReActAgentConfig config = baseConfig("agent-tool-calls");
+        Map<String, Object> assistantPrompt = new LinkedHashMap<>();
+        assistantPrompt.put("role", "assistant");
+        assistantPrompt.put("content", "plan");
+        assistantPrompt.put("tool_calls", null);
+        assistantPrompt.put("toolCalls", List.of(Map.of(
+                "id", "call-1",
+                "type", "function",
+                "function", Map.of("name", "search", "arguments", "{}"))));
+        config.setPromptTemplate(List.of(
+                Map.<String, Object>of("role", "system", "content", "guide"),
+                assistantPrompt));
+        List<List<BaseMessage>> capturedMessages = new ArrayList<>();
+        LegacyReActAgent agent = new LegacyReActAgent(config);
+        agent.setLlm(new Model((messages, modelConfig, modelClientConfig, options) -> {
+            capturedMessages.add(messages);
+            return CompletableFuture.completedFuture(AssistantMessage.builder()
+                    .content("final answer")
+                    .toolCalls(List.of())
+                    .build());
+        }));
+
+        agent.invoke(Map.<String, Object>of("query", "hello"),
+                new FakeSession("s-tool-calls")).toCompletableFuture().join();
+
+        List<BaseMessage> messages = capturedMessages.get(0);
+        AssistantMessage assistant = assertInstanceOf(AssistantMessage.class, messages.get(1));
+        assertEquals(1, assistant.getToolCalls().size());
+        assertEquals("call-1", assistant.getToolCalls().get(0).getId());
+        assertEquals("search", assistant.getToolCalls().get(0).getName());
+    }
+
     static LegacyReActAgentConfig baseConfig(String agentId) {
         ModelConfig model = ModelConfig.builder()
                 .modelProvider("openai")

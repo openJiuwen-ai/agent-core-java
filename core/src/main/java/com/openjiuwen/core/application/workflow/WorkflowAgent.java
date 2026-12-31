@@ -11,6 +11,7 @@ import com.openjiuwen.core.common.logging.Loggers;
 import com.openjiuwen.core.controller.schema.ControllerOutput;
 import com.openjiuwen.core.controller.schema.EventType;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
+import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.session.AgentSession;
 import com.openjiuwen.core.session.AgentSessionApi;
@@ -24,6 +25,8 @@ import com.openjiuwen.core.session.tracer.TraceWorkflowSpan;
 import com.openjiuwen.core.singleagent.AbilityManager;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
 import com.openjiuwen.core.workflow.WorkflowExecutionState;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
+import com.openjiuwen.core.context.context.ContextUtils;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -341,10 +344,11 @@ public class WorkflowAgent extends com.openjiuwen.core.application.workflow_agen
         Object query = visibleQuery(inputs.get("query"));
         Object agentResponse = extractAgentContextResponse(output);
         if (query != null) {
-            addVisibleMessage(context, new UserMessage(String.valueOf(query)));
+            addVisibleMessage(context, ContextMessageOrigin.markRealUser(
+                    new UserMessage(ContextUtils.extractTextOrFallback(query))));
         }
         if (agentResponse != null) {
-            addVisibleMessage(context, new AssistantMessage(String.valueOf(agentResponse)));
+            addVisibleMessage(context, new AssistantMessage(ContextUtils.extractTextOrFallback(agentResponse)));
         }
         pruneVisibleMessages(context);
     }
@@ -452,12 +456,66 @@ public class WorkflowAgent extends com.openjiuwen.core.application.workflow_agen
         if (maxRounds <= 0) {
             return;
         }
-        List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages = context.getMessages();
+        List<BaseMessage> messages = context.getMessages();
         int maxMessages = maxRounds * 2;
-        if (messages.size() <= maxMessages) {
+        List<BaseMessage> visible = new ArrayList<>();
+        for (BaseMessage message : messages) {
+            if (!isHiddenFromVisibleContext(message)) {
+                visible.add(message);
+            }
+        }
+        if (visible.size() <= maxMessages) {
+            List<BaseMessage> bounded = limitHiddenMessages(messages, maxMessages);
+            if (bounded.size() != messages.size()) {
+                context.setMessages(new ArrayList<>(bounded));
+            }
             return;
         }
-        context.setMessages(new ArrayList<>(messages.subList(messages.size() - maxMessages, messages.size())));
+        int visibleToDrop = visible.size() - maxMessages;
+        int startIndex = firstRetainedMessageIndex(messages, visibleToDrop);
+        List<BaseMessage> window = new ArrayList<>(messages.subList(startIndex, messages.size()));
+        context.setMessages(limitHiddenMessages(window, maxMessages));
+    }
+
+    private static int firstRetainedMessageIndex(List<BaseMessage> messages, int visibleToDrop) {
+        int dropped = 0;
+        for (int index = 0; index < messages.size(); index++) {
+            if (isHiddenFromVisibleContext(messages.get(index))) {
+                continue;
+            }
+            if (dropped == visibleToDrop) {
+                return index;
+            }
+            dropped++;
+        }
+        return messages.size();
+    }
+
+    private static List<BaseMessage> limitHiddenMessages(List<BaseMessage> window, int maxHidden) {
+        int hiddenCount = 0;
+        for (BaseMessage message : window) {
+            if (isHiddenFromVisibleContext(message)) {
+                hiddenCount++;
+            }
+        }
+        if (hiddenCount <= maxHidden) {
+            return window;
+        }
+        int hiddenToDrop = hiddenCount - maxHidden;
+        List<BaseMessage> bounded = new ArrayList<>(window.size());
+        for (BaseMessage message : window) {
+            if (isHiddenFromVisibleContext(message) && hiddenToDrop > 0) {
+                hiddenToDrop--;
+                continue;
+            }
+            bounded.add(message);
+        }
+        return bounded;
+    }
+
+    private static boolean isHiddenFromVisibleContext(BaseMessage message) {
+        return ContextUtils.isSyntheticUserMessage(message)
+                || ("assistant".equals(message.getRole()) && ContextMessageOrigin.isSynthetic(message));
     }
 
     private static Object interactionResponse(Object item) {

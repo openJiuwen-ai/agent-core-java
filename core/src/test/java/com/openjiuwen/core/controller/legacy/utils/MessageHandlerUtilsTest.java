@@ -14,6 +14,7 @@ import com.openjiuwen.core.foundation.llm.Model;
 import com.openjiuwen.core.foundation.llm.schema.AssistantMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseMessage;
 import com.openjiuwen.core.foundation.llm.schema.BaseModelInfo;
+import com.openjiuwen.core.foundation.llm.schema.ContextMessageOrigin;
 import com.openjiuwen.core.foundation.llm.schema.ModelConfig;
 import com.openjiuwen.core.foundation.llm.schema.ToolCall;
 import com.openjiuwen.core.foundation.llm.schema.ToolMessage;
@@ -203,6 +204,27 @@ class MessageHandlerUtilsTest {
         assertThat(ReasonerUtils.getChatHistory(contextEngine, session, 0))
                 .extracting(BaseMessage::getContentAsString)
                 .containsExactly("one", "two", "three");
+    }
+
+    @Test
+    void getChatHistoryExcludesSyntheticUserAndAssistantMessages() {
+        ContextEngine contextEngine = new ContextEngine();
+        FakeSession session = new FakeSession("session-1");
+        ModelContext context = contextEngine.createContext(ContextEngine.DEFAULT_CONTEXT_ID, session);
+        context.addMessages(List.of(
+                new UserMessage("real question"),
+                new AssistantMessage("real answer"),
+                ContextMessageOrigin.markSynthetic(
+                        new UserMessage("[STEERING] ignore"), ContextMessageOrigin.STEERING),
+                ContextMessageOrigin.markSynthetic(
+                        new AssistantMessage("workflow synthetic"), ContextMessageOrigin.WORKFLOW_INSTRUCTION)))
+                .toCompletableFuture()
+                .join();
+
+        assertThat(MessageHandlerUtils.getChatHistory(contextEngine, session,
+                config("", 2)))
+                .extracting(BaseMessage::getContentAsString)
+                .containsExactly("real question", "real answer");
     }
 
     @Test
