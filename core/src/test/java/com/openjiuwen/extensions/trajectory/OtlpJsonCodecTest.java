@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.Tracer;
@@ -126,6 +127,8 @@ class OtlpJsonCodecTest {
         span.setAttribute("long.key", 42L);
         span.setAttribute("bool.key", true);
         span.setAttribute("double.key", 0.5d);
+        span.setAttribute(AttributeKey.longArrayKey("longs"), List.of(0L, Long.MAX_VALUE));
+        span.setAttribute(AttributeKey.stringArrayKey("empty"), List.of());
         span.end();
 
         JsonNode attributes = MAPPER
@@ -140,6 +143,12 @@ class OtlpJsonCodecTest {
         assertThat(byKey.get("long.key").get("intValue").asText()).isEqualTo("42");
         assertThat(byKey.get("bool.key").get("boolValue").asBoolean()).isTrue();
         assertThat(byKey.get("double.key").get("doubleValue").asDouble()).isEqualTo(0.5d);
+        JsonNode array = byKey.get("longs").get("arrayValue");
+        assertThat(array.isObject()).isTrue();
+        assertThat(array.get("values").size()).isEqualTo(2);
+        assertThat(array.at("/values/0/intValue").textValue()).isEqualTo("0");
+        assertThat(array.at("/values/1/intValue").textValue()).isEqualTo(Long.toString(Long.MAX_VALUE));
+        assertThat(byKey.get("empty").at("/arrayValue/values")).isEqualTo(MAPPER.createArrayNode());
     }
 
     @Test

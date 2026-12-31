@@ -188,7 +188,7 @@ public final class OtlpJsonCodec {
             return Optional.of(node);
         }
         if (raw instanceof List<?> values) {
-            ArrayNode array = node.putArray("arrayValue").addObject().putArray("values");
+            ArrayNode array = node.putObject("arrayValue").putArray("values");
             for (Object item : values) {
                 array.add(attributeValue(item).orElseGet(MAPPER::createObjectNode));
             }
