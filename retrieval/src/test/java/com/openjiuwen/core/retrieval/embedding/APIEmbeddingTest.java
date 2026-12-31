@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -226,6 +227,43 @@ class APIEmbeddingTest {
         assertEquals(3, embeddings.size());
         assertEquals(List.of(0.1d, 0.2d), embeddings.get(0));
         assertEquals(List.of(0.5d, 0.6d), embeddings.get(2));
+    }
+
+    @Test
+    void embedDocumentsSyncRejectsShortResponseBeforeCallback() {
+        try (StubAPIEmbedding model = new StubAPIEmbedding(config())) {
+            model.enqueueResponse("{\"embeddings\":[[0.1,0.2]]}");
+            CountingCallback callback = new CountingCallback(List.of(0));
+
+            CompletionException failure = assertThrows(CompletionException.class,
+                    () -> model.embedDocumentsSync(List.of("a", "b"), 2, Map.of("callback", callback)));
+
+            BaseError error = assertInstanceOf(BaseError.class, failure.getCause());
+            assertEquals(StatusCode.RETRIEVAL_EMBEDDING_RESPONSE_INVALID, error.getStatus());
+            assertEquals(0, callback.getCallCounter());
+            assertEquals(1, model.requestAttempts.get());
+
+            model.enqueueResponse("{\"embedding\":[0.5]}");
+            assertEquals(1, model.getDimension());
+            assertEquals(2, model.requestAttempts.get());
+        }
+    }
+
+    @Test
+    void embedDocumentsRejectsExtraVectorsWithinOneBatch() {
+        try (StubAPIEmbedding model = new StubAPIEmbedding(config())) {
+            model.enqueueResponseForInput(List.of("a", "b"), "{\"embeddings\":[[0.1],[0.2],[0.3]]}");
+            model.enqueueResponseForInput(List.of("c"), "{\"embeddings\":[[0.4]]}");
+            CountingCallback callback = new CountingCallback(List.of(0, 2));
+
+            CompletionException failure = assertThrows(CompletionException.class,
+                    () -> model.embedDocuments(List.of("a", "b", "c"), 2, Map.of("callback", callback)).join());
+
+            BaseError error = assertInstanceOf(BaseError.class, failure.getCause());
+            assertEquals(StatusCode.RETRIEVAL_EMBEDDING_RESPONSE_INVALID, error.getStatus());
+            assertEquals(1, callback.getCallCounter());
+            assertEquals(2, model.requestAttempts.get());
+        }
     }
 
     @Test

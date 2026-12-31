@@ -194,10 +194,16 @@ class OpenAIEmbeddingTest {
     @Test
     void embedDocumentsRespectsMaxBatchSize() {
         StubOpenAIEmbedding model = new StubOpenAIEmbedding(config(), 60, 3, null, 2);
-        model.enqueueResponse("{\"data\":[{\"index\":0,\"embedding\":" + numericArray(384, 0.3d) + "}]}");
-        model.enqueueResponse("{\"data\":[{\"index\":0,\"embedding\":" + numericArray(384, 0.4d) + "}]}");
+        // Concurrent batches may reach the stub in either order.
+        model.responsesBySize = Map.of(
+                2, "{\"data\":[{\"index\":0,\"embedding\":" + numericArray(384, 0.2d)
+                        + "},{\"index\":1,\"embedding\":" + numericArray(384, 0.3d) + "}]}",
+                1, "{\"data\":[{\"index\":0,\"embedding\":" + numericArray(384, 0.4d) + "}]}"
+        );
 
-        model.embedDocumentsSync(List.of("text 1", "text 2", "text 3"), 5, Map.of());
+        List<List<Double>> embeddings = model.embedDocumentsSync(List.of("text 1", "text 2", "text 3"), 5, Map.of());
+
+        assertEquals(List.of(0.2d, 0.3d, 0.4d), embeddings.stream().map(row -> row.get(0)).toList());
 
         assertEquals(2, model.batchSizes.size());
         assertTrue(model.batchSizes.containsAll(List.of(2, 1)));
@@ -276,6 +282,7 @@ class OpenAIEmbeddingTest {
 
     private static final class StubOpenAIEmbedding extends OpenAIEmbedding {
 
+        private Map<Integer, String> responsesBySize = Map.of();
         private final List<Object> responses = new CopyOnWriteArrayList<>();
         private final AtomicInteger requestAttempts = new AtomicInteger();
         private final List<Integer> batchSizes = new CopyOnWriteArrayList<>();
@@ -307,6 +314,10 @@ class OpenAIEmbeddingTest {
             Object input = payload.get("input");
             if (input instanceof List<?> list) {
                 batchSizes.add(list.size());
+                String response = responsesBySize.get(list.size());
+                if (response != null) {
+                    return new ApiResponse(200, response);
+                }
             } else {
                 batchSizes.add(1);
             }

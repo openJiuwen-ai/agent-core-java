@@ -218,6 +218,9 @@ public class APIEmbedding extends Embedding {
             try {
                 ApiResponse response = doRequest(payload);
                 List<List<Double>> embeddings = parseEmbeddings(response.body());
+                if (textOrTexts instanceof List<?> batch) {
+                    validateEmbeddingCount(batch.size(), embeddings.size());
+                }
                 if (dimension == null && !embeddings.isEmpty() && !embeddings.get(0).isEmpty()) {
                     dimension = embeddings.get(0).size();
                     LOGGER.debug("Determined embedding dimension: {}", dimension);
@@ -243,6 +246,23 @@ public class APIEmbedding extends Embedding {
                 "error_msg",
                 "Unreachable code in _get_embeddings_sync"
         );
+    }
+
+    /**
+     * Check that a batch returned one vector per input.
+     *
+     * @param expected number of inputs in the batch
+     * @param actual number of vectors in the response
+     * @throws BaseError if the counts differ
+     */
+    protected static void validateEmbeddingCount(int expected, int actual) {
+        if (expected != actual) {
+            throw ErrorHelper.buildError(
+                    StatusCode.RETRIEVAL_EMBEDDING_RESPONSE_INVALID,
+                    "error_msg",
+                    "Expected " + expected + " embeddings, received " + actual
+            );
+        }
     }
 
     protected ApiResponse doRequest(Map<String, Object> payload) throws IOException, InterruptedException {
