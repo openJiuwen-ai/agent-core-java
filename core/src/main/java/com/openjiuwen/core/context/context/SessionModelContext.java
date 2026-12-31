@@ -1448,9 +1448,7 @@ public class SessionModelContext implements ModelContext {
             if (service != null) {
                 try {
                     OffloadPayload payload = service.load(resolveNamespace(), offloadHandle, offloadType);
-                    List<BaseMessage> messages = applyReloadWindow(payload.toBaseMessages(), safeOffset, safeLimit);
-                    return withOffloadDoneMetadata(
-                            formatReloadedMessages(offloadHandle, messages, safeOffset));
+                    return formatReloadWindow(offloadHandle, payload.toBaseMessages(), safeOffset, safeLimit);
                 } catch (OffloadException ex) {
                     // Structured error text: no stack trace, no absolute path (共享约定 9).
                     return ex.code() + ": handle=" + offloadHandle;
@@ -1462,32 +1460,20 @@ public class SessionModelContext implements ModelContext {
             if (reloadedMessages.isEmpty()) {
                 return OffloadErrorCode.OFFLOAD_MISSING + ": handle=" + offloadHandle;
             }
-            List<BaseMessage> windowed = applyReloadWindow(reloadedMessages, safeOffset, safeLimit);
-            return withOffloadDoneMetadata(formatReloadedMessages(offloadHandle, windowed, safeOffset));
+            return formatReloadWindow(offloadHandle, reloadedMessages, safeOffset, safeLimit);
         }
 
         /**
-         * Slices the reload result to the requested window; an empty window
-         * (offset beyond payload) falls back to the first {@code limit}
-         * messages so the model never gets a blank tool result.
+         * Fall back to the trailing window for an out-of-range offset and
+         * number the returned messages from their actual position.
          */
-        private static List<BaseMessage> applyReloadWindow(List<BaseMessage> messages, int offset, int limit) {
+        private static String formatReloadWindow(String handle, List<BaseMessage> messages, int offset, int limit) {
             List<BaseMessage> safe = messages == null ? List.of() : messages;
-            if (offset <= 0 && limit <= 0) {
-                return safe;
-            }
-            int from = Math.min(offset, safe.size());
-            int to = limit <= 0 ? safe.size() : Math.min(safe.size(), from + limit);
-            List<BaseMessage> window = safe.subList(from, to);
-            if (window.isEmpty() && safe.isEmpty()) {
-                return safe;
-            }
-            if (window.isEmpty()) {
-                // offset ran past the end: clamp to the trailing window
-                int fallbackFrom = limit <= 0 ? 0 : Math.max(0, safe.size() - limit);
-                return safe.subList(fallbackFrom, safe.size());
-            }
-            return new ArrayList<>(window);
+            int size = safe.size();
+            int pageSize = limit > 0 ? limit : size;
+            int from = offset < size ? offset : Math.max(0, size - pageSize);
+            int to = from + Math.min(pageSize, size - from);
+            return withOffloadDoneMetadata(formatReloadedMessages(handle, safe.subList(from, to), from));
         }
 
         /**
