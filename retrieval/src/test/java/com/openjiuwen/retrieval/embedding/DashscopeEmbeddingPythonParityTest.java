@@ -12,6 +12,8 @@ import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.foundation.store.EmbeddingConfig;
 import com.openjiuwen.core.retrieval.common.MultimodalDocument;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -297,6 +299,45 @@ class DashscopeEmbeddingPythonParityTest {
                 .hasMessageContaining("Empty texts list provided");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            """
+            {"output":{"embeddings":[{"index":0,"embedding":[0.1,0.2]}]}}
+            """,
+            """
+            {"output":{"embeddings":[{"index":0,"embedding":[0.1,0.2]},{"index":1}]}}
+            """
+    })
+    void embedDocumentsSyncRejectsCountMismatchBeforeCachingDimension(String body) {
+        FakeHttpClient client = new FakeHttpClient(200, body);
+        try (DashscopeEmbedding model = new DashscopeEmbedding(config(), 60, 3, null, 2, 1, null, client)) {
+            assertThatThrownBy(() -> model.embedDocumentsSync(List.of("a", "b", "c"), 2, Map.of()))
+                    .isInstanceOfSatisfying(BaseError.class, error ->
+                            assertThat(error.getStatus()).isEqualTo(StatusCode.RETRIEVAL_EMBEDDING_RESPONSE_INVALID));
+            assertThat(client.callCount).isEqualTo(1);
+
+            // The failed batch must not supply the dimension for the next query.
+            client.body = """
+                    {"output":{"embeddings":[{"index":0,"embedding":[0.1,0.2,0.3]}]}}
+                    """;
+            assertThat(model.getDimension()).isEqualTo(3);
+            assertThat(client.callCount).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void embedDocumentsRejectsCountMismatchInLastBatch() {
+        FakeHttpClient client = new FakeHttpClient(200, """
+                {"output":{"embeddings":[{"index":0,"embedding":[0.1]},{"index":1,"embedding":[0.2]}]}}
+                """);
+        try (DashscopeEmbedding model = new DashscopeEmbedding(config(), 60, 3, null, 2, 1, null, client)) {
+            assertThatThrownBy(() -> model.embedDocuments(List.of("a", "b", "c"), 2, Map.of()).join())
+                    .cause().isInstanceOfSatisfying(BaseError.class, error ->
+                            assertThat(error.getStatus()).isEqualTo(StatusCode.RETRIEVAL_EMBEDDING_RESPONSE_INVALID));
+            assertThat(client.callCount).isEqualTo(2);
+        }
+    }
+
     @Test
     void getEmbeddingsSyncReturnsEmbeddingsFromDashscopeShape() {
         FakeHttpClient client = new FakeHttpClient(200, """
@@ -448,7 +489,7 @@ class DashscopeEmbeddingPythonParityTest {
 
     private static final class FakeHttpClient extends HttpClient {
         private final int statusCode;
-        private final String body;
+        private String body;
         private int callCount;
         private HttpRequest lastRequest;
 

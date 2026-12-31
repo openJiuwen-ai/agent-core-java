@@ -168,6 +168,9 @@ public class DashscopeEmbedding extends APIEmbedding {
                     HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
                     JsonNode root = MAPPER.readTree(response.body());
                     JsonNode output = root.has("output") ? root.get("output") : root;
+                    if (!isFinalHttpFailure(response.statusCode(), attempt)) {
+                        validateBatchResponse(output.path("embeddings"), texts.size());
+                    }
                     List<List<Double>> embeddings = handleDashscopeApiResponse(
                             response.statusCode(),
                             root.path("code").asText(null),
@@ -220,6 +223,26 @@ public class DashscopeEmbedding extends APIEmbedding {
         );
     }
 
+    private boolean isFinalHttpFailure(int statusCode, int attempt) {
+        return statusCode != 200 && attempt >= maxRetries - 1;
+    }
+
+    private static void validateBatchResponse(JsonNode items, int expected) {
+        // Count only the vectors the response handler will keep, before it caches the dimension.
+        if (!items.isArray()) {
+            return;
+        }
+        int actual = 0;
+        for (JsonNode item : items) {
+            if (item.path("embedding").isArray()) {
+                actual++;
+            }
+        }
+        if (actual > 0) {
+            validateEmbeddingCount(expected, actual);
+        }
+    }
+
     protected Map<String, Object> buildRequestParams(List<?> texts, Map<String, Object> kwargs) {
         Map<String, Object> params = new LinkedHashMap<>(requestParams);
         params.put("input", normalizeInputs(texts));
@@ -248,7 +271,7 @@ public class DashscopeEmbedding extends APIEmbedding {
                                                             String errorMessage,
                                                             JsonNode output,
                                                             int attempt) {
-        if (statusCode != 200 && attempt >= maxRetries - 1) {
+        if (isFinalHttpFailure(statusCode, attempt)) {
             throw ErrorHelper.buildError(
                     StatusCode.RETRIEVAL_EMBEDDING_REQUEST_CALL_FAILED,
                     "error_msg",

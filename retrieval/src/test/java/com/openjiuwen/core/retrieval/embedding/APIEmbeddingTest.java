@@ -245,6 +245,7 @@ class APIEmbeddingTest {
 
             model.enqueueResponse("{\"embedding\":[0.5]}");
             assertEquals(1, model.getDimension());
+            assertEquals(2, model.requestAttempts.get());
         }
     }
 
