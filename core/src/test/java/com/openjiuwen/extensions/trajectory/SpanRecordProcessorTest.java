@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.sdk.common.Clock;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 
 import org.junit.jupiter.api.AfterEach;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Behavior tests for {@link SpanRecordProcessor} record production and
@@ -103,6 +105,20 @@ class SpanRecordProcessorTest {
 
         span.end();
         assertThat(finals).hasSize(1);
+    }
+
+    @Test
+    void snapshotObservationUsesEpochNanosEvenWhenSpanStartIsBackdated() {
+        processor.registerConsumer(new RecordingConsumer());
+        long before = Clock.getDefault().now();
+        Span span = tracer.spanBuilder("backdated")
+                .setStartTimestamp(1L, TimeUnit.SECONDS)
+                .startSpan();
+        long after = Clock.getDefault().now();
+        span.end();
+
+        assertThat(snapshots).hasSize(1);
+        assertThat(snapshots.get(0).observedTimeUnixNano()).isBetween(before, after);
     }
 
     @Test

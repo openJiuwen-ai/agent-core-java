@@ -7,6 +7,7 @@ package com.openjiuwen.extensions.trajectory;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
+import io.opentelemetry.sdk.common.Clock;
 import io.opentelemetry.sdk.trace.ReadWriteSpan;
 import io.opentelemetry.sdk.trace.ReadableSpan;
 import io.opentelemetry.sdk.trace.SpanProcessor;
@@ -113,7 +114,7 @@ public final class SpanRecordProcessor implements SpanProcessor {
                     revision,
                     schemaVersion(data),
                     SNAPSHOT_UPDATE_STARTED,
-                    System.nanoTime(),
+                    Clock.getDefault().now(),
                     OtlpJsonCodec.encodeRunningSpan(data, serviceName));
             dispatchSnapshot(record);
         } catch (NullPointerException | IllegalStateException | SecurityException ex) {
