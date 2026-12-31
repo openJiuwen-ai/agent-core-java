@@ -12,6 +12,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Registry for managing client classes and factories.
@@ -32,8 +33,8 @@ public class ClientRegistry {
         registerBuiltinHttpClient(GLOBAL_REGISTRY);
     }
 
-    private final Map<String, ClientFactory> factories = new LinkedHashMap<>();
-    private final Map<String, Class<?>> clientClasses = new LinkedHashMap<>();
+    private final Map<String, ClientFactory> factories = new ConcurrentHashMap<>();
+    private final Map<String, Class<?>> clientClasses = new ConcurrentHashMap<>();
 
     public static ClientRegistry getClientRegistry() {
         return GLOBAL_REGISTRY;
@@ -73,10 +74,9 @@ public class ClientRegistry {
 
     public void registerClient(String name, String clientType, ClientFactory factoryFunc) {
         String fullName = fullName(name, clientType);
-        if (factories.containsKey(fullName)) {
+        if (factories.putIfAbsent(fullName, factoryFunc) != null) {
             throw new IllegalArgumentException("Client type '" + fullName + "' already registered");
         }
-        factories.put(fullName, factoryFunc);
     }
 
     public void registerClient(String name, ClientFactory factoryFunc) {
@@ -103,11 +103,10 @@ public class ClientRegistry {
 
         for (String name : names) {
             String fullName = clientType + "_" + name;
-            if (factories.containsKey(fullName) || clientClasses.containsKey(fullName)) {
+            if (factories.putIfAbsent(fullName, kwargs -> instantiateClient(clientClass, kwargs)) != null) {
                 return;
             }
-            clientClasses.put(fullName, clientClass);
-            factories.put(fullName, kwargs -> instantiateClient(clientClass, kwargs));
+            clientClasses.putIfAbsent(fullName, clientClass);
         }
     }
 
@@ -157,10 +156,9 @@ public class ClientRegistry {
 
     public void unregister(String name, String clientType) {
         String fullName = fullName(name, clientType);
-        if (!factories.containsKey(fullName)) {
+        if (factories.remove(fullName) == null) {
             throw new IllegalArgumentException("Client type '" + fullName + "' not registered");
         }
-        factories.remove(fullName);
         clientClasses.remove(fullName);
     }
 

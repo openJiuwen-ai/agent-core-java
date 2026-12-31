@@ -6,8 +6,15 @@ package com.openjiuwen.core.common.clients;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -119,6 +126,103 @@ class ClientRegistryTest {
         List<String> clients = registry.listClients();
         assertTrue(clients.contains("type1_client1"));
         assertTrue(clients.contains("type2_client2"));
+    }
+
+    @Test
+    void concurrentRegisterClientAllowsExactlyOneWinner() throws Exception {
+        ClientRegistry registry = new ClientRegistry();
+        int threads = 8;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger registered = new AtomicInteger();
+        AtomicInteger rejected = new AtomicInteger();
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int i = 0; i < threads; i++) {
+                pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    try {
+                        registry.registerClient("redis", "cache", kwargs -> "client");
+                        registered.incrementAndGet();
+                    } catch (IllegalArgumentException alreadyRegistered) {
+                        rejected.incrementAndGet();
+                    }
+                    return null;
+                });
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+        } finally {
+            pool.shutdown();
+        }
+        assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        assertEquals(1, registered.get());
+        assertEquals(threads - 1, rejected.get());
+        assertEquals(List.of("cache_redis"), registry.listClients());
+        assertEquals("client", registry.getClient("redis", "cache"));
+    }
+
+    @Test
+    void concurrentRegisterDifferentClientsKeepsEveryEntry() throws Exception {
+        ClientRegistry registry = new ClientRegistry();
+        int threads = 8;
+        CountDownLatch start = new CountDownLatch(1);
+        List<Throwable> failures = Collections.synchronizedList(new ArrayList<>());
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int i = 0; i < threads; i++) {
+                int index = i;
+                pool.submit(() -> {
+                    try {
+                        start.await();
+                        registry.registerClient("client" + index, "type", kwargs -> index);
+                    } catch (Throwable failure) {
+                        failures.add(failure);
+                    }
+                    return null;
+                });
+            }
+            start.countDown();
+        } finally {
+            pool.shutdown();
+        }
+        assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        assertTrue(failures.isEmpty(), () -> "concurrent registration failed: " + failures);
+        assertEquals(threads, registry.listClients().size());
+        for (int i = 0; i < threads; i++) {
+            assertEquals(Integer.valueOf(i), registry.getClient("client" + i, "type"));
+        }
+    }
+
+    @Test
+    void concurrentRegisterClassRegistersOnceWithoutError() throws Exception {
+        ClientRegistry registry = new ClientRegistry();
+        int threads = 8;
+        CountDownLatch start = new CountDownLatch(1);
+        List<Throwable> failures = Collections.synchronizedList(new ArrayList<>());
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int i = 0; i < threads; i++) {
+                pool.submit(() -> {
+                    try {
+                        start.await();
+                        registry.registerClass(TestDatabaseClient.class);
+                    } catch (Throwable failure) {
+                        failures.add(failure);
+                    }
+                    return null;
+                });
+            }
+            start.countDown();
+        } finally {
+            pool.shutdown();
+        }
+        assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        assertTrue(failures.isEmpty(), () -> "concurrent registration failed: " + failures);
+        assertEquals(List.of("database_mysql"), registry.listClients());
+        assertInstanceOf(TestDatabaseClient.class,
+                registry.getClient("database_mysql", Map.of("host", "localhost")));
     }
 
     @Test

@@ -168,6 +168,7 @@ public class Model {
     private static final Map<String, ModelClientFactory> CLIENT_FACTORIES = new ConcurrentHashMap<>();
     @SuppressWarnings("unused")
     private static final Map<String, ModelClientFactory> FACTORY_REGISTRY = CLIENT_FACTORIES;
+    private static final Object CLIENT_REGISTRY_LOCK = new Object();
 
     private static DecoratorFramework callbackFramework;
 
@@ -756,6 +757,12 @@ public class Model {
     }
 
     private static void exposeProviderToClientRegistry(String provider) {
+        synchronized (CLIENT_REGISTRY_LOCK) {
+            registerProviderClient(provider);
+        }
+    }
+
+    private static void registerProviderClient(String provider) {
         ClientRegistry registry = ClientRegistry.getClientRegistry();
         if (registry.isRegistered(provider, "llm")) {
             return;
