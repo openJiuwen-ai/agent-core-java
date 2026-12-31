@@ -368,7 +368,7 @@ public final class SemConv
 
 > **成本一律不重算**：三项成本直接读取 `UsageMetadata`，本模块不做任何价格计算——定价属于供应商价目表的职责。**值为 0 时跳过**，否则「供应商没报价」会被误读成「这次调用免费」。
 >
-> `retry_count` 由流式路径上的重试监听器累加，`0` 表示「没有重试」，是真实测量值而非缺失，因此只要 `> 0` 才写（与其他指标的「缺失不写 0」一致）。
+> 流式路径上的重试监听器记录重试次数。对象响应读取 `UsageMetadata.getRetryCount()`，Map 响应读取 `usage_metadata` 或 `usage` 中的 `retry_count`。仅写入正数，未上报或没有重试时省略该属性。
 
 ### Workflow 自定义属性（`openjiuwen.workflow.*`）
 

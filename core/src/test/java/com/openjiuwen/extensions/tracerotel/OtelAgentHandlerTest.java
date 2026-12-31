@@ -717,6 +717,31 @@ class OtelAgentHandlerTest {
         }
 
         @Test
+        @DisplayName("map responses preserve the retry count from dumped usage metadata")
+        void testRetryCountFromUsageMap() {
+            OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);
+            TraceAgentSpan span = newSpan();
+            UsageMetadata usage = UsageMetadata.builder().retryCount(2).build();
+            handler.onLlmStart(span, Map.of("prompt", "hi"), instanceInfo("MyModel"));
+            handler.onLlmEnd(span, Map.of("usage_metadata", usage.modelDump()));
+
+            assertThat(firstSpan().getAttributes().get(AttributeKey.longKey(SemConv.OJ_REQUEST_RETRY_COUNT)))
+                    .isEqualTo(2L);
+        }
+
+        @Test
+        @DisplayName("map responses omit the retry count when no retries occurred")
+        void testZeroRetryCountFromUsageMap() {
+            OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);
+            TraceAgentSpan span = newSpan();
+            handler.onLlmStart(span, Map.of("prompt", "hi"), instanceInfo("MyModel"));
+            handler.onLlmEnd(span, Map.of("usage", Map.of("retry_count", 0)));
+
+            assertThat(firstSpan().getAttributes().get(AttributeKey.longKey(SemConv.OJ_REQUEST_RETRY_COUNT)))
+                    .isNull();
+        }
+
+        @Test
         @DisplayName("retry count is omitted when the call was not retried")
         void testRetryCountOmittedWhenZero() {
             OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);
