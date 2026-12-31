@@ -17,10 +17,11 @@ public class PaidSearchMetadataProvider implements ToolMetadataProvider {
     private static final Map<String, String> DESCRIPTION = Map.of(
             "cn",
             "配置 API 时这是首选联网搜索工具；对搜索、最新、当前信息任务应先调用 paid_search，再考虑 free_search 兜底。"
-                    + "付费搜索，支持 provider=auto|bocha|perplexity|serper|jina。"
+                    + "付费搜索，支持 provider=auto|bocha|perplexity|serper|jina|aimlapi。"
                     + "当用户询问最新、当前、今年、实时、近期等信息时，query 必须使用系统提示中的当前年份或日期；",
             "en",
-            "Paid search via Bocha/Perplexity/SERPER/JINA. Support provider=auto|bocha|perplexity|serper|jina. "
+            "Paid search via Bocha/Perplexity/SERPER/JINA/AI/ML API. "
+                    + "Support provider=auto|bocha|perplexity|serper|jina|aimlapi. "
                     + "When available, this is the preferred web search tool; call it before free_search for search, latest, "
                     + "current, or recent-information tasks. "
                     + "For latest/current/this-year/recent information, the query must use the current year "
@@ -47,7 +48,8 @@ public class PaidSearchMetadataProvider implements ToolMetadataProvider {
         properties.put("query", property("string", description(language, "付费搜索查询文本。", "Paid search query text.")));
         properties.put("provider", property(
                 "string",
-                description(language, "Provider: auto|bocha|perplexity|serper|jina。", "Provider: auto|bocha|perplexity|serper|jina."),
+                description(language, "Provider: auto|bocha|perplexity|serper|jina|aimlapi。",
+                        "Provider: auto|bocha|perplexity|serper|jina|aimlapi."),
                 "auto"
         ));
         properties.put("max_results", property("integer", description(language, "最大 URL 数（1-20）。", "Maximum number of URLs (1-20)."), 8));

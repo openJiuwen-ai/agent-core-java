@@ -33,6 +33,7 @@ public final class DefaultModelClientFactories {
         }
         Model.registerFactory(new OpenAiModelClientFactory());
         Model.registerFactory(new OpenRouterModelClientFactory());
+        Model.registerFactory(new AimlapiModelClientFactory());
         Model.registerFactory(new SiliconFlowModelClientFactory());
         Model.registerFactory(new DashScopeModelClientFactory());
         // AscendAffinity rides the OpenAI-compatible transport; the client

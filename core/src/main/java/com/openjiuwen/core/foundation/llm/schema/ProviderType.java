@@ -18,6 +18,7 @@ public enum ProviderType {
 
     OPEN_AI("OpenAI", "OpenAI"),
     OPEN_ROUTER("OpenRouter", "OpenRouter"),
+    AIMLAPI("AIMLAPI", "AIMLAPI"),
     SILICON_FLOW("SiliconFlow", "SiliconFlow"),
     DASH_SCOPE("DashScope", "DashScope"),
     DEEP_SEEK("DeepSeek", "DeepSeek"),

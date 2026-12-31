@@ -91,7 +91,8 @@ public class OpenAIModelClient extends BaseModelClient
 
     public static final List<String> __client_name__ = List.of(
             ProviderType.OPEN_AI.getValue(),
-            ProviderType.OPEN_ROUTER.getValue()
+            ProviderType.OPEN_ROUTER.getValue(),
+            ProviderType.AIMLAPI.getValue()
     );
 
     public static final List<String> CLIENT_NAMES = __client_name__;

@@ -23,7 +23,7 @@ class ModelFactoryRegistrationTest {
     void testBuiltInProvidersAreRegistered() {
         ModelRequestConfig requestConfig = ModelRequestConfig.builder().modelName("demo-model").build();
 
-        for (String provider : List.of("OpenAI", "OpenRouter", "SiliconFlow", "DashScope")) {
+        for (String provider : List.of("OpenAI", "OpenRouter", "AIMLAPI", "SiliconFlow", "DashScope")) {
             assertDoesNotThrow(() -> new Model(newClientConfig(provider), requestConfig),
                     () -> "Provider should be available by default: " + provider);
         }

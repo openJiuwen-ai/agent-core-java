@@ -69,16 +69,21 @@ public final class WebTools {
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s)\\]>\"']+");
-    private static final List<String> PAID_SEARCH_PROVIDER_ORDER = List.of("perplexity", "bocha", "jina", "serper");
+    private static final List<String> PAID_SEARCH_PROVIDER_ORDER =
+            List.of("perplexity", "bocha", "jina", "serper", "aimlapi");
     private static final Map<String, String> PAID_SEARCH_PROVIDER_KEY_ENVS = Map.of(
             "perplexity", "PERPLEXITY_API_KEY",
             "bocha", "BOCHA_API_KEY",
             "jina", "JINA_API_KEY",
-            "serper", "SERPER_API_KEY"
+            "serper", "SERPER_API_KEY",
+            "aimlapi", "AIMLAPI_API_KEY"
     );
     private static final List<String> PAID_SEARCH_API_KEY_ENVS = List.of(
-            "PERPLEXITY_API_KEY", "BOCHA_API_KEY", "JINA_API_KEY", "SERPER_API_KEY"
+            "PERPLEXITY_API_KEY", "BOCHA_API_KEY", "JINA_API_KEY", "SERPER_API_KEY", "AIMLAPI_API_KEY"
     );
+    // Fixed endpoint: the AI/ML API key is only ever sent to this exact host, never to a configurable URL.
+    private static final String AIMLAPI_TOOLS_RUN_URL = "https://tools.aimlapi.com/v1/tools/run";
+    private static final String AIMLAPI_WEB_SEARCH_TOOL = "web/search";
     private static final Set<String> TIMELY_QUERY_HINTS = Set.of(
             "news", "latest", "today", "breaking", "update", "updates",
             "新闻", "最新", "今日", "今天", "动态", "快讯", "头条", "热点", "天气", "weather", "forecast"
@@ -541,8 +546,8 @@ public final class WebTools {
             if (query.isBlank()) {
                 return "[ERROR]: query cannot be empty.";
             }
-            if (!Set.of("auto", "bocha", "jina", "serper", "perplexity").contains(provider)) {
-                return "[ERROR]: provider must be one of auto|bocha|jina|serper|perplexity.";
+            if (!Set.of("auto", "bocha", "jina", "serper", "perplexity", "aimlapi").contains(provider)) {
+                return "[ERROR]: provider must be one of auto|bocha|jina|serper|perplexity|aimlapi.";
             }
 
             if (searchProvider != null) {
@@ -556,7 +561,8 @@ public final class WebTools {
             List<String> order = "auto".equals(provider) ? configuredPaidSearchProviders() : List.of(provider);
             if (order.isEmpty()) {
                 return "[ERROR]: no paid search provider API key configured. "
-                        + "Set one of BOCHA_API_KEY, PERPLEXITY_API_KEY, SERPER_API_KEY, JINA_API_KEY.";
+                        + "Set one of BOCHA_API_KEY, PERPLEXITY_API_KEY, SERPER_API_KEY, JINA_API_KEY, "
+                        + "AIMLAPI_API_KEY.";
             }
 
             List<String> errors = new ArrayList<>();
@@ -567,6 +573,7 @@ public final class WebTools {
                         case "jina" -> jinaSearch(query, timeoutSeconds);
                         case "serper" -> serperSearch(query, maxResults, timeoutSeconds);
                         case "perplexity" -> perplexitySearch(query, maxResults, timeoutSeconds);
+                        case "aimlapi" -> aimlapiSearch(query, maxResults, timeoutSeconds);
                         default -> throw new IllegalStateException("runner not found");
                     };
                     String formatted = formatPaidResult(name, result, maxResults);
@@ -634,6 +641,47 @@ public final class WebTools {
                 }
             }
             return WebTools.linkedMap("provider", "serper", "answer", "", "urls", urls);
+        }
+
+        private static Map<String, Object> aimlapiSearch(String query, int maxResults, int timeoutSeconds)
+                throws Exception {
+            String key = env("AIMLAPI_API_KEY");
+            if (key.isBlank()) {
+                throw new IllegalStateException("AIMLAPI_API_KEY");
+            }
+            // Redirects are not followed so the Authorization header never reaches another host.
+            HttpResult response = httpRequest("POST", AIMLAPI_TOOLS_RUN_URL,
+                    Map.of(
+                            "headers", Map.of("Authorization", "Bearer " + key, "Content-Type", "application/json"),
+                            "json", WebTools.linkedMap(
+                                    "tool", AIMLAPI_WEB_SEARCH_TOOL,
+                                    "input", Map.of("query", query)
+                            ),
+                            "timeout", timeoutSeconds,
+                            "_no_redirect", true
+                    ));
+            if (response.statusCode() >= 300 && response.statusCode() < 400) {
+                throw new IllegalStateException("unexpected redirect HTTP " + response.statusCode());
+            }
+            response.raiseForStatus();
+            Map<String, Object> data = response.json();
+            if (Boolean.TRUE.equals(data.get("is_error"))) {
+                throw new IllegalStateException("tool run failed: " + stringValue(data.get("status")));
+            }
+            List<String> urls = new ArrayList<>();
+            Object results = stringObjectMap(data.get("output")).get("results");
+            if (results instanceof List<?> list) {
+                for (Object item : list) {
+                    String link = stringValue(stringObjectMap(item).get("url"));
+                    if (!link.isBlank()) {
+                        urls.add(link);
+                    }
+                    if (urls.size() >= maxResults) {
+                        break;
+                    }
+                }
+            }
+            return WebTools.linkedMap("provider", "aimlapi", "answer", "", "urls", urls);
         }
 
         private static Map<String, Object> perplexitySearch(String query, int maxResults, int timeoutSeconds) throws Exception {
