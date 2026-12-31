@@ -32,6 +32,16 @@ import java.util.Set;
  */
 final class ShellCommandExpander {
     /**
+     * The command text a shell is started with, and whether it was read.
+     *
+     * @param shell whether the command is a shell that can carry a command text
+     * @param text the command text; {@code null} when the shell carries none, or when it was not read
+     * @param readable whether a command text the shell carries was read; {@code true} when it carries none
+     */
+    record InnerText(boolean shell, String text, boolean readable) {
+    }
+
+    /**
      * The command starts nowhere: the words hold nothing but wrappers, or a wrapper is followed by a form the
      * read does not know.
      */
@@ -41,7 +51,13 @@ final class ShellCommandExpander {
      * The wrappers whose command is the first word after their options.
      */
     private static final Set<String> PLAIN_WRAPPERS = Set.of("sudo", "doas", "nohup", "command", "exec",
-            "builtin", "eval", "timeout");
+            "builtin", "timeout");
+
+    /**
+     * The wrapper whose arguments are one command text that the shell parses again, with the arguments joined
+     * by spaces: {@code eval "rm a" b} runs the command text {@code rm a b}.
+     */
+    private static final String EVAL = "eval";
 
     /**
      * The wrappers whose command is the first word after their options and after the assignments that stand
@@ -53,6 +69,17 @@ final class ShellCommandExpander {
      * The shells whose {@code -c} option carries the command text.
      */
     private static final Set<String> SHELLS = Set.of("sh", "bash", "zsh", "dash", "ksh");
+
+    /**
+     * The command interpreter of Windows, whose {@code /c} or {@code /k} option carries the command text.
+     */
+    private static final String CMD = "cmd";
+
+    /**
+     * The options of {@code cmd} that carry the command text. {@code /k} keeps the interpreter running after
+     * the command, and the text it carries is a command line all the same.
+     */
+    private static final Set<String> CMD_OPTIONS = Set.of("/c", "/k");
 
     /**
      * The options of a shell that take the next word as their value.
@@ -76,6 +103,26 @@ final class ShellCommandExpander {
             "-I", "--max-args", "-P", "--max-procs", "-d", "--delimiter", "-E", "-e", "--max-chars",
             "-L", "--max-lines");
 
+    /**
+     * The entry points of PowerShell.
+     */
+    private static final Set<String> POWERSHELLS = Set.of("powershell", "pwsh");
+
+    /**
+     * The options of a PowerShell entry point that carry the command text.
+     */
+    private static final Set<String> POWERSHELL_COMMAND_OPTIONS = Set.of("-c", "-command");
+
+    /**
+     * The answer for a shell that carries a command text which was not read.
+     */
+    private static final InnerText UNREADABLE = new InnerText(true, null, false);
+
+    /**
+     * The answer for a command that is not a shell, or a shell that carries no command text.
+     */
+    private static final InnerText NO_TEXT = new InnerText(false, null, true);
+
     private ShellCommandExpander() {
     }
 
@@ -94,20 +141,20 @@ final class ShellCommandExpander {
         int index = 0;
         while (index < argv.size()) {
             String name = basename(argv.get(index));
-            boolean assigning = ASSIGNING_WRAPPERS.contains(name);
-            if (!PLAIN_WRAPPERS.contains(name) && !assigning) {
+            boolean isAssigning = ASSIGNING_WRAPPERS.contains(name);
+            if (!PLAIN_WRAPPERS.contains(name) && !isAssigning) {
                 return index;
             }
-            boolean leadingValue = WRAPPERS_WITH_LEADING_VALUE.contains(name);
+            boolean hasLeadingValue = WRAPPERS_WITH_LEADING_VALUE.contains(name);
             index = afterWrapperOptions(argv, index + 1);
             if (index < 0) {
                 return NO_COMMAND;
             }
-            if (leadingValue && index < argv.size()) {
+            if (hasLeadingValue && index < argv.size()) {
                 // The duration of timeout stands before the command.
                 index++;
             }
-            if (assigning) {
+            if (isAssigning) {
                 index = afterAssignments(argv, index);
             }
         }
@@ -189,36 +236,6 @@ final class ShellCommandExpander {
     }
 
     /**
-     * The command text a shell is started with, and whether it was read.
-     *
-     * @param shell whether the command is a shell that can carry a command text
-     * @param text the command text; {@code null} when the shell carries none, or when it was not read
-     * @param readable whether a command text the shell carries was read; {@code true} when it carries none
-     */
-    record InnerText(boolean shell, String text, boolean readable) {
-    }
-
-    /**
-     * The entry points of PowerShell.
-     */
-    private static final Set<String> POWERSHELLS = Set.of("powershell", "pwsh");
-
-    /**
-     * The options of a PowerShell entry point that carry the command text.
-     */
-    private static final Set<String> POWERSHELL_COMMAND_OPTIONS = Set.of("-c", "-command");
-
-    /**
-     * The answer for a shell that carries a command text which was not read.
-     */
-    private static final InnerText UNREADABLE = new InnerText(true, null, false);
-
-    /**
-     * The answer for a command that is not a shell, or a shell that carries no command text.
-     */
-    private static final InnerText NO_TEXT = new InnerText(false, null, true);
-
-    /**
      * Reads the command text a shell is started with, if it is started with one.
      *
      * <p>A POSIX shell reads its command text from the word after {@code -c}; the {@code c} must be the last
@@ -233,13 +250,86 @@ final class ShellCommandExpander {
      */
     static InnerText innerText(List<String> argv, int command) {
         String name = basename(argv.get(command));
+        if (EVAL.equals(name)) {
+            return evalText(argv, command + 1);
+        }
         if (SHELLS.contains(name)) {
             return posixShellText(argv, command + 1);
+        }
+        if (CMD.equals(name)) {
+            return cmdText(argv, command + 1);
         }
         if (POWERSHELLS.contains(name)) {
             return powershellText(argv, command + 1);
         }
         return NO_TEXT;
+    }
+
+    /**
+     * Tells whether the command is one that runs a command text of its own: {@code eval}, a POSIX shell,
+     * {@code cmd} or a PowerShell entry point. Every other command runs what its words name and nothing inside
+     * them.
+     *
+     * @param argv the words of the command, with its quotes removed
+     * @param command the index the command starts at, as {@link #commandStart} gives it
+     * @return whether the command is one that carries a command text
+     */
+    static boolean carriesText(List<String> argv, int command) {
+        String name = basename(argv.get(command));
+        return EVAL.equals(name) || SHELLS.contains(name) || CMD.equals(name) || POWERSHELLS.contains(name);
+    }
+
+    /**
+     * Reads the arguments of {@code eval} as the command text it runs: every word from the first one on, joined
+     * by spaces, because the shell joins them before it parses them again. {@code eval} takes no options, so
+     * its first argument starts the text.
+     *
+     * @param argv the words of the command
+     * @param from the index of the first word after {@code eval}
+     * @return the command text; it carries none when {@code eval} is given no argument
+     */
+    private static InnerText evalText(List<String> argv, int from) {
+        if (from >= argv.size()) {
+            return NO_TEXT;
+        }
+        return new InnerText(true, String.join(" ", argv.subList(from, argv.size())), true);
+    }
+
+    /**
+     * Reads the options of {@code cmd} and gives the command text its {@code /c} or {@code /k} option carries.
+     * The text is the command line {@code cmd} runs, with the separators inside it, so the caller reads it as a
+     * command of its own.
+     *
+     * @param argv the words of the command
+     * @param from the index of the first word after {@code cmd}
+     * @return the command text, and whether it was read
+     */
+    private static InnerText cmdText(List<String> argv, int from) {
+        for (int index = from; index < argv.size(); index++) {
+            if (CMD_OPTIONS.contains(argv.get(index).toLowerCase(Locale.ROOT))) {
+                if (index + 1 >= argv.size()) {
+                    return UNREADABLE;
+                }
+                // Every word from the option on is the command line cmd runs, joined as the shell joins them.
+                return new InnerText(true, String.join(" ", argv.subList(index + 1, argv.size())), true);
+            }
+            if (isCmdOption(argv.get(index))) {
+                continue;
+            }
+            // A word that is not an option is not a form this read knows, so the text is not read.
+            return UNREADABLE;
+        }
+        return NO_TEXT;
+    }
+
+    /**
+     * Tells whether a word is an option of {@code cmd}: a slash and then something.
+     *
+     * @param word the word as written
+     * @return whether the word is an option
+     */
+    private static boolean isCmdOption(String word) {
+        return word.startsWith("/") && word.length() > 1;
     }
 
     /**

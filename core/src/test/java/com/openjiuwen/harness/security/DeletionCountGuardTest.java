@@ -247,6 +247,55 @@ class DeletionCountGuardTest {
     }
 
     @Test
+    void aDeletionInsideTheTextOfCmdOrEvalIsCounted() throws IOException {
+        directoryOf("build", 150);
+
+        for (String command : new String[] {
+                "cmd /c \"del /s /q build\"",
+                "cmd /c rd /s /q build",
+                "cmd /k \"rmdir /s /q build\"",
+                "cmd.exe /C \"rd /s /q build\"",
+                "cmd /c rd /s /q build dist",
+                "eval \"rm -rf build\"",
+                "eval 'rm -rf build'",
+                "eval rm -rf build",
+                "eval \"rm\" -rf build",
+                "sudo eval \"rm -rf build\""}) {
+            PermissionResult result = guard(100).evaluate("bash", Map.of("command", command, "workdir",
+                    root.toString()));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getReason()).as(command).contains("150");
+        }
+    }
+
+    @Test
+    void anOptionOfACmdDeletionCommandIsNotTakenForATarget() {
+        // The options of cmd start with a slash; the paths they are followed by are the targets.
+        DeletionCountGuard.CountResult count = DeletionCountGuard.count("cmd /c \"rmdir /s /q a b\"", root);
+
+        assertThat(count.paths()).containsExactlyInAnyOrder(root.resolve("a"), root.resolve("b"));
+    }
+
+    @Test
+    void aDeletionAfterABackgroundOperatorAsksBecauseTheCommandsAreNotToldApart() throws IOException {
+        // A single ampersand is left inside one command by the split, so the deletion after it is read as an
+        // argument of the command before it. The range is not known then, and a count that is not known asks.
+        directoryOf("build", 150);
+
+        for (String command : new String[] {
+                "echo a & del /s /q build",
+                "cmd /c \"echo a & del /s /q build\"",
+                "sleep 1 & rm -rf build"}) {
+            PermissionResult result = guard(100).evaluate("bash", Map.of("command", command, "workdir",
+                    root.toString()));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getPermission()).as(command).isEqualTo(PermissionLevel.ASK);
+        }
+    }
+
+    @Test
     void aCommandTextThatCannotBeReadAsks() {
         // The payload is encoded, so the commands it holds cannot be read by a static check.
         PermissionResult result = guard(100).evaluate("bash", Map.of("command",

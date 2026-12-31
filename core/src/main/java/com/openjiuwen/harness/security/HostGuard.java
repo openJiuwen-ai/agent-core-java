@@ -100,6 +100,31 @@ public final class HostGuard implements PermissionComponent {
     private static final Pattern KILL_WORDS = Pattern.compile("[^\\s|;&]+");
 
     /**
+     * The number of command texts the guard opens at most. A command text inside a command text is opened in
+     * turn; beyond it a text is read as it stands and not opened further.
+     */
+    private static final int MAX_DEPTH = 8;
+
+    /**
+     * The target {@code 0} of a {@code kill}: every process in the group of the caller. Held as a value no
+     * negative process-group number can take, so it is told apart from {@code kill -- -1}.
+     */
+    private static final long CALLERS_PROCESS_GROUP = Long.MIN_VALUE;
+
+    /**
+     * A target of a {@code kill} that the shell fills in at run time, such as {@code $PPID}. Held as a value
+     * no process number and no other special target can take.
+     */
+    private static final long UNREADABLE_TARGET = Long.MAX_VALUE;
+
+    /**
+     * The characters a target can hold that the shell replaces before the command runs. A percent sign is not
+     * one of them: {@code kill %1} names a job of the shell by its number, and a job is a process the shell
+     * started itself.
+     */
+    private static final String EXPANSION_CHARACTERS = "$`";
+
+    /**
      * An option word of {@code kill} that takes no value: a named signal, {@code --} or a short number.
      */
     private static final Pattern OPTION_WORD = Pattern.compile("-[A-Za-z]+|--|-\\d{1,2}");
@@ -167,14 +192,85 @@ public final class HostGuard implements PermissionComponent {
      * Reads the target of every termination command in the text and refuses the call when one of them is in
      * the protected set, names the current process, or is a process listing that was not narrowed down.
      *
+     * <p>The text is read as the shell runs it. A shell started with a command text, such as
+     * {@code sh -c "kill 1"}, is opened and its text is read in turn, down to a bound, because the command
+     * that runs is the one inside. A word inside quotes that stands as an argument of another command, such as
+     * the {@code kill} of {@code echo 'kill 1'}, is not a command and is not read as one.
+     *
      * @param text the command text, with its line continuations joined
      * @return the reason of the refusal, or {@code null} when nothing in the text threatens a protected process
      */
     private String refusedReason(String text) {
+        return refusedReason(text, 0);
+    }
+
+    /**
+     * Reads one command text at the depth it was opened at.
+     *
+     * @param text the command text, with its line continuations joined
+     * @param depth the number of command texts opened so far; the text of the call is at depth {@code 0}
+     * @return the reason of the refusal, or {@code null} when nothing in the text threatens a protected process
+     */
+    private String refusedReason(String text, int depth) {
         String bare = outsideQuotes(text);
+        String reason = reasonIn(bare, text);
+        if (reason != null) {
+            return reason;
+        }
+        if (depth >= MAX_DEPTH) {
+            // A text nested this deep is read as it stands and not opened further; a shell started inside it
+            // is refused by the read below, which cannot tell what the shell would run.
+            return startsUnopenedShell(bare)
+                    ? "the command starts a shell with a command text the guard cannot read"
+                    : null;
+        }
+        ShellAstParseResult parsed = ShellAst.parseShellForPermission(text);
+        if (!"simple".equals(parsed.getKind())) {
+            // The words outside quotes are read without the split, and they settle the text when none of them
+            // starts a shell: a quoted word is then an argument, as in echo "a \" kill 1 b". A shell whose text
+            // cannot be opened is refused, because the command that runs is the one inside it.
+            return startsUnopenedShell(bare)
+                    ? "the command starts a shell with a command text the guard cannot read"
+                    : null;
+        }
+        for (ShellSubcommand subcommand : parsed.getSubcommands()) {
+            List<String> argv = subcommand.getArgv();
+            int start = ShellCommandExpander.commandStart(argv);
+            if (start == ShellCommandExpander.NO_COMMAND) {
+                continue;
+            }
+            ShellCommandExpander.InnerText inner = ShellCommandExpander.innerText(argv, start);
+            if (!inner.readable()) {
+                // A shell that carries a command text the guard cannot open may hold any termination command.
+                return "the command starts a shell with a command text the guard cannot read";
+            }
+            if (inner.text() != null) {
+                reason = refusedReason(inner.text(), depth + 1);
+                if (reason != null) {
+                    return reason;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Reads the targets of the termination commands of one text, and its named targets and listings.
+     *
+     * @param bare the text without its quoted spans
+     * @param text the text as written
+     * @return the reason of the refusal, or {@code null} when nothing in the text threatens a protected process
+     */
+    private String reasonIn(String bare, String text) {
         Set<Long> targets = new LinkedHashSet<>();
         for (String segment : bare.split("[;\\n\\r|&]+")) {
             targets.addAll(posixKillTargets(segment));
+        }
+        // A kill may name its target in quotes, as in kill "1234", and the shell hands the number over as it
+        // is. Such a target is read from the text without its quote characters; the command word is still read
+        // where it stands, so a quoted kill that is an argument of another command is not taken for one.
+        for (String segment : text.split("[;\\n\\r|&]+")) {
+            targets.addAll(posixKillTargets(segment.replace("\"", "").replace("'", "")));
         }
         // The Windows forms take their values in quotes, so the numbers are read from the text without its
         // quote characters; but only when the command word itself stands outside quotes, so a quoted command
@@ -195,6 +291,11 @@ public final class HostGuard implements PermissionComponent {
             return null;
         }
         if (!targets.isEmpty()) {
+            // A target the shell fills in at run time may be any process, this one included.
+            if (targets.contains(UNREADABLE_TARGET)) {
+                return "a target of the command is filled in by the shell, so the guard cannot tell whether it "
+                        + "is the agent process or one it started";
+            }
             // A target that names a whole process group reaches this process whenever it shares the group of
             // the shell, so it is refused without asking for the protected set.
             for (Long target : targets) {
@@ -278,6 +379,28 @@ public final class HostGuard implements PermissionComponent {
     }
 
     /**
+     * Tells whether a text whose words cannot be split still starts, outside quotes, a command that runs a
+     * command text of its own. The words are read as they stand, which is enough to tell a shell from any
+     * other command; the text the shell carries is what could not be read.
+     *
+     * @param bare the text without its quoted spans
+     * @return whether a command outside quotes carries a command text
+     */
+    private static boolean startsUnopenedShell(String bare) {
+        for (String segment : bare.split("[;\\n\\r|&]+")) {
+            List<String> words = new ArrayList<>();
+            for (Matcher matcher = KILL_WORDS.matcher(segment); matcher.find(); ) {
+                words.add(matcher.group());
+            }
+            int command = ShellCommandExpander.commandStart(words);
+            if (command != ShellCommandExpander.NO_COMMAND && ShellCommandExpander.carriesText(words, command)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Reads the process numbers a {@code kill} names, after its options. A target is a positive number; a
      * zero names every process in the group of the caller, a negative number names a process group, and both
      * reach the agent process when it shares the group of the shell. Both are given back as the special
@@ -308,16 +431,19 @@ public final class HostGuard implements PermissionComponent {
                     continue;
                 }
             }
-            boolean negative = word.startsWith("-");
-            String number = negative ? word.substring(1) : word;
+            boolean isNegative = word.startsWith("-");
+            String number = isNegative ? word.substring(1) : word;
             if (number.isEmpty() || !isDigits(number)) {
-                break;
+                // A target the shell fills in at run time, such as $PPID, names a process the guard cannot
+                // tell; it is often the very process that runs the shell. It is read as a target that cannot be
+                // read, and never as the end of the targets.
+                return holdsExpansion(word) ? List.of(UNREADABLE_TARGET) : targets;
             }
             long target = Long.parseLong(number);
             // A negative number names a process group and zero names the group of the caller; neither is a
             // process number, and both can reach this process. Zero is kept apart from the negative numbers
             // so the reason can name it; Long.MIN_VALUE is no process group.
-            if (negative) {
+            if (isNegative) {
                 targets.add(-target);
             } else if (target == 0L) {
                 targets.add(CALLERS_PROCESS_GROUP);
@@ -329,12 +455,6 @@ public final class HostGuard implements PermissionComponent {
     }
 
     /**
-     * The target {@code 0} of a {@code kill}: every process in the group of the caller. Held as a value no
-     * negative process-group number can take, so it is told apart from {@code kill -- -1}.
-     */
-    private static final long CALLERS_PROCESS_GROUP = Long.MIN_VALUE;
-
-    /**
      * Tells whether a target reaches a whole process group rather than one process: {@code 0} and every
      * negative number.
      *
@@ -343,6 +463,22 @@ public final class HostGuard implements PermissionComponent {
      */
     private static boolean isProcessGroupTarget(long target) {
         return target <= 0L;
+    }
+
+    /**
+     * Tells whether a word holds a character the shell replaces before the command runs, so the word as
+     * written is not the word the command gets.
+     *
+     * @param word the word as written
+     * @return whether the word holds an expansion
+     */
+    private static boolean holdsExpansion(String word) {
+        for (int i = 0; i < EXPANSION_CHARACTERS.length(); i++) {
+            if (word.indexOf(EXPANSION_CHARACTERS.charAt(i)) >= 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

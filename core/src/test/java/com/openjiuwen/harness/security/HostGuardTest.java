@@ -374,6 +374,109 @@ class HostGuardTest {
     }
 
     @Test
+    void aKillInsideTheCommandTextOfAShellIsRefused() {
+        // The command that runs is the one inside the shell, not the shell itself.
+        for (String command : new String[] {
+                "sh -c \"kill " + SELF + "\"",
+                "bash -c 'kill " + SELF + "'",
+                "sh -lc \"kill " + SELF + "\"",
+                "bash -o pipefail -c \"kill " + SELF + "\"",
+                "sudo sh -c \"kill " + SELF + "\"",
+                "env FOO=1 bash -c \"kill " + SELF + "\"",
+                "eval \"kill " + SELF + "\"",
+                "eval 'kill " + SELF + "' extra",
+                "cmd /c \"taskkill /pid " + SELF + "\"",
+                "cmd /k \"taskkill /pid " + SELF + "\"",
+                "cmd /C \"taskkill /pid " + SELF + "\"",
+                "cmd.exe /c \"taskkill /pid " + SELF + "\"",
+                "cmd /c taskkill /pid " + SELF,
+                "cmd /c \"echo a & taskkill /pid " + SELF + "\"",
+                "sh -c \"echo a & kill " + SELF + "\"",
+                "powershell -Command \"Stop-Process -Id " + SELF + "\"",
+                "powershell -c \"Stop-Process -Id " + SELF + "\"",
+                "powershell -NoProfile -Command \"Stop-Process -Id " + SELF + "\"",
+                "sh -c \"bash -c 'kill " + SELF + "'\""}) {
+            PermissionResult result = guard().evaluate("bash", Map.of("command", command));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getPermission()).as(command).isEqualTo(PermissionLevel.DENY);
+            assertThat(result.getReason()).as(command).contains(String.valueOf(SELF));
+        }
+    }
+
+    @Test
+    void aNamedTargetInsideTheCommandTextOfAShellIsRefused() {
+        for (String command : new String[] {
+                "sh -c \"pkill java\"",
+                "bash -c \"killall java\"",
+                "cmd /c \"taskkill /im java.exe\"",
+                "powershell -Command \"Stop-Process -Name java\"",
+                "eval \"pkill java\""}) {
+            PermissionResult result = guard().evaluate("bash", Map.of("command", command));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getReason()).as(command).contains("java");
+        }
+    }
+
+    @Test
+    void aTargetInQuotesIsReadAsATarget() {
+        // The shell hands the quoted number to kill as it is, so the quotes hide nothing.
+        for (String command : new String[] {
+                "kill \"" + SELF + "\"",
+                "kill '" + SELF + "'",
+                "kill -9 '" + SELF + "'"}) {
+            PermissionResult result = guard().evaluate("bash", Map.of("command", command));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getReason()).as(command).contains(String.valueOf(SELF));
+        }
+    }
+
+    @Test
+    void aTargetTheShellFillsInIsRefusedBecauseItCannotBeRead() {
+        // $PPID is the process that runs the shell, and the shell runs inside the agent.
+        for (String command : new String[] {
+                "kill $PPID",
+                "kill \"$PPID\"",
+                "kill '$PPID'",
+                "sh -c \"kill $PPID\"",
+                "kill `cat pid`"}) {
+            PermissionResult result = guard().evaluate("bash", Map.of("command", command));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getPermission()).as(command).isEqualTo(PermissionLevel.DENY);
+            assertThat(result.getReason()).as(command).contains("filled in by the shell");
+        }
+    }
+
+    @Test
+    void aShellWhoseTextCannotBeReadIsRefused() {
+        for (String command : new String[] {
+                "powershell -EncodedCommand UABDAGwAYQB0AGgA",
+                "sh -c",
+                "cmd /c"}) {
+            PermissionResult result = guard().evaluate("bash", Map.of("command", command));
+
+            assertThat(result).as(command).isNotNull();
+            assertThat(result.getPermission()).as(command).isEqualTo(PermissionLevel.DENY);
+        }
+    }
+
+    @Test
+    void aKillWordThatIsAnArgumentOfAnotherCommandIsNotReadInsideTheShellOfAnother() {
+        // The word is quoted and stands as an argument of echo, inside a text that cannot be split; it is not
+        // a command.
+        for (String command : new String[] {
+                "echo \"before \\\" kill " + SELF + " after\"",
+                "echo 'sh -c \"kill " + SELF + "\"'",
+                "echo \"kill " + SELF + "\"",
+                "grep kill " + SELF + " notes.txt"}) {
+            assertThat(guard().evaluate("bash", Map.of("command", command))).as(command).isNull();
+        }
+    }
+
+    @Test
     void aProcessStartedByThisProcessIsInTheTree() throws Exception {
         // A process that stays alive until the test ends it: java -version exits at once, and the tree is read
         // after the read of the process, so a short-lived child is gone before the guard can see it.

@@ -46,6 +46,19 @@ import java.util.Set;
  */
 public final class DeletionCountGuard implements PermissionComponent {
     /**
+     * The count of one call: the total and the top-level targets it was counted over.
+     */
+    record CountResult(long total, List<Path> paths) {
+    }
+
+    /**
+     * Signals that the range of a deletion could not be determined.
+     */
+    static final class RangeUnknown extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /**
      * The rule of every answer this guard gives.
      */
     public static final String RULE = "del_guard:batch_delete";
@@ -69,9 +82,10 @@ public final class DeletionCountGuard implements PermissionComponent {
             "rm", "rmdir", "unlink", "del", "erase", "rd", "remove-item", "ri");
 
     /**
-     * The deletion commands of cmd, whose options start with a slash.
+     * The deletion commands of cmd, whose options start with a slash. {@code rmdir} is the long form of
+     * {@code rd}, and {@code del} of {@code erase}; each pair takes the options of the other.
      */
-    private static final Set<String> CMD_DELETE_COMMANDS = Set.of("del", "erase", "rd");
+    private static final Set<String> CMD_DELETE_COMMANDS = Set.of("del", "erase", "rd", "rmdir");
 
     /**
      * The predicates of {@code find} whose effect on the count the guard understands. An expression that names
@@ -96,6 +110,12 @@ public final class DeletionCountGuard implements PermissionComponent {
     private static final String ARG_WORKDIR = "workdir";
     private static final String FIND = "find";
     private static final String FIND_DELETE = "-delete";
+
+    /**
+     * The operator that runs a command in the background and starts the next one after it. It separates two
+     * commands the way a semicolon does.
+     */
+    private static final String BACKGROUND_OPERATOR = "&";
 
     private final Path workspaceRoot;
     private final int threshold;
@@ -215,6 +235,12 @@ public final class DeletionCountGuard implements PermissionComponent {
         }
         for (ShellSubcommand subcommand : parsed.getSubcommands()) {
             List<String> argv = subcommand.getArgv();
+            // A single ampersand that stands as a word of its own separates two commands. When the split leaves
+            // it inside one command, the commands it separates were not told apart, and a deletion among them
+            // would be read as an argument of the first one. The range is not known then.
+            if (argv.subList(1, argv.size()).contains(BACKGROUND_OPERATOR)) {
+                throw new RangeUnknown();
+            }
             int start = ShellCommandExpander.commandStart(argv);
             if (start == ShellCommandExpander.NO_COMMAND) {
                 continue;
@@ -258,14 +284,14 @@ public final class DeletionCountGuard implements PermissionComponent {
         // The recursive flag does not change what is counted: a directory counts by everything inside it, because
         // a directory that is removed without the flag is empty and counts nothing either way.
         List<String> operands = new ArrayList<>();
-        boolean optionsEnded = false;
+        boolean hasOptionsEnded = false;
         for (String arg : rest) {
-            if (!optionsEnded && "--".equals(arg)) {
+            if (!hasOptionsEnded && "--".equals(arg)) {
                 // What follows ends the options, so a target that starts with a dash can be named.
-                optionsEnded = true;
+                hasOptionsEnded = true;
                 continue;
             }
-            if (!optionsEnded && isOption(arg, verb)) {
+            if (!hasOptionsEnded && isOption(arg, verb)) {
                 continue;
             }
             operands.add(arg);
@@ -309,11 +335,11 @@ public final class DeletionCountGuard implements PermissionComponent {
      */
     private static List<Path> findTargets(List<String> args, Path workdir) throws RangeUnknown {
         List<Path> roots = new ArrayList<>();
-        boolean expressionStarted = false;
+        boolean hasExpressionStarted = false;
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
-            if (expressionStarted || arg.startsWith("-") || arg.equals("!") || arg.equals("(")) {
-                expressionStarted = true;
+            if (hasExpressionStarted || arg.startsWith("-") || arg.equals("!") || arg.equals("(")) {
+                hasExpressionStarted = true;
                 if (!FIND_KNOWN_OPTIONS.contains(arg)) {
                     throw new RangeUnknown();
                 }
@@ -401,16 +427,4 @@ public final class DeletionCountGuard implements PermissionComponent {
         return name.toLowerCase(Locale.ROOT).replaceAll("\\.exe$", "");
     }
 
-    /**
-     * The count of one call: the total and the top-level targets it was counted over.
-     */
-    record CountResult(long total, List<Path> paths) {
-    }
-
-    /**
-     * Signals that the range of a deletion could not be determined.
-     */
-    static final class RangeUnknown extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-    }
 }

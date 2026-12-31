@@ -128,6 +128,48 @@ class ShellCommandExpanderTest {
         assertThat(innerText("bash -c").readable()).isFalse();
         // An encoded payload is a command text this read cannot open.
         assertThat(innerText("powershell -EncodedCommand cgBlAG0A").readable()).isFalse();
+        // The option names a text, but no word follows it.
+        assertThat(innerText("cmd /c").readable()).isFalse();
+    }
+
+    @Test
+    void evalGivesItsArgumentsAsOneCommandText() {
+        // The shell joins the arguments of eval before it parses them again.
+        assertThat(innerText("eval \"rm -rf build\"").text()).isEqualTo("rm -rf build");
+        assertThat(innerText("eval rm -rf build").text()).isEqualTo("rm -rf build");
+        assertThat(innerText("eval \"rm\" -rf build").text()).isEqualTo("rm -rf build");
+        assertThat(innerText("sudo eval \"rm a\"").text()).isEqualTo("rm a");
+        // eval on its own runs an empty text, which removes nothing.
+        assertThat(innerText("eval").shell()).isFalse();
+    }
+
+    @Test
+    void cmdGivesTheWordsAfterItsCommandOptionAsOneCommandText() {
+        // cmd runs the whole command line that follows /c, separators included.
+        assertThat(innerText("cmd /c \"del /s /q build\"").text()).isEqualTo("del /s /q build");
+        assertThat(innerText("cmd /c del /s /q build").text()).isEqualTo("del /s /q build");
+        assertThat(innerText("cmd /c \"echo a & del /q b\"").text()).isEqualTo("echo a & del /q b");
+        assertThat(innerText("cmd /k \"del /q a\"").text()).isEqualTo("del /q a");
+        assertThat(innerText("cmd /C \"del /q a\"").text()).isEqualTo("del /q a");
+        assertThat(innerText("cmd.exe /c \"del /q a\"").text()).isEqualTo("del /q a");
+        assertThat(innerText("cmd /q /c \"del /q a\"").text()).isEqualTo("del /q a");
+    }
+
+    @Test
+    void cmdWithoutACommandOptionCarriesNoText() {
+        assertThat(innerText("cmd").shell()).isFalse();
+        assertThat(innerText("cmd /q").shell()).isFalse();
+    }
+
+    @Test
+    void aCommandThatRunsACommandTextOfItsOwnIsToldApartFromTheOthers() {
+        assertThat(carriesText("sh -c \"rm a\"")).isTrue();
+        assertThat(carriesText("eval \"rm a\"")).isTrue();
+        assertThat(carriesText("cmd /c \"del a\"")).isTrue();
+        assertThat(carriesText("powershell -Command \"Remove-Item a\"")).isTrue();
+        assertThat(carriesText("sudo bash -c \"rm a\"")).isTrue();
+        assertThat(carriesText("echo \"sh -c \\\"rm a\\\"\"")).isFalse();
+        assertThat(carriesText("rm -rf build")).isFalse();
     }
 
     private int commandStart(String command) {
@@ -139,6 +181,13 @@ class ShellCommandExpanderTest {
         int start = ShellCommandExpander.commandStart(words);
         assertThat(start).as(command).isNotEqualTo(ShellCommandExpander.NO_COMMAND);
         return ShellCommandExpander.innerText(words, start);
+    }
+
+    private boolean carriesText(String command) {
+        List<String> words = wordsOf(command);
+        int start = ShellCommandExpander.commandStart(words);
+        assertThat(start).as(command).isNotEqualTo(ShellCommandExpander.NO_COMMAND);
+        return ShellCommandExpander.carriesText(words, start);
     }
 
     private List<String> wordsOf(String command) {
