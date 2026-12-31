@@ -110,6 +110,31 @@ class StdioClientTest {
     }
 
     @Test
+    void connectClosesRetrySessionWhenInitializationFails() throws Exception {
+        AtomicInteger opens = new AtomicInteger();
+        FakeProcess process = new FakeProcess(true, true);
+        StdioClient.JsonRpcProcessSession retry = new StdioClient.JsonRpcProcessSession(process);
+        try {
+            StdioClient client = new StdioClient(config(Map.of()), parameters -> {
+                if (opens.incrementAndGet() == 1) {
+                    throw new IOException("open failed");
+                }
+                return retry;
+            });
+
+            assertFalse(client.connect(1, McpServerConfig.NO_TIMEOUT));
+            assertEquals(2, opens.get());
+            assertFalse(process.isAlive());
+            assertFalse(retry.stderrDrainAlive());
+            RuntimeException error = assertThrows(RuntimeException.class,
+                    () -> client.listTools(McpServerConfig.NO_TIMEOUT));
+            assertEquals("Not connected to Stdio server", error.getMessage());
+        } finally {
+            retry.close(McpServerConfig.NO_TIMEOUT);
+        }
+    }
+
+    @Test
     void operationsRequireConnectedSession() throws Exception {
         StdioClient client = new StdioClient(config(Map.of()),
                 parameters -> new FakeSession());

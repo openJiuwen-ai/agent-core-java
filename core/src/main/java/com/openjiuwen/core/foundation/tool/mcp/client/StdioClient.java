@@ -95,8 +95,8 @@ public class StdioClient implements McpClient {
         try {
             StdioServerParameters serverParameters = buildServerParameters();
             session = sessionFactory.open(serverParameters);
-            session.initialize(timeout);
             disconnected = false;
+            session.initialize(timeout);
             Loggers.TOOL.info("Stdio client connected successfully");
             return ConnectAttempt.SUCCESS;
         } catch (InterruptedException interrupted) {
