@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 
 /**
  * Iterator implementing the lazy streaming first-segment retry window. The
@@ -142,8 +143,13 @@ public final class FirstSegmentRetryIterator<T extends Object> implements Iterat
 
     private boolean reopen() {
         try {
-            current = retrier.openStream(context, attempt, listener);
+            current = retrier.openStream(context, this::openUnlessClosed, listener);
             return true;
+        } catch (CancellationException cancelled) {
+            if (isClosed) {
+                return false;
+            }
+            throw cancelled;
         } catch (IOException ioFailure) {
             BaseError classified = classifyReopenFailure(ioFailure);
             current.onWindowFailure(classified);
@@ -154,6 +160,14 @@ public final class FirstSegmentRetryIterator<T extends Object> implements Iterat
             pendingFailure = failure;
             return false;
         }
+    }
+
+    private ModelCallRetrier.StreamHandle<T> openUnlessClosed() throws IOException, InterruptedException {
+        // The retrier may back off more than once while reopening the stream.
+        if (isClosed) {
+            throw ModelCallRetrier.cancellation("model stream closed during retry");
+        }
+        return attempt.open();
     }
 
     private BaseError classifyReopenFailure(IOException ioFailure) {
