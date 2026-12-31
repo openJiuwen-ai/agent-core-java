@@ -14,6 +14,7 @@ import com.openjiuwen.core.foundation.llm.multimodal.MaterialAccessContext;
 import com.openjiuwen.core.foundation.llm.multimodal.MultimodalErrorReasons;
 import com.openjiuwen.core.foundation.llm.multimodal.ResolvedImage;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -39,8 +40,13 @@ class LocalImageMaterialProviderTest {
     private static final byte[] JPEG_HEADER = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1, 2};
     private static final byte[] NOT_IMAGE_BYTES = "just some text".getBytes(StandardCharsets.UTF_8);
 
-    @TempDir
-    Path tempDir;
+    private Path tempDir;
+
+    @BeforeEach
+    void setUp(@TempDir Path directory) throws IOException {
+        // MaterialAccessContext expects canonical roots, including the on-disk directory case on Windows.
+        tempDir = directory.toFile().getCanonicalFile().toPath();
+    }
 
     @Test
     void resolve_rawSource_judgesMimeFromBytesOverDeclaration() {
