@@ -4,6 +4,8 @@
 
 package com.openjiuwen.extensions.tracerotel;
 
+import com.openjiuwen.core.common.utils.TextTruncate;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -28,7 +30,7 @@ public final class RedactionUtils {
     }
 
     /**
-     * Hard-cap string length and signal truncation.
+     * Limit the prefix in UTF-16 units without splitting a surrogate pair, then mark truncation.
      *
      * @param value     the value to truncate
      * @param maxLength max length; {@code <= 0} means no truncation (return original)
@@ -38,7 +40,7 @@ public final class RedactionUtils {
         if (maxLength <= 0 || value == null || value.length() <= maxLength) {
             return value;
         }
-        return value.substring(0, maxLength) + TRUNCATED_SUFFIX;
+        return TextTruncate.safePrefix(value, maxLength) + TRUNCATED_SUFFIX;
     }
 
     /**

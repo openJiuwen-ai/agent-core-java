@@ -42,6 +42,14 @@ class RedactionUtilsTest {
         }
 
         @Test
+        @DisplayName("truncation preserves complete surrogate pairs within the limit")
+        void testSurrogatePairAtBoundary() {
+            String value = "a💡b";
+            assertThat(RedactionUtils.truncate(value, 2)).isEqualTo("a...<truncated>");
+            assertThat(RedactionUtils.truncate(value, 3)).isEqualTo("a💡...<truncated>");
+        }
+
+        @Test
         @DisplayName("exact length not truncated")
         void testExactLengthNotTruncated() {
             assertThat(RedactionUtils.truncate("abcde", 5)).isEqualTo("abcde");
@@ -101,6 +109,14 @@ class RedactionUtilsTest {
             OtelTracerConfig config = OtelTracerConfig.builder().isRedactionEnabled(true).build();
             String result = RedactionUtils.redact("hello world", config);
             assertThat(result).startsWith("sha256:");
+        }
+
+        @Test
+        @DisplayName("a prompt starting with a pair too large for the limit keeps only the suffix")
+        void testPromptWithOneUnitLimit() {
+            OtelTracerConfig config = OtelTracerConfig.builder()
+                    .shouldRedactPrompts(false).maxAttrLength(1).build();
+            assertThat(RedactionUtils.redact("💡x", config, "prompts")).isEqualTo("...<truncated>");
         }
 
         @Test
