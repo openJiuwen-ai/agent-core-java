@@ -106,7 +106,7 @@ class RemoteSkillUtilTest {
 
     @Test
     void uploadSkillFromGithubWritesBytesViaSysOperationFs() throws Exception {
-        Path workspace = Files.createDirectories(tempDir.resolve("workspace"));
+        Path workspace = Files.createDirectories(tempDir.resolve("workspace")).toRealPath();
         RecordingFsOperation fs = new RecordingFsOperation();
         StubTransport transport = new StubTransport()
                 .respond(COMMIT_URL, 200, "{\"sha\":\"" + COMMIT + "\"}")
@@ -182,7 +182,7 @@ class RemoteSkillUtilTest {
         transport.respond(docUrl, 200, "wrong bytes");
         assertThatThrownBy(() -> repo.refreshAsync().toCompletableFuture().join())
                 .hasRootCauseMessage("GitHubSkillRepository failed during download: Git blob integrity mismatch");
-        try (var batches = Files.list(tempDir)) {
+        try (var batches = Files.list(tempDir.toRealPath())) {
             assertThat(batches.toList()).containsExactly(v1.scanRoot().getParent());
         }
         transport.respond(rootUrl, 200, "{\"truncated\":true,\"tree\":[]}");

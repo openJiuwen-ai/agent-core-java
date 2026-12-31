@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -57,9 +58,9 @@ class TieredWorkspaceManagerTest {
     }
 
     @Test
-    void testResolveDefault_noTenant() {
+    void testResolveDefault_noTenant() throws IOException {
         WorkspaceResolution result = manager.resolveDefault(WorkspaceType.WORKSPACE);
-        assertThat(result.getLocalPath()).isEqualTo(baseDir.toAbsolutePath().normalize());
+        assertThat(result.getLocalPath()).isEqualTo(baseDir.toRealPath());
     }
 
     @Test
