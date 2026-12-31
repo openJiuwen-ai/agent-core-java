@@ -420,6 +420,7 @@ public final class OtelSpanContext {
             }
             TEAM_SPAN.remove();
             TEAM_NAME.remove();
+            SESSION_ID.remove();
         } else {
             LOG.warn("otel: finalizeTrace - NO team span for team={}", teamName);
         }
