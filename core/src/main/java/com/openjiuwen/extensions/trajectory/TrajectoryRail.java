@@ -300,22 +300,11 @@ public final class TrajectoryRail extends DeepAgentRail {
                     GenAiMessages.serializeOutput(assistantMessage));
             UsageMetadata usage = assistantMessage.getUsageMetadata();
             if (usage != null) {
-                if (usage.getInputTokens() > 0) {
-                    span.setAttribute(TrajectorySemConv.GEN_AI_USAGE_INPUT_TOKENS,
-                            usage.getInputTokens());
-                }
-                if (usage.getOutputTokens() > 0) {
-                    span.setAttribute(TrajectorySemConv.GEN_AI_USAGE_OUTPUT_TOKENS,
-                            usage.getOutputTokens());
-                }
-                if (usage.getTotalTokens() > 0) {
-                    span.setAttribute(TrajectorySemConv.GEN_AI_USAGE_TOTAL_TOKENS,
-                            usage.getTotalTokens());
-                }
-                if (usage.getCacheTokens() > 0) {
-                    span.setAttribute(TrajectorySemConv.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
-                            usage.getCacheTokens());
-                }
+                setTokenCount(span, TrajectorySemConv.GEN_AI_USAGE_INPUT_TOKENS, usage.getInputTokensOrNull());
+                setTokenCount(span, TrajectorySemConv.GEN_AI_USAGE_OUTPUT_TOKENS, usage.getOutputTokensOrNull());
+                setTokenCount(span, TrajectorySemConv.GEN_AI_USAGE_TOTAL_TOKENS, usage.getTotalTokensOrNull());
+                setTokenCount(span, TrajectorySemConv.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+                        usage.getCacheTokensOrNull());
             }
             if (assistantMessage.getFinishReason() != null) {
                 span.setAttribute(TrajectorySemConv.GEN_AI_RESPONSE_FINISH_REASONS,
@@ -327,6 +316,12 @@ public final class TrajectoryRail extends DeepAgentRail {
         if (response != null) {
             span.setAttribute(TrajectorySemConv.GEN_AI_OUTPUT_MESSAGES,
                     GenAiMessages.serializeOutput(response));
+        }
+    }
+
+    private static void setTokenCount(Span span, String key, Integer count) {
+        if (count != null && count >= 0) {
+            span.setAttribute(key, count.longValue());
         }
     }
 
