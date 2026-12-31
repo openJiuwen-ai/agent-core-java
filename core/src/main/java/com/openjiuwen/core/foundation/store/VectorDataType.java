@@ -4,6 +4,8 @@
 
 package com.openjiuwen.core.foundation.store;
 
+import java.util.Locale;
+
 /**
  * Mirrors Python's {@code VectorDataType} in
  * {@code openjiuwen/core/foundation/store/base_vector_store.py}.
@@ -22,6 +24,6 @@ public enum VectorDataType {
     ARRAY;
 
     public static VectorDataType fromValue(String value) {
-        return value == null ? VARCHAR : VectorDataType.valueOf(value.toUpperCase());
+        return value == null ? VARCHAR : VectorDataType.valueOf(value.toUpperCase(Locale.ROOT));
     }
 }
