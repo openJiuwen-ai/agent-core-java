@@ -102,6 +102,30 @@ class BashToolTest {
     }
 
     @Test
+    void testProhibitedCommandIsRefusedByTheTool() throws Exception {
+        ToolOutput result = invoke(new BashTool(), command("sudo id"));
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getError()).isEqualTo("privilege escalation commands are disabled");
+    }
+
+    @Test
+    void testProhibitedCommandWrappedInAnotherCommandIsRefused() throws Exception {
+        ToolOutput result = invoke(new BashTool(), command("bash -c \"sudo id\""));
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getError()).isEqualTo("privilege escalation commands are disabled");
+    }
+
+    @Test
+    void testProhibitedCommandIsRefusedBeforeTheInjectionCheck() throws Exception {
+        ToolOutput result = invoke(new BashTool(), command("echo $(sudo id)"));
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getError()).isEqualTo("privilege escalation commands are disabled");
+    }
+
+    @Test
     void testWorkdirNonexistentDirFails() throws Exception {
         ToolOutput result = invoke(new BashTool(), Map.of(
                 "command", "echo hi",
@@ -110,6 +134,58 @@ class BashToolTest {
 
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getError()).contains("workdir does not exist");
+    }
+
+    @Test
+    void testCommandWithoutWorkdirRunsInTheDefaultWorkdir() throws Exception {
+        // The tool body runs on a shared worker thread, whose current directory is not the workspace of the
+        // agent. The workspace is therefore handed to the tool, and a call that names no directory runs there.
+        Path workspace = Files.createDirectories(tempDir.resolve("workspace"));
+        BashTool tool = new BashTool(null, PermissionMode.AUTO, null, workspace.toString());
+
+        ToolOutput result = invoke(tool, command("echo x > " + relativeFile("written.txt")));
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(Files.exists(workspace.resolve("written.txt"))).isTrue();
+    }
+
+    @Test
+    void testWorkdirOfTheCallWinsOverTheDefaultWorkdir() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("workspace"));
+        Path other = Files.createDirectories(tempDir.resolve("other"));
+        BashTool tool = new BashTool(null, PermissionMode.AUTO, null, workspace.toString());
+
+        ToolOutput result = invoke(tool, Map.of(
+                "command", "echo x > " + relativeFile("written.txt"),
+                "workdir", other.toString()
+        ));
+
+        assertThat(result.isSuccess()).as(result.getError()).isTrue();
+        assertThat(Files.exists(other.resolve("written.txt"))).isTrue();
+        assertThat(Files.exists(workspace.resolve("written.txt"))).isFalse();
+    }
+
+    @Test
+    void testBlankDefaultWorkdirKeepsTheCurrentDirectoryOfTheThread() throws Exception {
+        Path current = Path.of(com.openjiuwen.core.sysop.Cwd.getCwd()).toAbsolutePath().normalize();
+        String name = "bash-tool-default-workdir-" + System.nanoTime() + ".txt";
+        try {
+            for (String blank : java.util.Arrays.asList(null, "", "   ")) {
+                BashTool tool = new BashTool(null, PermissionMode.AUTO, null, blank);
+
+                ToolOutput result = invoke(tool, command("echo x > " + relativeFile(name)));
+
+                assertThat(result.isSuccess()).as(result.getError()).isTrue();
+                assertThat(Files.exists(current.resolve(name))).as("default workdir %s", blank).isTrue();
+                Files.deleteIfExists(current.resolve(name));
+            }
+        } finally {
+            Files.deleteIfExists(current.resolve(name));
+        }
+    }
+
+    private static String relativeFile(String name) {
+        return isWindows() ? name : "./" + name;
     }
 
     @Test
@@ -161,7 +237,8 @@ class BashToolTest {
 
     @Test
     void testDenyPatterns() throws Exception {
-        ToolOutput result = invoke(new BashTool(PermissionMode.AUTO, List.of("\\bsudo\\b"), null), command("sudo echo hi"));
+        ToolOutput result = invoke(new BashTool(PermissionMode.AUTO, List.of("\\bcurl\\b"), null),
+                command("curl https://example.com"));
 
         assertThat(result.isSuccess()).isFalse();
         assertThat(result.getError()).containsIgnoringCase("denied");

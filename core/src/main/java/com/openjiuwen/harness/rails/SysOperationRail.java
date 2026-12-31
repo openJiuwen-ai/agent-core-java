@@ -101,9 +101,13 @@ public class SysOperationRail extends DeepAgentRail {
                 "list_files", "ListDirTool", agentId);
         addTool(new FilesystemTools.GrepTool(workspaceRoot, sandboxTarget), "grep", "GrepTool", agentId);
         SysOperation operation = typedSysOperation();
-        addTool(new BashTool(operation, PermissionMode.AUTO, sandboxTarget), "bash", "BashTool", agentId);
+        // The tool bodies run on shared worker threads, where the current directory is not the one of the
+        // agent, so the workspace is handed to them instead of being looked up when a command runs.
+        addTool(new BashTool(operation, PermissionMode.AUTO, sandboxTarget, workspaceRoot), "bash", "BashTool",
+                agentId);
         if (isWindows()) {
-            addTool(new PowerShellTool(operation, sandboxTarget), "powershell", "PowerShellTool", agentId);
+            addTool(new PowerShellTool(operation, sandboxTarget, workspaceRoot), "powershell", "PowerShellTool",
+                    agentId);
         }
         if (withCodeTool && !readOnly) {
             addTool(new CodeTool(operation == null ? null : operationBackedCodeExecutor(operation)),

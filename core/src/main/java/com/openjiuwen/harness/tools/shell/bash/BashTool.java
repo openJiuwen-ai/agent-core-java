@@ -44,6 +44,12 @@ public class BashTool extends AbstractHarnessTool {
     private final List<String> commandAllowlist;
 
     /**
+     * Directory a command runs in when the call names none. Empty means the current directory of the thread,
+     * which is what a tool built without a workspace has always done.
+     */
+    private String defaultWorkdir = "";
+
+    /**
      * Executes commands through the active skill sandbox when available.
      *
      * @param operation operation used to read persisted local output
@@ -52,7 +58,27 @@ public class BashTool extends AbstractHarnessTool {
      */
     public BashTool(SysOperation operation, PermissionMode mode, java.util.function.Supplier<SysOperation> target) {
         this(operation, mode);
-        this.skillSandbox = target;
+        this.skillSandbox = target == null ? () -> null : target;
+    }
+
+    /**
+     * Executes commands through the active skill sandbox when available, and in the given directory when the
+     * call names none.
+     *
+     * <p>The tool body runs on a shared worker thread, so the directory cannot be read from the thread that
+     * built the agent: the caller passes the workspace of the agent instead.</p>
+     *
+     * @param operation operation used to read persisted local output
+     * @param mode command permission mode
+     * @param target supplies the authorized sandbox operation when configured
+     * @param defaultWorkdir directory used when the call has no {@code workdir}; null or blank keeps the
+     *        current directory of the thread
+     * @since 0.1.19
+     */
+    public BashTool(SysOperation operation, PermissionMode mode, java.util.function.Supplier<SysOperation> target,
+            String defaultWorkdir) {
+        this(operation, mode, target);
+        this.defaultWorkdir = defaultWorkdir == null ? "" : defaultWorkdir.trim();
     }
 
     public BashTool() {
@@ -100,6 +126,14 @@ public class BashTool extends AbstractHarnessTool {
             return ToolOutput.failure("command cannot be empty");
         }
 
+        // The hard refusal is asked first and whatever the permission policy says, so a command that has no
+        // legitimate use is refused even when the policy is off. It is asked before the injection check so that
+        // a command wrapped in another one is refused for what it holds, not for the wrapping alone.
+        String prohibited = CommandGuard.prohibitedReason(command);
+        if (!prohibited.isEmpty()) {
+            return ToolOutput.failure(prohibited);
+        }
+
         BashSecurity.SecurityCheck securityCheck = BashSecurity.checkInjection(command);
         if (securityCheck.isBlocked()) {
             return ToolOutput.failure(securityCheck.getReason());
@@ -133,7 +167,8 @@ public class BashTool extends AbstractHarnessTool {
 
     private ToolOutput executeInWorkspace(BashInputs parsed) {
         String command = parsed.command();
-        String cwd = parsed.workdir().isBlank() ? Cwd.getCwd() : parsed.workdir();
+        String cwd = !parsed.workdir().isBlank() ? parsed.workdir()
+                : !defaultWorkdir.isBlank() ? defaultWorkdir : Cwd.getCwd();
         if (!cwd.isBlank() && !new File(cwd).isDirectory()) {
             return ToolOutput.failure("workdir does not exist: " + cwd);
         }

@@ -683,11 +683,14 @@ public class SkillUseRail extends DeepAgentRail {
             return;
         }
         java.util.function.Supplier<SysOperation> sandboxTarget = this::resolveSandboxTarget;
-        registerOwnedTool(agent, new FilesystemTools.ReadFileTool(resolveWorkspaceRoot(agent), true, sandboxTarget));
+        String workspaceRoot = resolveWorkspaceRoot(agent);
+        registerOwnedTool(agent, new FilesystemTools.ReadFileTool(workspaceRoot, true, sandboxTarget));
         registerOwnedTool(agent, new CodeTool(null));
         Object operation = getSysOperation();
+        // The tool body runs on a shared worker thread, where the current directory is not the one of the
+        // agent, so the workspace is handed to it instead of being looked up when a command runs.
         registerOwnedTool(agent, new BashTool(operation instanceof SysOperation sysOperation ? sysOperation : null,
-                PermissionMode.AUTO, sandboxTarget));
+                PermissionMode.AUTO, sandboxTarget, workspaceRoot));
     }
 
     private SysOperation resolveSandboxTarget() {
