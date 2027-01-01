@@ -92,6 +92,39 @@ class MessageChunkTest {
     }
 
     @Test
+    void lateToolNameWithDifferentIdStartsANewCall() {
+        AssistantMessageChunk pending = toolFragment("first", "", "{");
+        AssistantMessageChunk other = toolFragment("second", "lookup", "{}");
+        AssistantMessageChunk completion = toolFragment("first", "summarize", "}");
+
+        List<ToolCall> calls = pending.merge(other).merge(completion).getToolCalls();
+
+        assertEquals(2, calls.size());
+        assertEquals("first", calls.get(0).getId());
+        assertEquals("summarize", calls.get(0).getName());
+        assertEquals("{}", calls.get(0).getArguments());
+        assertEquals("second", calls.get(1).getId());
+        assertEquals("lookup", calls.get(1).getName());
+        assertEquals("{}", calls.get(1).getArguments());
+    }
+
+    @Test
+    void lateToolNameStillCompletesAnAnonymousCall() {
+        AssistantMessageChunk pending = toolFragment("", "", "{");
+        List<ToolCall> calls = pending.merge(toolFragment("first", "lookup", "}")).getToolCalls();
+
+        assertEquals(1, calls.size());
+        assertEquals("first", calls.get(0).getId());
+        assertEquals("lookup", calls.get(0).getName());
+        assertEquals("{}", calls.get(0).getArguments());
+    }
+
+    private static AssistantMessageChunk toolFragment(String id, String name, String arguments) {
+        ToolCall call = ToolCall.builder().type("function").id(id).name(name).arguments(arguments).build();
+        return AssistantMessageChunk.builder().role("assistant").toolCalls(List.of(call)).build();
+    }
+
+    @Test
     void assistantChunkMergeKeepsParallelCallsWithDistinctIndexesSeparate() {
         // Parallel tool calls whose fragments carry distinct indexes but no id
         // must not be merged into each other (issue: previous fallback merged

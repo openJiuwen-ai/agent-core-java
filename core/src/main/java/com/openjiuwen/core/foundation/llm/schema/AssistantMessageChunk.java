@@ -172,7 +172,9 @@ public class AssistantMessageChunk extends AssistantMessage {
                 // Late-arriving name on a single anonymous bucket entry.
                 if (hasOwnName(incoming) && bucket.size() == 1) {
                     ToolCall only = lastValue(bucket);
-                    if (!hasOwnName(only) && !hasConflictingIndexes(only, incoming)) {
+                    // Matching IDs were handled above. A missing name alone cannot join distinct IDs.
+                    if (!hasOwnName(only) && !hasConflictingIndexes(only, incoming)
+                            && (missingId(only) || missingId(incoming))) {
                         appendFragment(only, incoming);
                         continue;
                     }
