@@ -127,6 +127,17 @@ class OffloadMarkerUtilsTest {
     }
 
     @Test
+    void markerAppendixPreservesBackendTypesWithoutRepeatingHandlesOrPaths() {
+        String appendix = OffloadMarkerUtils.markerAppendix(List.of(
+                () -> MARKER_WITH_PATH + " " + MARKER_NO_PATH,
+                () -> MARKER_NO_PATH));
+
+        assertThat(appendix).isEqualTo("\n[OFFLOAD MARKERS]\n"
+                + "[[OFFLOAD: handle=" + HANDLE_A + ", type=filesystem]]\n"
+                + MARKER_NO_PATH + "\n");
+    }
+
+    @Test
     void markerAppendixIsEmptyWhenNoMarkers() {
         assertThat(OffloadMarkerUtils.markerAppendix(
                 List.of(OffloadMarkerUtils.asLike(userMessage("plain")).orElse(null)))).isEmpty();
