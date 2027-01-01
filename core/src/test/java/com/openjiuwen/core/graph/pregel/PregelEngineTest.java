@@ -36,6 +36,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PregelEngineTest {
 
     @Test
+    void resumeWithMaximumRecursionLimitRetriesFailedWorker() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        PregelNode start = new PregelNode(PregelConstants.START, ignored -> null,
+                List.of(source -> List.of(new TriggerMessage(source, "worker"))));
+        PregelNode worker = new PregelNode("worker", ignored -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new IllegalStateException("retry");
+            }
+            return null;
+        }, List.of());
+        Pregel graph = new Pregel(Map.of(PregelConstants.START, start, "worker", worker),
+                List.of(new TriggerChannel(PregelConstants.START), new TriggerChannel("worker")),
+                PregelConstants.START, new InMemoryStore(), null);
+        PregelConfig config = new PregelConfig("session-1", "graph-1", Integer.MAX_VALUE);
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> graph.run(config));
+        assertEquals("retry", failure.getMessage());
+        assertTrue(graph.run(config).isEmpty());
+        assertEquals(2, attempts.get());
+    }
+
+    @Test
     void runExecutesSuperStepsAndTriggersLoopCallbacks() throws Exception {
         RecordingDecoratorFramework framework = new RecordingDecoratorFramework();
         Pregel.setCallbackFramework(framework);

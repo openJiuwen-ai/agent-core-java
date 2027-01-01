@@ -61,7 +61,7 @@ public class PregelLoop {
             nodeVersion.clear();
             nodeVersion.putAll(state.getNodeVersion());
             step = state.getStep();
-            maxStep = state.getStep() + config.getRecursionLimit();
+            maxStep = (int) Math.min(Integer.MAX_VALUE, (long) step + config.getRecursionLimit());
             for (Message message : state.getPendingBuffer()) {
                 manager.bufferMessage(message);
             }
