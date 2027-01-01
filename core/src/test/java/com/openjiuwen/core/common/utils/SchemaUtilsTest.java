@@ -353,6 +353,38 @@ class SchemaUtilsTest {
         }
 
         @Test
+        void formattingDoesNotShareNestedDefaultsAcrossCalls() {
+            List<String> tags = new ArrayList<>(List.of("initial"));
+            Map<String, Object> options = Map.of("tags", tags);
+            Map<String, Object> schema = Map.of("properties", Map.of("options",
+                    Map.of("type", "object", "default", options)));
+
+            Map<String, Object> first = SchemaUtils.formatWithSchema(Map.of(), schema);
+            Map<?, ?> result = (Map<?, ?>) first.get("options");
+            ((List<?>) result.get("tags")).clear();
+
+            assertEquals(List.of("initial"), tags);
+            assertEquals(options, SchemaUtils.formatWithSchema(Map.of(), schema).get("options"));
+        }
+
+        @Test
+        void modelDumpsIsolateObjectsInsideDefaultLists() {
+            Map<String, String> item = new LinkedHashMap<>(Map.of("name", "initial"));
+            Map<String, Object> schema = Map.of("properties", Map.of("items",
+                    Map.of("type", "array", "default", List.of(item))));
+            SchemaUtils.DynamicSchemaModelClass model = SchemaUtils.getSchemaClass(schema);
+            SchemaUtils.DynamicSchemaModel instance = model.newInstance(Map.of());
+
+            List<?> items = (List<?>) instance.modelDump().get("items");
+            ((Map<?, ?>) items.get(0)).clear();
+
+            List<?> expected = List.of(Map.of("name", "initial"));
+            assertEquals(expected, instance.modelDump().get("items"));
+            assertEquals(expected, model.newInstance(Map.of()).modelDump().get("items"));
+            assertEquals("initial", item.get("name"));
+        }
+
+        @Test
         @DisplayName("Existing values are not overwritten by defaults")
         void testExistingValuesNotOverwritten() {
             Map<String, Object> schema = createUserSchema();
