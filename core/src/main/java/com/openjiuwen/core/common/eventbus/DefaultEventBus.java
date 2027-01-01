@@ -32,7 +32,7 @@ public class DefaultEventBus implements EventBus {
         return () -> {
             List<SubscriberEntry<?>> list = subscribers.get(eventType);
             if (list != null) {
-                list.remove(entry);
+                list.removeIf(candidate -> candidate == entry);
             }
         };
     }
