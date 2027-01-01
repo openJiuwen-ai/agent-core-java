@@ -453,7 +453,7 @@ public class WorkflowAgent extends com.openjiuwen.core.application.workflow_agen
             return;
         }
         List<com.openjiuwen.core.foundation.llm.schema.BaseMessage> messages = context.getMessages();
-        int maxMessages = maxRounds * 2;
+        int maxMessages = (int) Math.min(messages.size(), 2L * maxRounds);
         if (messages.size() <= maxMessages) {
             return;
         }

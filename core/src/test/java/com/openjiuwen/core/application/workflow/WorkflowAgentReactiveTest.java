@@ -53,6 +53,17 @@ class WorkflowAgentReactiveTest {
     }
 
     @Test
+    void largeRoundLimitKeepsVisibleWorkflowMessages() {
+        WorkflowAgent agent = newWorkflowAgent("workflow-large-round-limit");
+        agent.getAgentConfig().getConstrain().setReservedMaxChatRounds(Integer.MAX_VALUE);
+
+        Object result = agent.invoke(Map.of("query", "keep history",
+                "conversation_id", "workflow-large-round-session"), null);
+
+        assertThat(String.valueOf(result)).contains("workflow reactive handled").contains("keep history");
+    }
+
+    @Test
     void streamDelegatesThroughConcreteWorkflowAgentStream() {
         WorkflowAgent agent = newWorkflowAgent("workflow-reactive-stream");
 

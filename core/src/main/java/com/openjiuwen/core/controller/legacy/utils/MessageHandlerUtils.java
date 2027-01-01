@@ -326,7 +326,7 @@ public final class MessageHandlerUtils {
         if (chatHistory == null || chatHistory.isEmpty()) {
             return List.of();
         }
-        int start = pythonSliceStart(chatHistory.size(), -2 * chatHistoryMaxTurn);
+        int start = pythonSliceStart(chatHistory.size(), -2L * chatHistoryMaxTurn);
         return List.copyOf(chatHistory.subList(start, chatHistory.size()));
     }
 
@@ -473,11 +473,11 @@ public final class MessageHandlerUtils {
         }
     }
 
-    private static int pythonSliceStart(int size, int startIndex) {
+    private static int pythonSliceStart(int size, long startIndex) {
         if (startIndex < 0) {
-            return Math.max(0, size + startIndex);
+            return (int) Math.max(0, size + startIndex);
         }
-        return Math.min(size, startIndex);
+        return (int) Math.min(size, startIndex);
     }
 
     private enum Unreadable {

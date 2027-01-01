@@ -73,7 +73,7 @@ public final class MessageUtils {
                                                    AgentConfigView config) {
         List<BaseMessage> chatHistory = contextEngine.getContext(session.getSessionId()).getMessages();
         int maxRounds = config.constrain().reservedMaxChatRounds();
-        int windowSize = maxRounds <= 0 ? chatHistory.size() : 2 * maxRounds;
+        int windowSize = maxRounds <= 0 ? chatHistory.size() : (int) Math.min(chatHistory.size(), 2L * maxRounds);
         int fromIndex = Math.max(0, chatHistory.size() - windowSize);
         return new ArrayList<>(chatHistory.subList(fromIndex, chatHistory.size()));
     }

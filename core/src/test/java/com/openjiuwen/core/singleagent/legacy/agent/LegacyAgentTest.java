@@ -7,7 +7,9 @@ package com.openjiuwen.core.singleagent.legacy.agent;
 import com.openjiuwen.core.common.exception.BaseError;
 import com.openjiuwen.core.common.exception.StatusCode;
 import com.openjiuwen.core.session.AgentSessionApi;
+import com.openjiuwen.core.singleagent.legacy.config.LegacyReActAgentConfig;
 import com.openjiuwen.core.workflow.Workflow;
+
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -48,6 +50,16 @@ class LegacyAgentTest {
         assertEquals("demo", factory.card().getDescription());
         assertEquals("1.0", factory.card().getVersion());
         assertEquals(Map.of("type", "object"), factory.card().getInputParams());
+    }
+
+    @Test
+    void largeRoundLimitCreatesAValidContextEngine() {
+        LegacyReActAgentConfig config = new LegacyReActAgentConfig();
+        config.getConstrain().setReservedMaxChatRounds(Integer.MAX_VALUE);
+
+        TestBaseAgent agent = new TestBaseAgent(config);
+
+        assertSame(config, agent.config().getAgentConfig());
     }
 
     @Test
