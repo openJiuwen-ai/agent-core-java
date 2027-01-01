@@ -318,6 +318,21 @@ class SiliconFlowModelClientTest {
     }
 
     @Test
+    void streamStripsBomOnlyAtStartOfStream() throws Exception {
+        RecordingSiliconFlowClient client = new RecordingSiliconFlowClient();
+        client.nextStreamLines = List.of(
+                "\uFEFFdata:{\"choices\":[{\"delta\":{\"content\":\"first\"}}]}",
+                "\uFEFFdata:[DONE]",
+                "data:{\"choices\":[{\"delta\":{\"content\":\"last\"},\"finish_reason\":\"stop\"}]}",
+                "data:[DONE]");
+
+        List<AssistantMessageChunk> chunks = iteratorToList(client.stream(
+                "hello", null, null, null, null, null, null, null, null, new LinkedHashMap<>()));
+
+        assertThat(chunks).extracting(AssistantMessageChunk::getContent).containsExactly("first", "last");
+    }
+
+    @Test
     void streamParsesSseFramesWithoutSpaceAfterDataPrefix() throws Exception {
         RecordingSiliconFlowClient client = new RecordingSiliconFlowClient();
         client.nextStreamLines = List.of(
