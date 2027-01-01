@@ -127,6 +127,8 @@ final class IdleBoundInputStream extends InputStream {
         while (current == null || offset >= current.length) {
             Object next = pollNext();
             if (next == END_OF_STREAM) {
+                // The completion marker is consumed only once, but later reads must still return EOF.
+                isClosed = true;
                 current = null;
                 return false;
             }
