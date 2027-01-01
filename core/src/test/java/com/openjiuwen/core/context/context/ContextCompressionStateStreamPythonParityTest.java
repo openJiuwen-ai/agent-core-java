@@ -17,6 +17,8 @@ import com.openjiuwen.core.runner.callback.EventFilter;
 import com.openjiuwen.core.session.stream.OutputSchema;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -122,11 +124,12 @@ class ContextCompressionStateStreamPythonParityTest {
         assertThat(stateMap(states.get(0), "before")).containsEntry("context_percent", 0);
     }
 
-    @Test
-    void contextPercentUsesModelContextWindowMapping() {
+    @ParameterizedTest
+    @CsvSource({"200, 10", "160, 12", "4000, 0", "128, 16", "16, 100"})
+    void contextPercentUsesModelContextWindowMapping(int windowTokens, int expectedPercent) {
         RecordingSession session = new RecordingSession();
         ContextEngineConfig config = new ContextEngineConfig();
-        config.setModelContextWindowTokens(Map.of("mapped-model", 200));
+        config.setModelContextWindowTokens(Map.of("mapped-model", windowTokens));
         SessionModelContext context = new SessionModelContext(
                 "context-1",
                 session.getSessionId(),
@@ -145,7 +148,7 @@ class ContextCompressionStateStreamPythonParityTest {
         assertThat(result).isEqualTo(SessionModelContext.ACTIVE_COMPRESSION_RESULT_NOOP);
         Map<String, Object> before = stateMap(compressionStates(session).get(0), "before");
         assertThat(before).containsEntry("tokens", 20);
-        assertThat(before).containsEntry("context_percent", 10);
+        assertThat(before).containsEntry("context_percent", expectedPercent);
     }
 
     @Test

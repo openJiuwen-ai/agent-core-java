@@ -271,7 +271,9 @@ public class ContextProcessorStateRecorder {
         if (contextMax == null || contextMax == 0) {
             return null;
         }
-        return Math.max(0, Math.min(100, (int) Math.round(tokens / (double) contextMax * 100.0)));
+        // Match Python round(): exact half percentages round to the nearest even integer.
+        double percent = Math.rint(tokens / (double) contextMax * 100.0);
+        return (int) Math.max(0, Math.min(100, percent));
     }
 
     private static String compactNumber(Integer value) {
