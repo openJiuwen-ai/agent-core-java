@@ -21,6 +21,7 @@ import com.openjiuwen.core.foundation.llm.classification.ModelCallRetryPolicy;
 import com.openjiuwen.core.foundation.llm.classification.ModelErrorCategory;
 import com.openjiuwen.core.foundation.llm.classification.ModelErrorClassifiers;
 import com.openjiuwen.core.foundation.llm.classification.ModelErrorFacts;
+import com.openjiuwen.core.foundation.llm.classification.RetryAfterParser;
 import com.openjiuwen.core.foundation.llm.classification.RetryContext;
 import com.openjiuwen.core.foundation.llm.modelclients.errors.ErrorResponseBodySanitizer;
 import com.openjiuwen.core.foundation.llm.output_parsers.BaseOutputParser;
@@ -59,6 +60,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -167,7 +169,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
             RetryContext retryContext = new RetryContext(ModelCallRetryPolicy.from(modelClientConfig));
             Map<String, Object> data = retrier.execute(retryContext, () -> {
                 HttpResult result = postJson(params, timeout);
-                ensureClassifiedSuccess(result.statusCode(), result.body(), false);
+                ensureClassifiedSuccess(result);
                 ensureNoEmbeddedError(result.body(), false);
                 Map<String, Object> parsed = parseJsonObject(result.body());
                 Loggers.LLM.info("SiliconFlow API response received. {}", Map.of("response", logValue(parsed)));
@@ -274,32 +276,35 @@ public class SiliconFlowModelClient extends BaseModelClient {
         HttpResponse<InputStream> response = postStream(params, idleSeconds);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             String body = IdleGuardedBodyReader.readFully(response.body(), idleSeconds, true);
-            throw classifiedHttpError(response.statusCode(), body, true);
+            throw classifiedHttpError(response.statusCode(), body, true,
+                    RetryAfterParser.parseSeconds(response.headers()));
         }
         return new SiliconFlowSseIterator(response.body(), idleSeconds);
     }
 
-    private void ensureClassifiedSuccess(int statusCode, String body, boolean isStream) {
-        if (statusCode >= 200 && statusCode < 300) {
+    private void ensureClassifiedSuccess(HttpResult result) {
+        if (result.statusCode() >= 200 && result.statusCode() < 300) {
             return;
         }
-        throw classifiedHttpError(statusCode, body, isStream);
+        throw classifiedHttpError(result.statusCode(), result.body(), false, result.retryAfterSeconds());
     }
 
     private void ensureNoEmbeddedError(String body, boolean isStream) {
         if (!ErrorBodyParser.hasErrorObject(body)) {
             return;
         }
-        throw classifiedHttpError(null, body, isStream);
+        throw classifiedHttpError(null, body, isStream, OptionalDouble.empty());
     }
 
-    private BaseError classifiedHttpError(Integer statusCode, String body, boolean isStream) {
+    private BaseError classifiedHttpError(Integer statusCode, String body, boolean isStream,
+                                          OptionalDouble retryAfterSeconds) {
         ErrorResponseBodySanitizer.SanitizedBody sanitized =
                 ErrorResponseBodySanitizer.sanitize(body == null ? "" : body);
         ModelErrorFacts.Builder factsBuilder = ModelErrorFacts.Builder.create()
                 .httpStatus(statusCode)
                 .errorBody(sanitized.body())
                 .stream(isStream);
+        retryAfterSeconds.ifPresent(factsBuilder::retryAfterSeconds);
         Optional<ErrorBodyParser.ParsedError> parsed = ErrorBodyParser.parse(sanitized.body());
         if (parsed.isPresent()) {
             ErrorBodyParser.ParsedError error = parsed.get();
@@ -507,7 +512,9 @@ public class SiliconFlowModelClient extends BaseModelClient {
         double idleSeconds = ModelTimeoutResolver.resolvePerCallIdleSeconds(timeout, modelClientConfig);
         HttpResponse<InputStream> response = sendWithClientEviction(apiUrl, request, idleSeconds);
         String body = IdleGuardedBodyReader.readFully(response.body(), idleSeconds, false);
-        return new HttpResult(response.statusCode(), body);
+        OptionalDouble retryAfter = response.statusCode() >= 400
+                ? RetryAfterParser.parseSeconds(response.headers()) : OptionalDouble.empty();
+        return new HttpResult(response.statusCode(), body, retryAfter);
     }
 
     /**
@@ -870,8 +877,13 @@ public class SiliconFlowModelClient extends BaseModelClient {
      *
      * @param statusCode HTTP status code
      * @param body response body text
+     * @param retryAfterSeconds validated server retry delay, if supplied
      */
-    protected record HttpResult(int statusCode, String body) {
+    protected record HttpResult(int statusCode, String body, OptionalDouble retryAfterSeconds) {
+        /** Creates a result without a server retry hint. */
+        protected HttpResult(int statusCode, String body) {
+            this(statusCode, body, OptionalDouble.empty());
+        }
     }
 
     /**
