@@ -28,6 +28,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class StreamProcessorTest {
 
     @Test
+    void generatorPreservesLiteralValuesAlongsideStreamReferences() {
+        StreamProcessor processor = new StreamProcessor("consumer", List.of(List.of("left-stream")), 1.0d);
+        Map<String, Object> literals = Map.of("count", 0, "enabled", false, "text", "");
+
+        Map<String, Object> generated = processor.generator(
+                Map.of("result", "${left.answer}", "options", literals), null);
+
+        assertEquals(literals, generated.get("options"));
+        assertTrue(generated.get("result") instanceof Iterator<?>);
+    }
+
+    @Test
     @DisplayName("active source in an alternative group closes inactive source queues")
     void activeSourceInAlternativeGroupClosesInactiveSourceQueues() throws Exception {
         StreamProcessor processor = new StreamProcessor(

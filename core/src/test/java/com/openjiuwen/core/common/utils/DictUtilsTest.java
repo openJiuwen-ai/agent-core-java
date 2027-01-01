@@ -18,6 +18,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DictUtilsTest {
 
     @Test
+    void flattenKeepsFalsyScalarsButSkipsNullAndEmptyContainers() {
+        Map<String, Object> data = linkedMap("nested", List.of(0, false, ""),
+                "missing", null, "emptyMap", Map.of(), "emptyList", List.of());
+
+        assertThat(DictUtils.flattenDict(data))
+                .containsExactlyEntriesOf(linkedMap("nested[0]", 0, "nested[1]", false, "nested[2]", ""));
+    }
+
+    @Test
     void createFlattenAndRebuildFollowPythonShape() {
         Object nested = DictUtils.createNestedDict("a.b", 1);
         Map<String, Object> data = new LinkedHashMap<>();
