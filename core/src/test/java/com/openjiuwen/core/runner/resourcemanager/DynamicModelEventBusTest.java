@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -193,6 +194,22 @@ class DynamicModelEventBusTest {
     @Nested
     @DisplayName("Subscription lifecycle")
     class SubscriptionLifecycle {
+        @Test
+        void repeatedCancellationKeepsAnotherSubscriptionOfTheSameCallback() {
+            List<String> received = new ArrayList<>();
+            Consumer<ModelUpdatedEvent> callback = event -> received.add(event.getModelId());
+            Subscription first = eventBus.subscribe(ModelUpdatedEvent.class, callback);
+            Subscription second = eventBus.subscribe(ModelUpdatedEvent.class, callback);
+
+            first.cancel();
+            eventBus.unsubscribe(first);
+            eventBus.publish(new ModelUpdatedEvent(PREFIX + "m1"));
+            assertEquals(List.of(PREFIX + "m1"), received);
+
+            second.cancel();
+            assertTrue(eventBus.getSubscribers(ModelUpdatedEvent.class).isEmpty());
+        }
+
         @Test
         @DisplayName("UT-C-04: unsubscribed subscribers no longer receive events")
         void unsubscribe_cancelsDelivery() {
