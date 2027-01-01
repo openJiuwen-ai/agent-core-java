@@ -1256,9 +1256,25 @@ public class OtelAgentHandler extends TraceExtAgentHandler {
      * @since 0.1.7
      */
     private void setStreamLatencyAttributes(Span span, Object usage) {
-        if (!(usage instanceof UsageMetadata um)) {
-            return;
+        if (usage instanceof UsageMetadata metadata) {
+            writeStreamLatencies(span, metadata);
+        } else if (usage instanceof Map<?, ?> fields) {
+            var builder = UsageMetadata.builder();
+            coerceDouble(fields.get("ttft_seconds")).ifPresent(builder::ttftSeconds);
+            coerceDouble(fields.get("inter_token_latency_ms")).ifPresent(builder::interTokenLatencyMs);
+            coerceDouble(fields.get("total_latency")).ifPresent(builder::totalLatency);
+            coerceDouble(fields.get("reasoning_duration_ms")).ifPresent(builder::reasoningDurationMs);
+            writeStreamLatencies(span, builder.build());
         }
+    }
+
+    /**
+     * Apply the same measurement checks and unit conversions to typed and map-based usage.
+     *
+     * @param span the span receiving latency attributes
+     * @param um the normalized usage metadata
+     */
+    private void writeStreamLatencies(Span span, UsageMetadata um) {
         Double ttftSeconds = um.getTtftSeconds();
         if (isFiniteNonNegative(ttftSeconds)) {
             span.setAttribute(SemConv.OJ_GEN_AI_RESPONSE_TIME_TO_FIRST_TOKEN_MS,
