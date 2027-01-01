@@ -1258,7 +1258,9 @@ public class OtelAgentHandler extends TraceExtAgentHandler {
     private void setStreamLatencyAttributes(Span span, Object usage) {
         if (usage instanceof UsageMetadata metadata) {
             writeStreamLatencies(span, metadata);
-        } else if (usage instanceof Map<?, ?> fields) {
+            return;
+        }
+        if (usage instanceof Map<?, ?> fields) {
             var builder = UsageMetadata.builder();
             coerceDouble(fields.get("ttft_seconds")).ifPresent(builder::ttftSeconds);
             coerceDouble(fields.get("inter_token_latency_ms")).ifPresent(builder::interTokenLatencyMs);
