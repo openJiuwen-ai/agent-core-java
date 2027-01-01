@@ -4,10 +4,13 @@
 
 package com.openjiuwen.core.context.processor.compressor;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -96,18 +99,22 @@ public final class OffloadMarkerUtils {
      */
     public static Set<String> extractHandles(String text) {
         Set<String> handles = new LinkedHashSet<>();
+        forEachMarker(text, (handle, type) -> handles.add(handle));
+        return handles;
+    }
+
+    private static void forEachMarker(String text, BiConsumer<String, String> consumer) {
         if (text == null || text.isEmpty()) {
-            return handles;
+            return;
         }
         Matcher withPath = OFFLOAD_MARKER_WITH_PATH.matcher(text);
         while (withPath.find()) {
-            handles.add(withPath.group(1));
+            consumer.accept(withPath.group(1), withPath.group(2));
         }
         Matcher noPath = OFFLOAD_MARKER_NO_PATH.matcher(text);
         while (noPath.find()) {
-            handles.add(noPath.group(1));
+            consumer.accept(noPath.group(1), noPath.group(2));
         }
-        return handles;
     }
 
     /**
@@ -140,14 +147,19 @@ public final class OffloadMarkerUtils {
      *         when no handles are present
      */
     public static String markerAppendix(List<? extends BaseMessageLike> originalBlockMessages) {
-        Set<String> handles = extractHandles(originalBlockMessages);
-        if (handles.isEmpty()) {
+        if (originalBlockMessages == null || originalBlockMessages.isEmpty()) {
+            return "";
+        }
+        Map<String, String> typesByHandle = new LinkedHashMap<>();
+        for (BaseMessageLike message : originalBlockMessages) {
+            forEachMarker(textOf(message), typesByHandle::putIfAbsent);
+        }
+        if (typesByHandle.isEmpty()) {
             return "";
         }
         StringBuilder appendix = new StringBuilder("\n[OFFLOAD MARKERS]\n");
-        for (String handle : handles) {
-            appendix.append("[[OFFLOAD: handle=").append(handle).append(", type=filesystem]]\n");
-        }
+        typesByHandle.forEach((handle, type) -> appendix.append("[[OFFLOAD: handle=").append(handle)
+                .append(", type=").append(type).append("]]\n"));
         return appendix.toString();
     }
 
