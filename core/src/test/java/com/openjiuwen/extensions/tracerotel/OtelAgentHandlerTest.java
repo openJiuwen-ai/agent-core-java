@@ -687,6 +687,40 @@ class OtelAgentHandlerTest {
         }
 
         @Test
+        void testDumpedUsagePreservesStreamLatencies() {
+            OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);
+            TraceAgentSpan span = newSpan();
+            UsageMetadata usage = UsageMetadata.builder().ttftSeconds(0.35d).interTokenLatencyMs(0.0d)
+                    .totalLatency(1.5d).reasoningDurationMs(42.5d).build();
+            handler.onLlmStart(span, Map.of("prompt", "hi"), instanceInfo("MyModel"));
+            handler.onLlmEnd(span, Map.of("usage_metadata", usage.modelDump()));
+
+            var attrs = firstSpan().getAttributes();
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.OJ_GEN_AI_RESPONSE_TIME_TO_FIRST_TOKEN_MS)))
+                    .isEqualTo(350.0d);
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.OJ_GEN_AI_RESPONSE_TPOT_MS))).isZero();
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.OJ_GEN_AI_RESPONSE_TOTAL_LATENCY_MS)))
+                    .isEqualTo(1500.0d);
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.OJ_GEN_AI_REASONING_DURATION_MS))).isEqualTo(42.5d);
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK))).isNull();
+        }
+
+        @Test
+        void testMapUsageSkipsInvalidAndMissingLatencies() {
+            OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);
+            TraceAgentSpan span = newSpan();
+            handler.onLlmStart(span, Map.of("prompt", "hi"), instanceInfo("MyModel"));
+            handler.onLlmEnd(span, Map.of("usage", Map.of("ttft_seconds", "NaN", "total_latency", 0.0d,
+                    "inter_token_latency_ms", "2.5")));
+
+            var attrs = firstSpan().getAttributes();
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.OJ_GEN_AI_RESPONSE_TIME_TO_FIRST_TOKEN_MS))).isNull();
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.OJ_GEN_AI_RESPONSE_TPOT_MS))).isEqualTo(2.5d);
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.OJ_GEN_AI_RESPONSE_TOTAL_LATENCY_MS))).isNull();
+            assertThat(attrs.get(AttributeKey.doubleKey(SemConv.OJ_GEN_AI_REASONING_DURATION_MS))).isNull();
+        }
+
+        @Test
         @DisplayName("total latency is converted from seconds to milliseconds")
         void testTotalLatencyConverted() {
             OtelAgentHandler handler = new OtelAgentHandler(ConftestOtel.OTEL_TRACER, config);
