@@ -7,6 +7,7 @@ package com.openjiuwen.core.foundation.llm;
 import com.openjiuwen.core.common.utils.HeaderUtils;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -36,12 +37,12 @@ public final class HeadersHelper {
 
         Map<String, String> normalizedToKey = new LinkedHashMap<>();
         for (String key : baseHeaders.keySet()) {
-            normalizedToKey.put(key.toLowerCase(), key);
+            normalizedToKey.put(key.toLowerCase(Locale.ROOT), key);
         }
 
         for (Map.Entry<String, String> entry : HeaderUtils.sanitizeHeaders(newHeaders).entrySet()) {
             String key = entry.getKey();
-            String normalizedKey = key.toLowerCase();
+            String normalizedKey = key.toLowerCase(Locale.ROOT);
             String existingKey = normalizedToKey.get(normalizedKey);
             if (existingKey != null) {
                 baseHeaders.put(existingKey, entry.getValue());

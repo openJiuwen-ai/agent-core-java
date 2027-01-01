@@ -25,6 +25,15 @@ class HeadersHelperTest {
     }
 
     @Test
+    void mergeRequestHeadersNormalizesUppercaseNamesAtBothLevels() {
+        Map<String, String> merged = HeadersHelper.mergeRequestHeaders(
+                Map.of("X-Trace-Id", "base", "CONNECTION", "close"),
+                Map.of("x-trace-id", "override", "TRANSFER-ENCODING", "chunked"));
+
+        assertEquals(Map.of("X-Trace-Id", "override"), merged);
+    }
+
+    @Test
     void buildBaseHeadersSanitizesProtectedAndBlankValues() {
         Map<String, String> headers = HeadersHelper.buildBaseHeaders(Map.of(
                 "Authorization", "secret",

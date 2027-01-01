@@ -5,6 +5,7 @@
 package com.openjiuwen.core.common.utils;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -42,7 +43,7 @@ public final class HeaderUtils {
             if (keyString.isEmpty()) {
                 continue;
             }
-            if (PROTECTED_HEADERS.contains(keyString.toLowerCase())) {
+            if (PROTECTED_HEADERS.contains(keyString.toLowerCase(Locale.ROOT))) {
                 continue;
             }
 
