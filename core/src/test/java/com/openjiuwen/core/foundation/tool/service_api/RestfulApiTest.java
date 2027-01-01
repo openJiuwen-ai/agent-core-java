@@ -460,7 +460,7 @@ class RestfulApiTest {
                         .inputParams(Map.of(
                                 "type", "object",
                                 "properties", Map.of(
-                                        "field", Map.of(
+                                        "城市", Map.of(
                                                 "type", "string",
                                                 "location", "form",
                                                 "form_handler_type", "default"),
@@ -470,12 +470,12 @@ class RestfulApiTest {
 
                 @SuppressWarnings("unchecked")
                 Map<String, Object> result = (Map<String, Object>) api.invoke(
-                        Map.of("field", "value", "metadata", Map.of("key", "value")));
+                        Map.of("城市", "杭州", "metadata", Map.of("key", "value")));
 
                 assertEquals(200, result.get("code"));
                 assertTrue(contentType.get().startsWith("multipart/form-data; boundary="));
-                assertTrue(requestBody.get().contains("name=\"field\""));
-                assertTrue(requestBody.get().contains("value"));
+                assertTrue(requestBody.get().contains("name=\"城市\""));
+                assertTrue(requestBody.get().contains("杭州"));
                 assertTrue(requestBody.get().contains("name=\"metadata\""));
                 assertTrue(requestBody.get().contains("{\"key\":\"value\"}"));
             } finally {

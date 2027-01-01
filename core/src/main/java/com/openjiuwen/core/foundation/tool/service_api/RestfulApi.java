@@ -614,7 +614,7 @@ public class RestfulApi extends Tool {
             List<String> contentTypes = formData.contentTypes(name);
             for (int i = 0; i < values.size(); i++) {
                 writeAscii(out, "--" + boundary + "\r\n");
-                writeAscii(out, "Content-Disposition: form-data; name=\"" + name + "\"\r\n");
+                writeUtf8(out, "Content-Disposition: form-data; name=\"" + name + "\"\r\n");
                 if (i < contentTypes.size()) {
                     writeAscii(out, "Content-Type: " + contentTypes.get(i) + "\r\n");
                 }
