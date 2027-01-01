@@ -333,9 +333,8 @@ public class RunBudgetState {
     public void recordProgress(int intervalStep, int maxInterval, int currentRound) {
         this.consecutiveStalls = 0;
         this.isEscalated = false;
-        this.currentInterval = Math.min(this.currentInterval + intervalStep, maxInterval);
-        int hardLimitCeiling = this.guarantee.hardLimit() + 1;
-        this.nextCheckpoint = Math.min(currentRound + this.currentInterval, hardLimitCeiling);
+        this.currentInterval = (int) Math.min((long) this.currentInterval + intervalStep, maxInterval);
+        this.nextCheckpoint = nextCheckpointAfter(currentRound, this.currentInterval);
     }
 
     /**
@@ -355,8 +354,12 @@ public class RunBudgetState {
             this.isEscalated = true;
         }
         int advance = Math.max(this.currentInterval, intervalStep);
-        int hardLimitCeiling = this.guarantee.hardLimit() + 1;
-        this.nextCheckpoint = Math.min(currentRound + advance, hardLimitCeiling);
+        this.nextCheckpoint = nextCheckpointAfter(currentRound, advance);
+    }
+
+    private int nextCheckpointAfter(int currentRound, int advance) {
+        long ceiling = Math.min((long) this.guarantee.hardLimit() + 1, Integer.MAX_VALUE);
+        return (int) Math.min((long) currentRound + advance, ceiling);
     }
 
     /**
