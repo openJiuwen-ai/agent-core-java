@@ -177,8 +177,12 @@ public class OffloadJanitor implements AutoCloseable {
     private int scanExpired(long now) {
         List<OffloadRecord> expired = catalog.listExpired(now, EXPIRED_BATCH_LIMIT);
         int removed = 0;
-        for (OffloadRecord record : expired) {
-            if (deleteRecord(record)) {
+        for (OffloadRecord candidate : expired) {
+            // An earlier backend delete can take long enough for a later candidate to be renewed.
+            Optional<OffloadRecord> current = catalog.find(candidate.namespace(), candidate.handle())
+                    .filter(record -> record.status() == OffloadStatus.READY)
+                    .filter(record -> record.expiresAt() != null && record.expiresAt() <= now);
+            if (current.isPresent() && deleteRecord(current.get())) {
                 removed++;
             }
         }
