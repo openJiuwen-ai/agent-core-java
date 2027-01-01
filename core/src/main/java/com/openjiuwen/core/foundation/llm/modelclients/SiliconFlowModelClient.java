@@ -880,7 +880,12 @@ public class SiliconFlowModelClient extends BaseModelClient {
      * @param retryAfterSeconds validated server retry delay, if supplied
      */
     protected record HttpResult(int statusCode, String body, OptionalDouble retryAfterSeconds) {
-        /** Creates a result without a server retry hint. */
+        /**
+         * Creates a result without a server retry hint.
+         *
+         * @param statusCode HTTP status code
+         * @param body response body text
+         */
         protected HttpResult(int statusCode, String body) {
             this(statusCode, body, OptionalDouble.empty());
         }
