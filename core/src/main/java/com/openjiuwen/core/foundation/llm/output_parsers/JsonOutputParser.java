@@ -31,7 +31,7 @@ public class JsonOutputParser extends BaseOutputParser {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final LoggerProtocol LOGGER = Loggers.LLM;
-    private static final Pattern JSON_CODE_BLOCK = Pattern.compile("```json\\n(.*?)```", Pattern.DOTALL);
+    private static final Pattern JSON_CODE_BLOCK = Pattern.compile("```json\\r?\\n(.*?)```", Pattern.DOTALL);
 
     @Override
     public CompletableFuture<Object> parse(Object inputs) {

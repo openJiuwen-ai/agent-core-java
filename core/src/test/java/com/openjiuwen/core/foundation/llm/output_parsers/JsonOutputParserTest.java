@@ -48,6 +48,21 @@ class JsonOutputParserTest {
     }
 
     @Test
+    void parseMarkdownWithCrLfKeepsFirstJsonBlock() {
+        String text = "Result:\r\n```json\r\n{\"n\":1}\r\n```\r\n"
+                + "```json\n{\"n\":2}\n```";
+
+        assertThat(parse(text)).isEqualTo(Map.of("n", 1));
+    }
+
+    @Test
+    void streamParseAcceptsCrLfSplitAcrossChunks() {
+        List<Object> results = streamParse(List.of("```json\r", "\n{\"n\":1}\r\n```"));
+
+        assertThat(results).containsExactly(Map.of("n", 1));
+    }
+
+    @Test
     void parseValidJsonInAssistantMessage() {
         AssistantMessage message = new AssistantMessage("""
                 ```json
