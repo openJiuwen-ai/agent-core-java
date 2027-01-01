@@ -110,6 +110,16 @@ class MessageUtilsTest {
     }
 
     @Test
+    void largeRoundLimitKeepsAllAvailableMessages() {
+        FakeContextEngine engine = new FakeContextEngine();
+        FakeSession session = new FakeSession("session-a");
+        engine.defaultContext.messages.add(new BaseMessage("user", "hello"));
+
+        assertThat(MessageUtils.getChatHistory(engine, session, new FakeAgentConfig(Integer.MAX_VALUE)))
+                .containsExactlyElementsOf(engine.defaultContext.messages);
+    }
+
+    @Test
     void getChatHistoryWithZeroRoundsMatchesPythonSliceZeroAndReturnsAll() {
         FakeContextEngine engine = new FakeContextEngine();
         FakeSession session = new FakeSession("session-a");

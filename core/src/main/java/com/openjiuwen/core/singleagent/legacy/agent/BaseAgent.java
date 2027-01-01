@@ -89,7 +89,7 @@ public abstract class BaseAgent {
         int maxRounds = readInt(readProperty(agentConfig, "constrain", "getConstrain")
                 .orElse(null), "reserved_max_chat_rounds", "getReservedMaxChatRounds", 10);
         ContextEngineConfig engineConfig = new ContextEngineConfig();
-        engineConfig.setMaxContextMessageNum(maxRounds * 2);
+        engineConfig.setMaxContextMessageNum((int) Math.min(Integer.MAX_VALUE, 2L * maxRounds));
         return new ContextEngine(engineConfig);
     }
 

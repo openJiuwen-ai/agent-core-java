@@ -200,6 +200,9 @@ class MessageHandlerUtilsTest {
         assertThat(ReasonerUtils.getChatHistory(contextEngine, session, 1))
                 .extracting(BaseMessage::getContentAsString)
                 .containsExactly("two", "three");
+        assertThat(ReasonerUtils.getChatHistory(contextEngine, session, Integer.MAX_VALUE))
+                .extracting(BaseMessage::getContentAsString)
+                .containsExactly("one", "two", "three");
         assertThat(ReasonerUtils.getChatHistory(contextEngine, session, 0))
                 .extracting(BaseMessage::getContentAsString)
                 .containsExactly("one", "two", "three");
