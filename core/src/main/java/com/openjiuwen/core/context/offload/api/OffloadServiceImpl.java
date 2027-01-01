@@ -179,13 +179,15 @@ public class OffloadServiceImpl implements OffloadService {
         }
         Optional<OffloadRecord> owned = catalog.find(ns, handle);
         if (owned.isEmpty()) {
-            boolean isSameNamespacePending = anyHandle.get().namespace().matches(ns)
-                    && anyHandle.get().status() == OffloadStatus.PENDING;
-            throw new OffloadException(
-                    isSameNamespacePending ? OffloadErrorCode.OFFLOAD_MISSING : OffloadErrorCode.OFFLOAD_FORBIDDEN,
-                    isSameNamespacePending
-                            ? "offload handle not published yet: " + handle
-                            : "offload handle does not belong to this namespace: " + handle);
+            OffloadRecord snapshot = anyHandle.get();
+            if (!snapshot.namespace().matches(ns)) {
+                throw new OffloadException(OffloadErrorCode.OFFLOAD_FORBIDDEN,
+                        "offload handle does not belong to this namespace: " + handle);
+            }
+            // Quota eviction can remove a published record between the two catalog lookups.
+            String reason = snapshot.status() == OffloadStatus.PENDING
+                    ? "offload handle not published yet: " : "offload handle not found: ";
+            throw new OffloadException(OffloadErrorCode.OFFLOAD_MISSING, reason + handle);
         }
         OffloadRecord record = owned.get();
         // Step 2: status gate — PENDING is invisible, terminal states map to load codes.

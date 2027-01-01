@@ -127,6 +127,24 @@ class OffloadServiceImplTest {
     }
 
     @Test
+    void evictionBetweenHandleAndOwnershipLookupsReportsMissing() {
+        OffloadCatalogImpl evictingCatalog = new OffloadCatalogImpl() {
+            @Override
+            public Optional<OffloadRecord> find(OffloadNamespace ns, String handle) {
+                // Force the same interleaving as a quota eviction after findByHandle.
+                assertTrue(evictLru(ns));
+                return super.find(ns, handle);
+            }
+        };
+        OffloadServiceImpl evictingService = new OffloadServiceImpl(evictingCatalog, store, gate, new OffloadConfig());
+        String handle = evictingService.save(request(messages("evicted"))).orElseThrow().handle();
+
+        OffloadException ex = assertThrows(OffloadException.class,
+                () -> evictingService.load(NS, handle, "in_memory"));
+        assertEquals(OffloadErrorCode.OFFLOAD_MISSING, ex.code());
+    }
+
+    @Test
     void pendingEntryIsInvisibleToLoad() {
         // A record that was reserved but never committed stays PENDING and
         // must be reported as OFFLOAD_MISSING (write-ahead publish, AC-2-04).
