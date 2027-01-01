@@ -36,10 +36,8 @@ import com.openjiuwen.core.foundation.llm.schema.UsageMetadata;
 import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.llm.schema.VideoGenerationResponse;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -883,7 +881,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
      * @since 2026-10-09
      */
     private final class SiliconFlowSseIterator implements Iterator<AssistantMessageChunk>, AutoCloseable {
-        private final BufferedReader reader;
+        private final SseLineReader reader;
         private final double idleSeconds;
         private AssistantMessageChunk nextChunk;
         private boolean isFirstSegmentReceived;
@@ -893,7 +891,7 @@ public class SiliconFlowModelClient extends BaseModelClient {
         private boolean isTerminated;
 
         SiliconFlowSseIterator(InputStream inputStream, double idleSeconds) {
-            this.reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
+            this.reader = new SseLineReader(inputStream);
             this.idleSeconds = idleSeconds;
         }
 

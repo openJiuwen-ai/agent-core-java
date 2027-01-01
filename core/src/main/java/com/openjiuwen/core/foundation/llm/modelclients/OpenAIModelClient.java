@@ -44,11 +44,9 @@ import com.openjiuwen.core.foundation.llm.schema.UserMessage;
 import com.openjiuwen.core.foundation.llm.schema.VideoGenerationResponse;
 import com.openjiuwen.core.foundation.llm.utils.RequestSanitizer;
 
-import java.io.BufferedReader;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.math.BigDecimal;
 import java.net.SocketTimeoutException;
@@ -2302,7 +2300,7 @@ public class OpenAIModelClient extends BaseModelClient
     }
 
     private final class SseChunkIterator implements Iterator<AssistantMessageChunk>, Closeable {
-        private final BufferedReader reader;
+        private final SseLineReader reader;
         private final BaseOutputParser outputParser;
         private final Collection<String> sensitiveValues;
         private final StringBuilder accumulatedContent = new StringBuilder();
@@ -2321,7 +2319,7 @@ public class OpenAIModelClient extends BaseModelClient
                 BaseOutputParser outputParser,
                 Collection<String> sensitiveValues,
                 double idleSeconds) {
-            this.reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
+            this.reader = new SseLineReader(inputStream);
             this.outputParser = outputParser;
             this.sensitiveValues = sensitiveValues;
             this.idleSeconds = idleSeconds;

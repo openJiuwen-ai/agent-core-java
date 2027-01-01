@@ -886,6 +886,19 @@ class OpenAIModelClientTest {
     }
 
     @Test
+    void streamKeepsFirstChunkAfterUtf8Bom() throws Exception {
+        String sse = "\uFEFFdata: " + json(Map.of("choices", List.of(Map.of(
+                "delta", Map.of("content", "first\uFEFFpart"), "finish_reason", "stop")))) + "\n\ndata: [DONE]\n\n";
+        try (MockOpenAiServer server = new MockOpenAiServer(response(200, sse, "text/event-stream"))) {
+            List<AssistantMessageChunk> chunks = iteratorToList(client(server.baseUrl(), 0, Map.of()).stream(
+                    "hello", null, null, null, null, null, null, null, null, new LinkedHashMap<>()));
+
+            assertThat(chunks).singleElement().extracting(AssistantMessageChunk::getContent)
+                    .isEqualTo("first\uFEFFpart");
+        }
+    }
+
+    @Test
     void streamRetriesRateLimitBeforeReturningSseIterator() throws Exception {
         String sse = "data: " + json(Map.of("choices", List.of(Map.of(
                 "delta", Map.of("content", "ok"), "finish_reason", "stop")))) + "\n\ndata: [DONE]\n\n";
