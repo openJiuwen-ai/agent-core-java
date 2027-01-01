@@ -94,7 +94,7 @@ public final class DictUtils {
 
     private static List<PathValuePair> extractLeafNodes(Object data, List<String> currentPath) {
         List<PathValuePair> results = new ArrayList<>();
-        if (isFalsy(data)) {
+        if (data == null) {
             return results;
         }
         if (data instanceof Map<?, ?> map) {
@@ -163,27 +163,5 @@ public final class DictUtils {
 
     private static int parseIndex(String key) {
         return Integer.parseInt(key.substring(1, key.length() - 1));
-    }
-
-    private static boolean isFalsy(Object value) {
-        if (value == null) {
-            return true;
-        }
-        if (value instanceof Boolean bool) {
-            return !bool;
-        }
-        if (value instanceof Number number) {
-            return number.doubleValue() == 0.0d;
-        }
-        if (value instanceof CharSequence text) {
-            return text.isEmpty();
-        }
-        if (value instanceof Map<?, ?> map) {
-            return map.isEmpty();
-        }
-        if (value instanceof List<?> list) {
-            return list.isEmpty();
-        }
-        return false;
     }
 }
