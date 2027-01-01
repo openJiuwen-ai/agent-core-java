@@ -294,6 +294,32 @@ class OffloadJanitorOrphanScanTest {
     }
 
     @Test
+    void expiryScanKeepsEntryRenewedAfterCandidateSelection() {
+        String renewed = publish(hexHandle("renewed-after-scan"));
+        String due = publish(hexHandle("still-expired"));
+        catalog = new OffloadCatalogImpl() {
+            @Override
+            public List<OffloadRecord> listExpired(long now, int limit) {
+                List<OffloadRecord> candidates = super.listExpired(now, limit);
+                assertThat(candidates).extracting(OffloadRecord::handle).containsExactlyInAnyOrder(renewed, due);
+                extendTtl(renewed, now + 60_000L);
+                return candidates;
+            }
+        };
+        commitAll(renewed, due);
+        long past = System.currentTimeMillis() - 1L;
+        catalog.extendTtl(renewed, past);
+        catalog.extendTtl(due, past);
+
+        newJanitor().scanNow();
+
+        assertThat(catalog.findByHandle(renewed)).isPresent();
+        assertThat(fileStore.exists(NS, renewed)).isTrue();
+        assertThat(catalog.findByHandle(due)).isEmpty();
+        assertThat(fileStore.exists(NS, due)).isFalse();
+    }
+
+    @Test
     void expiryScanReapsExactBoundaryEntriesAndLogsExpiredRemoved() {
         // TC_146-UT/TC_141-UT: 过期扫描回收 expiresAt 恰等于扫描时刻的条目（<= 语义）
         // 并打出 expiredRemoved>=1 的 scan done 日志行，未到期条目同轮存活。
