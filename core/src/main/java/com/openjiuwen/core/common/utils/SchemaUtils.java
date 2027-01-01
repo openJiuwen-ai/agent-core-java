@@ -389,29 +389,23 @@ public final class SchemaUtils {
         return result;
     }
 
-    @SuppressWarnings("unchecked")
-    private static Object copyDefaultValue(Object defaultValue) {
-        if (defaultValue instanceof Map) {
-            return new LinkedHashMap<>((Map<String, Object>) defaultValue);
-        } else if (defaultValue instanceof List) {
-            return new ArrayList<>((List<?>) defaultValue);
+    private static Object copyDefaultValue(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            return deepCopyMap(map);
         }
-        return defaultValue;
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            for (Object item : list) {
+                copy.add(copyDefaultValue(item));
+            }
+            return copy;
+        }
+        return value;
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> deepCopyMap(Map<String, Object> source) {
-        Map<String, Object> copy = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> entry : source.entrySet()) {
-            Object value = entry.getValue();
-            if (value instanceof Map) {
-                copy.put(entry.getKey(), deepCopyMap((Map<String, Object>) value));
-            } else if (value instanceof List) {
-                copy.put(entry.getKey(), new ArrayList<>((List<?>) value));
-            } else {
-                copy.put(entry.getKey(), value);
-            }
-        }
+    private static <K> Map<K, Object> deepCopyMap(Map<K, ?> source) {
+        Map<K, Object> copy = new LinkedHashMap<>();
+        source.forEach((key, value) -> copy.put(key, copyDefaultValue(value)));
         return copy;
     }
 
