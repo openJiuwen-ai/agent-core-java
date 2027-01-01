@@ -30,7 +30,7 @@ public final class TimeFormat {
     private static final DateTimeFormatter ABSOLUTE_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter OFFSET_FORMAT =
-            DateTimeFormatter.ofPattern("XXX");
+            DateTimeFormatter.ofPattern("xxx");
 
     private TimeFormat() {
     }
