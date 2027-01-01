@@ -52,6 +52,36 @@ import javax.net.ssl.SSLParameters;
 @Isolated
 class SiliconFlowRetryFlowTest {
     @Test
+    void invoke_rateLimitHonorsRetryAfterSeconds() throws Exception {
+        List<Duration> delays = new ArrayList<>();
+        try (StubServer server = new StubServer()
+            .rateLimit("Retry-After", "4")
+            .enqueue(200, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}]}")) {
+            AssistantMessage result = client(server, delays::add).invoke(
+                "hello", null, null, null, null, null, null, null, null, new LinkedHashMap<>());
+
+            assertThat(result.getContentAsString()).isEqualTo("ok");
+            assertThat(delays).containsExactly(Duration.ofSeconds(4));
+            assertThat(server.requests).hasSize(2);
+        }
+    }
+
+    @Test
+    void stream_rateLimitHonorsRetryAfterMillis() throws Exception {
+        List<Duration> delays = new ArrayList<>();
+        try (StubServer server = new StubServer()
+            .rateLimit("retry-after-ms", "1250")
+            .enqueue(200, streamBody(chunkFrame("ok")))) {
+            Iterator<AssistantMessageChunk> iterator = client(server, delays::add).stream(
+                "hello", null, null, null, null, null, null, null, null, new LinkedHashMap<>());
+
+            assertThat(drain(iterator)).isNotEmpty();
+            assertThat(delays).containsExactly(Duration.ofMillis(1250));
+            assertThat(server.requests).hasSize(2);
+        }
+    }
+
+    @Test
     void stream_openPhase429_retriedAndStreams() throws Exception {
         try (StubServer server = new StubServer()
             .enqueue(429, "{\"error\":{\"message\":\"slow down\"}}")
@@ -116,6 +146,10 @@ class SiliconFlowRetryFlowTest {
     }
 
     private static SiliconFlowModelClient client(StubServer server) {
+        return client(server, delay -> { });
+    }
+
+    private static SiliconFlowModelClient client(StubServer server, ModelCallRetrier.Sleeper sleeper) {
         return new SiliconFlowModelClient(
             ModelRequestConfig.builder().modelName("sf-test").build(),
             ModelClientConfig.builder()
@@ -125,7 +159,7 @@ class SiliconFlowRetryFlowTest {
                 .verifySsl(false)
                 .maxRetries(2)
                 .build(),
-            new ModelCallRetrier(delay -> { }, () -> 0.0D));
+            new ModelCallRetrier(sleeper, () -> 0.0D));
     }
 
     private static SiliconFlowModelClient noRetryClient(StubServer server) {
@@ -330,6 +364,12 @@ class SiliconFlowRetryFlowTest {
             return this;
         }
 
+        private StubServer rateLimit(String header, String value) {
+            responses.add(Map.of("status", 429, "body", "{\"error\":{\"message\":\"slow down\"}}",
+                "header", header, "value", value));
+            return this;
+        }
+
         private String baseUrl() {
             return "http://127.0.0.1:" + server.getAddress().getPort();
         }
@@ -346,6 +386,9 @@ class SiliconFlowRetryFlowTest {
             }
             byte[] bytes = bodyText.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            if (response.get("header") instanceof String header && response.get("value") instanceof String value) {
+                exchange.getResponseHeaders().set(header, value);
+            }
             exchange.sendResponseHeaders(status, bytes.length);
             exchange.getResponseBody().write(bytes);
             exchange.close();
