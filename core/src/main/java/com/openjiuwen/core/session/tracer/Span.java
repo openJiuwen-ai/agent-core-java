@@ -10,7 +10,6 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.lang.reflect.Array;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -245,27 +244,30 @@ public class Span {
         if (value instanceof List<?> list) {
             return deepCopyList(list);
         }
-        if (value instanceof Object[] elements) {
-            return deepCopyArray(elements);
-        }
         if (value.getClass().isArray()) {
-            int length = Array.getLength(value);
-            Object copy = Array.newInstance(value.getClass().getComponentType(), length);
-            System.arraycopy(value, 0, copy, 0, length);
-            return copy;
+            return deepCopyArray(value);
         }
         return value;
     }
 
-    private static Object[] deepCopyArray(Object[] elements) {
-        Object[] copy = elements.clone();
-        for (int index = 0; index < copy.length; index++) {
-            Object item = deepCopyValue(copy[index]);
-            if (item != null && !copy.getClass().getComponentType().isInstance(item)) {
+    private static Object deepCopyArray(Object source) {
+        int length = Array.getLength(source);
+        Class<?> component = source.getClass().getComponentType();
+        Object copy = Array.newInstance(component, length);
+        if (component.isPrimitive()) {
+            System.arraycopy(source, 0, copy, 0, length);
+            return copy;
+        }
+        for (int index = 0; index < length; index++) {
+            Object item = deepCopyValue(Array.get(source, index));
+            if (item != null && !component.isInstance(item)) {
                 // A detached collection may use a different implementation than the original.
-                copy = Arrays.copyOf(copy, copy.length, Object[].class);
+                component = Object.class;
+                Object wider = Array.newInstance(component, length);
+                System.arraycopy(copy, 0, wider, 0, index);
+                copy = wider;
             }
-            copy[index] = item;
+            Array.set(copy, index, item);
         }
         return copy;
     }
