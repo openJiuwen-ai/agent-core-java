@@ -26,6 +26,19 @@ import java.util.concurrent.TimeUnit;
  */
 class ModelCircuitBreakerSnapshotTest {
     @Test
+    void maximumOpenDurationStillRejectsCallsUntilSuccess() throws IOException {
+        ModelCircuitBreaker breaker = new ModelCircuitBreaker(1, Long.MAX_VALUE);
+
+        breaker.onFailure(new ConnectException("connection refused"));
+
+        assertThat(breaker.snapshot().isOpen()).isTrue();
+        assertThatThrownBy(breaker::beforeCall).isInstanceOf(IOException.class);
+        breaker.onSuccess();
+        assertThat(breaker.snapshot().isOpen()).isFalse();
+        breaker.beforeCall();
+    }
+
+    @Test
     void snapshotRetainsSampleWhileBreakerOpensAndResets() throws Exception {
         ModelCircuitBreaker breaker = new ModelCircuitBreaker(2, 60_000L);
         ModelCircuitBreakerSnapshot initial = breaker.snapshot();

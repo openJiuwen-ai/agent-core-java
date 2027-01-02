@@ -100,7 +100,9 @@ public final class ModelCircuitBreaker {
         }
         int count = consecutiveFailures.incrementAndGet();
         if (count >= failureThreshold) {
-            openUntilMillis.set(System.currentTimeMillis() + openDurationMillis);
+            long now = System.currentTimeMillis();
+            long deadline = now > Long.MAX_VALUE - openDurationMillis ? Long.MAX_VALUE : now + openDurationMillis;
+            openUntilMillis.set(deadline);
         }
     }
 
