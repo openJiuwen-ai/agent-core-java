@@ -13,6 +13,7 @@ import com.openjiuwen.core.common.concurrent.OpenJiuwenExecutors;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
@@ -32,6 +33,27 @@ class WorkflowStreamSpanConcurrencyTest {
     private static final int WRITERS = 8;
     private static final int FRAMES_PER_WRITER = 128;
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Test
+    void snapshotDetachesConcreteCollectionArraysAndPreservesCompatibleTypes() {
+        TraceWorkflowSpan span = new TraceWorkflowSpan();
+        LinkedList<String> frame = new LinkedList<>(List.of("first"));
+        byte[] bytes = {1, 2};
+        String[] labels = {"original"};
+        span.appendStreamInput(new LinkedList<?>[] {null, frame});
+        span.appendStreamOutput(bytes);
+        span.appendStreamOutput(labels);
+        JsonNode before = MAPPER.valueToTree(span);
+
+        TraceWorkflowSpan snapshot = span.snapshot();
+        frame.add("later");
+        bytes[0] = 9;
+        labels[0] = "changed";
+
+        assertThat(snapshot.getStreamOutputs().get(0)).isInstanceOf(byte[].class);
+        assertThat(snapshot.getStreamOutputs().get(1)).isInstanceOf(String[].class);
+        assertThat(MAPPER.<JsonNode>valueToTree(snapshot)).isEqualTo(before);
+    }
 
     @Test
     void parallelAppendsAndSnapshotsRetainEveryStreamFrame()

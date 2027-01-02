@@ -10,6 +10,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.lang.reflect.Array;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -244,15 +245,29 @@ public class Span {
         if (value instanceof List<?> list) {
             return deepCopyList(list);
         }
+        if (value instanceof Object[] elements) {
+            return deepCopyArray(elements);
+        }
         if (value.getClass().isArray()) {
             int length = Array.getLength(value);
             Object copy = Array.newInstance(value.getClass().getComponentType(), length);
-            for (int index = 0; index < length; index++) {
-                Array.set(copy, index, deepCopyValue(Array.get(value, index)));
-            }
+            System.arraycopy(value, 0, copy, 0, length);
             return copy;
         }
         return value;
+    }
+
+    private static Object[] deepCopyArray(Object[] elements) {
+        Object[] copy = elements.clone();
+        for (int index = 0; index < copy.length; index++) {
+            Object item = deepCopyValue(copy[index]);
+            if (item != null && !copy.getClass().getComponentType().isInstance(item)) {
+                // A detached collection may use a different implementation than the original.
+                copy = Arrays.copyOf(copy, copy.length, Object[].class);
+            }
+            copy[index] = item;
+        }
+        return copy;
     }
 
     public String getTraceId() {
