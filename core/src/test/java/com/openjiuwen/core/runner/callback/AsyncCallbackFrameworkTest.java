@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -31,6 +32,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code openjiuwen/core/runner/callback/framework.py}.
  */
 class AsyncCallbackFrameworkTest {
+
+    @Test
+    void concurrentMetricsUpdatesKeepEachSnapshotConsistent() throws Exception {
+        CallbackMetrics metrics = new CallbackMetrics();
+        metrics.update(1.0, true);
+        int updates = 200_000;
+        CountDownLatch started = new CountDownLatch(1);
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(1, 1, 1L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(1));
+        try {
+            Future<?> writer = pool.submit(() -> {
+                started.countDown();
+                for (int i = 0; i < updates; i++) {
+                    metrics.update(1.0, true);
+                }
+            });
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < 10_000; i++) {
+                Map<String, Object> snapshot = metrics.toMap();
+                assertEquals(snapshot.get("call_count"), snapshot.get("error_count"));
+                assertEquals(1.0, snapshot.get("avg_time"));
+                assertEquals(1.0, snapshot.get("error_rate"));
+            }
+            writer.get(5, TimeUnit.SECONDS);
+            assertEquals(updates + 1, metrics.toMap().get("call_count"));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
 
     @Test
     void triggerRunsNonTransformCallbacksByPriority() {
