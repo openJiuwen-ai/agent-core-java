@@ -99,6 +99,19 @@ class EventQueueTest {
     }
 
     @Test
+    void publishEventPreservesHandlerFailureWithoutMessage() {
+        IllegalStateException failure = new IllegalStateException();
+        EventQueue queue = subscribedQueue(new FailingEventHandler(failure));
+
+        assertThatThrownBy(() -> queue.publishEvent("agent-1", new FakeSession("session-1"),
+                new Event(EventType.INPUT)))
+                .isInstanceOf(BaseError.class)
+                .hasMessageContaining("controller event handler error")
+                .hasMessageContaining("IllegalStateException")
+                .hasCause(failure);
+    }
+
+    @Test
     void publishEventReraisesFrameworkErrorsDirectly() {
         BaseError expected = ErrorHelper.buildError(StatusCode.AGENT_CONTROLLER_EVENT_QUEUE_ERROR,
                 "error_msg", "framework failure");

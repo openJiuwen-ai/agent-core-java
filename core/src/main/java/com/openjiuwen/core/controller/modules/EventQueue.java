@@ -179,13 +179,15 @@ public class EventQueue {
         } catch (BaseError e) {
             throw e;
         } catch (Exception e) {
-            Loggers.CONTROLLER.error("Event handler failed for {}: {}", event.getEventType(), e.getMessage());
+            String message = e.getMessage();
+            String reason = message == null ? e.getClass().getName() : message;
+            Loggers.CONTROLLER.error("Event handler failed for {}: {}", event.getEventType(), reason);
             throw ErrorHelper.buildError(
                     StatusCode.AGENT_CONTROLLER_EVENT_HANDLER_ERROR,
                     null,
                     null,
                     e,
-                    Map.of("error_msg", e.getMessage())
+                    Map.of("error_msg", reason)
             );
         }
     }
