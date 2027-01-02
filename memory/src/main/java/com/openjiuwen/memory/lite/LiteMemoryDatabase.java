@@ -351,8 +351,6 @@ final class LiteMemoryDatabase {
                 replaceChunksInTransaction(source, chunks, meta);
             } else if (meta != null) {
                 writeMetaInTransaction(meta);
-            } else {
-                // No chunk or metadata replacement was requested for this file set.
             }
             connection.commit();
         } catch (SQLException exception) {

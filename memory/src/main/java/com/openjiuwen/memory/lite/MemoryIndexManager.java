@@ -278,8 +278,6 @@ public class MemoryIndexManager implements LiteMemoryToolContextBase.MemoryIndex
         if (cleaned.isEmpty()) {
             return List.of();
         }
-        double minScore = doubleOption(options, "min_score",
-                doubleSetting(settings.getQuery(), "min_score", 0.7d));
         boolean isOnSearch = !Boolean.FALSE.equals(settings.getSync().get("onSearch"));
         if (isOnSearch) {
             refreshPersistentIndex();
@@ -298,6 +296,8 @@ public class MemoryIndexManager implements LiteMemoryToolContextBase.MemoryIndex
         List<Map<String, Object>> vector = rankVectorCandidate(passages, cleaned, candidateLimit);
         List<Map<String, Object>> ranked = combineRankedResults(
                 keyword, vector, isHybridEnabled, hybrid);
+        double minScore = doubleOption(options, "min_score",
+                doubleSetting(settings.getQuery(), "min_score", 0.7d));
         double threshold = isHybridEnabled && (vector.isEmpty() || embeddingConfig == null)
                 ? doubleSetting(querySettings, "keywordMinScore", 0.1d)
                 : minScore;
@@ -732,7 +732,6 @@ public class MemoryIndexManager implements LiteMemoryToolContextBase.MemoryIndex
     }
 
     private List<Map<String, Object>> rankKeywordInMemory(String query, List<IndexedPassage> passages) {
-        List<String> queryTerms = terms(query);
         Map<String, Integer> documentFrequency = new HashMap<>();
         List<List<String>> passageTerms = new ArrayList<>(passages.size());
         for (IndexedPassage passage : passages) {
@@ -748,9 +747,9 @@ public class MemoryIndexManager implements LiteMemoryToolContextBase.MemoryIndex
                 ? BigDecimal.ZERO
                 : BigDecimal.valueOf(totalLength).divide(
                         BigDecimal.valueOf(passageTerms.size()), java.math.MathContext.DECIMAL128);
+        List<String> queryTerms = terms(query);
         List<Map<String, Object>> ranked = new ArrayList<>();
         for (int index = 0; index < passages.size(); index++) {
-            IndexedPassage passage = passages.get(index);
             BigDecimal bm25 = bm25Score(
                     queryTerms,
                     passageTerms.get(index),
@@ -762,6 +761,7 @@ public class MemoryIndexManager implements LiteMemoryToolContextBase.MemoryIndex
             if (score.signum() <= 0) {
                 continue;
             }
+            IndexedPassage passage = passages.get(index);
             ranked.add(row(passage, score.doubleValue()));
         }
         ranked.sort((left, right) -> Double.compare(asDouble(right.get("score")), asDouble(left.get("score"))));
@@ -824,7 +824,8 @@ public class MemoryIndexManager implements LiteMemoryToolContextBase.MemoryIndex
             }
             int index = Math.floorMod(part.hashCode(), 64);
             float current = embedding.get(index);
-            embedding.set(index, current + 1.0f);
+            BigDecimal next = BigDecimal.valueOf(current).add(BigDecimal.ONE);
+            embedding.set(index, next.floatValue());
         }
         return embedding;
     }
@@ -1268,7 +1269,7 @@ public class MemoryIndexManager implements LiteMemoryToolContextBase.MemoryIndex
                     chunk.getStartLine(),
                     chunk.getEndLine(),
                     chunk.getText(),
-                    embedding == null ? null : vectorToBlob(embedding)));
+                    embedding.isEmpty() ? null : vectorToBlob(embedding)));
         }
         return passages;
     }
@@ -1277,11 +1278,11 @@ public class MemoryIndexManager implements LiteMemoryToolContextBase.MemoryIndex
         Object vector = settings.getStore().get("vector");
         boolean isVectorDisabled = vector instanceof Map<?, ?> vectorConfig
                 && Boolean.FALSE.equals(vectorConfig.get("enabled"));
-        return isVectorDisabled || embeddingConfig == null ? null : embeddingFor(text);
+        return isVectorDisabled || embeddingConfig == null ? List.of() : embeddingFor(text);
     }
 
     private void cacheEmbedding(String text, List<Float> embedding) {
-        if (embedding == null || database == null || !database.isAvailable()) {
+        if (embedding.isEmpty() || database == null || !database.isAvailable()) {
             return;
         }
         LiteMemoryDatabase.EmbeddingCacheEntry entry = new LiteMemoryDatabase.EmbeddingCacheEntry(

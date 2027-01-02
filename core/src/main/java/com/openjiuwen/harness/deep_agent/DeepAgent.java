@@ -2012,6 +2012,8 @@ public class DeepAgent implements AutoCloseable {
         AgentSessionApi innerSession = activeInnerStreamingSessions.get(sessionId);
         if (innerSession != null) {
             ReActAgent.requestCancel(innerSession);
+        } else {
+            pendingInnerStreamCancellations.add(sessionId);
         }
     }
 

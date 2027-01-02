@@ -160,14 +160,6 @@ public class TaskMemoryService implements AutoCloseable {
         this.vectorStore = new MemoryVectorStore();
         this.configPath = configPath;
 
-        String llm = llmModel != null
-                ? llmModel
-                : configString(configPath, "MODEL_NAME", configString(configPath, "LLM_MODEL", "gpt-5.2"));
-        String embedding = embeddingModel != null
-                ? embeddingModel
-                : configString(configPath, "EMBEDDING_MODEL", "text-embedding-3-small");
-        String resolvedApiKey = apiKey != null ? apiKey : configString(configPath, "API_KEY", null);
-
         String configuredApiBase = apiBase != null ? apiBase : configString(configPath, "API_BASE", null);
         this.apiBase = configuredApiBase == null || configuredApiBase.isBlank()
                 ? "https://api.openai.com/v1"
@@ -205,6 +197,13 @@ public class TaskMemoryService implements AutoCloseable {
         this.summaryFlow = createSummaryFlow(configPath);
         retrieveFlow.bindServiceContext(serviceContext);
         summaryFlow.bindServiceContext(serviceContext);
+        String llm = llmModel != null
+                ? llmModel
+                : configString(configPath, "MODEL_NAME", configString(configPath, "LLM_MODEL", "gpt-5.2"));
+        String resolvedApiKey = apiKey != null ? apiKey : configString(configPath, "API_KEY", null);
+        String embedding = embeddingModel != null
+                ? embeddingModel
+                : configString(configPath, "EMBEDDING_MODEL", "text-embedding-3-small");
         Object llmService = createLlm(llm, resolvedApiKey);
         Object embeddingService = createEmbeddingModel(embedding, resolvedApiKey);
         registerServices(retrieveFlow, llmService, embeddingService, resolvedApiKey);
@@ -975,17 +974,17 @@ public class TaskMemoryService implements AutoCloseable {
 
     static boolean configBoolean(String key, boolean isDefaultValue) {
         Object value = Config.get(key, isDefaultValue);
-        Boolean parsedValue = SchemaUtils.booleanValue(value);
-        return parsedValue == null ? isDefaultValue : parsedValue.booleanValue();
+        Boolean isParsedValue = SchemaUtils.booleanValue(value);
+        return isParsedValue == null ? isDefaultValue : isParsedValue.booleanValue();
     }
 
     static boolean configBoolean(String configPath, String key, boolean isDefaultValue) {
         if (configPath == null || configPath.isBlank()) {
             return configBoolean(key, isDefaultValue);
         }
-        Boolean parsedValue = SchemaUtils.booleanValue(
+        Boolean isParsedValue = SchemaUtils.booleanValue(
                 Config.get(Config.loadSnapshot(configPath, null), key, isDefaultValue));
-        return parsedValue == null ? isDefaultValue : parsedValue.booleanValue();
+        return isParsedValue == null ? isDefaultValue : isParsedValue.booleanValue();
     }
 
     private Object createLlm(String model, String apiKey) {
