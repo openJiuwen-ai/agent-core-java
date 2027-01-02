@@ -158,6 +158,16 @@ class JsonOutputParserTest {
     }
 
     @Test
+    void streamParseKeepsAllCodeBlocksInOneChunk() {
+        String first = "```json\n{\"a\":1}\n```";
+        String second = "```json\n{\"b\":2}\n```";
+        String third = "```json\n{\"c\":3}\n```";
+
+        assertThat(streamParse(List.of(first + "\n" + second + "\n" + third)))
+                .containsExactly(Map.of("a", 1), Map.of("b", 2), Map.of("c", 3));
+    }
+
+    @Test
     void streamParseInvalidJsonChunks() {
         List<Object> parsedObjects = streamParse(List.of(
                 "```json\n",

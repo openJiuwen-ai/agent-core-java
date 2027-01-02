@@ -147,6 +147,9 @@ public class JsonOutputParser extends BaseOutputParser {
 
         @Override
         public boolean hasNext() {
+            if (pending.isEmpty() && !buffer.isEmpty()) {
+                tryParseBufferedJson();
+            }
             if (!pending.isEmpty()) {
                 return true;
             }
