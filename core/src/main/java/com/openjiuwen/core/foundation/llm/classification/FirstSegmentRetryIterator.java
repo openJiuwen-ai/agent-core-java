@@ -78,6 +78,7 @@ public final class FirstSegmentRetryIterator<T extends Object> implements Iterat
         if (isClosed) {
             // Closed while the first advance was in flight: report end of stream
             // without touching the abandoned attempt's iterator.
+            head = null;
             return false;
         }
         return head != null || current.iterator().hasNext();
