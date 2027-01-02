@@ -57,6 +57,30 @@ class InMemoryCheckpointerTest {
     }
 
     @Test
+    void capacityEvictionAfterLastSaveWaitsForFinalExecutionToFinish() {
+        AtomicLong now = new AtomicLong(1_000_000L);
+        InMemoryCheckpointer checkpointer = new InMemoryCheckpointer(60_000L, 1, now::get);
+        TestSession first = TestSession.agent("first", "agent-a", new AgentStateCollection());
+        TestSession nested = TestSession.agent("first", "agent-b", new AgentStateCollection());
+        TestSession second = TestSession.agent("second", "agent-c", new AgentStateCollection());
+        checkpointer.preAgentExecute(first, null);
+        checkpointer.preAgentExecute(nested, null);
+        checkpointer.postAgentExecute(nested);
+        checkpointer.postAgentExecute(first);
+
+        checkpointer.preAgentExecute(second, null);
+        checkpointer.postAgentExecute(second);
+        checkpointer.agentExecutionFinished(second);
+        checkpointer.cleanUpRegistry();
+        checkpointer.agentExecutionFinished(nested);
+        assertTrue(checkpointer.sessionExists("first"));
+
+        checkpointer.agentExecutionFinished(first);
+        assertFalse(checkpointer.sessionExists("first"));
+        assertTrue(checkpointer.sessionExists("second"));
+    }
+
+    @Test
     void agentStateRestoresAndInjectsInteractiveInput() {
         InMemoryCheckpointer checkpointer = new InMemoryCheckpointer();
         AgentStateCollection firstState = new AgentStateCollection();

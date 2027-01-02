@@ -42,6 +42,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 /**
@@ -506,7 +507,18 @@ public class InMemoryCheckpointer extends Checkpointer {
     }
 
     private void unpinSession(String tid) {
-        inFlightSessions.computeIfPresent(tid, (key, count) -> count <= 1 ? null : count - 1);
+        AtomicBoolean lastExecution = new AtomicBoolean();
+        inFlightSessions.computeIfPresent(tid, (key, count) -> {
+            if (count > 1) {
+                return count - 1;
+            }
+            lastExecution.set(true);
+            return null;
+        });
+        // Eviction can race with the interval between the last save and the terminal hook.
+        if (lastExecution.get() && !sessionRegistry.asMap().containsKey(tid) && agentStores.containsKey(tid)) {
+            evictSession(tid);
+        }
     }
 
     private boolean isSessionInFlight(String tid) {
