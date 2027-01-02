@@ -344,6 +344,43 @@ class CallbackChainTest {
     }
 
     @Test
+    void exhaustedRetryRollsBackPreviousStepsAndStopsChain() {
+        CallbackChain chain = new CallbackChain();
+        AtomicInteger calls = new AtomicInteger();
+        List<String> events = new ArrayList<>();
+        IllegalStateException failure = new IllegalStateException("retry exhausted");
+        chain.add(CallbackInfo.builder().callback(kwargs -> "first").priority(10).build(),
+                context -> events.add("rollback"));
+        chain.add(CallbackInfo.builder().priority(5).maxRetries(1).retryDelay(0.0).callback(kwargs -> {
+            calls.incrementAndGet();
+            return ChainResult.builder().action(ChainAction.RETRY).error(failure).build();
+        }).build());
+        chain.add(CallbackInfo.builder().callback(kwargs -> events.add("later")).priority(0).build());
+
+        ChainContext context = new ChainContext("test", new Object[0], Map.of());
+        ChainResult result = chain.execute(context).join();
+
+        assertEquals(ChainAction.ROLLBACK, result.getAction());
+        assertSame(failure, result.getError());
+        assertTrue(context.isRolledBack());
+        assertEquals(2, calls.get());
+        assertEquals(List.of("rollback"), events);
+    }
+
+    @Test
+    void retryWithoutBudgetOrErrorReportsExhaustion() {
+        CallbackChain chain = new CallbackChain();
+        chain.add(CallbackInfo.builder().maxRetries(0)
+                .callback(kwargs -> ChainResult.builder().action(ChainAction.RETRY).build()).build());
+
+        ChainResult result = chain.execute(new ChainContext("test", new Object[0], Map.of())).join();
+
+        assertEquals(ChainAction.ROLLBACK, result.getAction());
+        assertInstanceOf(IllegalStateException.class, result.getError());
+        assertTrue(result.getError().getMessage().contains("exhausted retries"));
+    }
+
+    @Test
     @DisplayName("Exception triggers rollback")
     void testExceptionTriggersRollback() {
         CallbackChain chain = new CallbackChain();

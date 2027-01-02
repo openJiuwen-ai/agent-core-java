@@ -157,7 +157,8 @@ public class CallbackChain {
                     Map<String, Object> kwargs = buildInvocationKwargs(context);
                     Object resolvedResult = invokeCallback(callback, kwargs, callbackInfo.getTimeout());
 
-                    ProcessOutcome outcome = processResult(resolvedResult, callbackInfo, executedCallbacks, context);
+                    ProcessOutcome outcome = processResult(
+                            resolvedResult, callbackInfo, attempt, executedCallbacks, context);
                     if (outcome.retryCurrent()) {
                         continue;
                     }
@@ -254,6 +255,7 @@ public class CallbackChain {
     private ProcessOutcome processResult(
             Object resolvedResult,
             CallbackInfo callbackInfo,
+            int attempt,
             List<Function<Map<String, Object>, Object>> executedCallbacks,
             ChainContext context
     ) {
@@ -270,17 +272,22 @@ public class CallbackChain {
                     .context(context)
                     .build());
         }
-        if (chainResult.getAction() == ChainAction.RETRY) {
+        boolean retry = chainResult.getAction() == ChainAction.RETRY;
+        if (retry && attempt < callbackInfo.getMaxRetries()) {
+            sleepRetryDelay(callbackInfo.getRetryDelay());
             return new ProcessOutcome(true, null);
         }
-        if (chainResult.getAction() == ChainAction.ROLLBACK) {
-            Function<Map<String, Object>, Object> callback = callbackInfo.getCallback();
+        if (retry || chainResult.getAction() == ChainAction.ROLLBACK) {
+            Exception error = chainResult.getError();
+            if (retry && error == null) {
+                error = new IllegalStateException("Callback exhausted retries");
+            }
             rollback(executedCallbacks, context);
             return new ProcessOutcome(false, ChainResult.builder()
                     .action(ChainAction.ROLLBACK)
                     .context(context)
-                    .error(chainResult.getError())
-                .build());
+                    .error(error)
+                    .build());
         }
 
         context.getResults().add(chainResult.getResult());
