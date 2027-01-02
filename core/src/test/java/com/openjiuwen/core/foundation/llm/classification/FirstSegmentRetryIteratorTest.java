@@ -30,6 +30,28 @@ class FirstSegmentRetryIteratorTest {
     private final ModelCallRetrier retrier = new ModelCallRetrier(delay -> { }, () -> 0.0D);
 
     @Test
+    void closeDuringSuccessfulFirstReadKeepsIteratorExhausted() {
+        AtomicReference<FirstSegmentRetryIterator<String>> self = new AtomicReference<>();
+        AtomicInteger closes = new AtomicInteger();
+        Iterator<String> chunks = List.of("late").stream().map(chunk -> {
+            closeQuietly(self.get());
+            return chunk;
+        }).iterator();
+        FakeHandle first = new FakeHandle(chunks, closes::incrementAndGet);
+        ModelCallRetrier.StreamAttempt<String> attempt = () -> {
+            throw new AssertionError("Closed stream must not reopen");
+        };
+        FirstSegmentRetryIterator<String> iterator = new FirstSegmentRetryIterator<>(context(2), attempt,
+            first, retrier, null);
+        self.set(iterator);
+
+        assertThat(iterator.hasNext()).as("close wins over late data").isFalse();
+        assertThatThrownBy(iterator::next).isInstanceOf(NoSuchElementException.class);
+        assertThat(iterator.hasNext()).as("end of stream is stable").isFalse();
+        assertThat(closes).hasValue(1);
+    }
+
+    @Test
     void emptyStream_completesWithoutRetry() {
         // Given a stream that ends immediately ([DONE] only), When iterated,
         // Then it completes as an empty stream without consuming the retry budget
