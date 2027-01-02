@@ -272,14 +272,14 @@ public class CallbackChain {
                     .context(context)
                     .build());
         }
-        boolean retry = chainResult.getAction() == ChainAction.RETRY;
-        if (retry && attempt < callbackInfo.getMaxRetries()) {
+        boolean isRetry = chainResult.getAction() == ChainAction.RETRY;
+        if (isRetry && attempt < callbackInfo.getMaxRetries()) {
             sleepRetryDelay(callbackInfo.getRetryDelay());
             return new ProcessOutcome(true, null);
         }
-        if (retry || chainResult.getAction() == ChainAction.ROLLBACK) {
+        if (isRetry || chainResult.getAction() == ChainAction.ROLLBACK) {
             Exception error = chainResult.getError();
-            if (retry && error == null) {
+            if (isRetry && error == null) {
                 error = new IllegalStateException("Callback exhausted retries");
             }
             rollback(executedCallbacks, context);
