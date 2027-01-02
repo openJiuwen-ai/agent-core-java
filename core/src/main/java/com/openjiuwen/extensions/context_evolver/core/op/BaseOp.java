@@ -26,15 +26,19 @@ public abstract class BaseOp {
     private static final LoggerProtocol LOGGER = Loggers.CONTEXT_ENGINE;
 
     private final Map<String, Object> params;
-    private final ServiceContext serviceContext;
+    private ServiceContext serviceContext;
 
     protected BaseOp() {
         this(Map.of());
     }
 
     protected BaseOp(Map<String, Object> params) {
+        this(params, new ServiceContext());
+    }
+
+    protected BaseOp(Map<String, Object> params, ServiceContext serviceContext) {
         this.params = params == null ? new LinkedHashMap<>() : new LinkedHashMap<>(params);
-        this.serviceContext = new ServiceContext();
+        this.serviceContext = serviceContext == null ? new ServiceContext() : serviceContext;
     }
 
     public CompletableFuture<RuntimeContext> call(RuntimeContext context) {
@@ -88,8 +92,25 @@ public abstract class BaseOp {
         return new LinkedHashMap<>(params);
     }
 
-    protected ServiceContext getServiceContext() {
+    public ServiceContext getServiceContext() {
         return serviceContext;
+    }
+
+    /**
+     * Binds this operation to a context owned by a larger service. Composite
+     * operations forward the binding to their children before execution.
+     */
+    public void bindServiceContext(ServiceContext context) {
+        this.serviceContext = context == null ? new ServiceContext() : context;
+    }
+
+    /**
+     * Returns the child operations owned by this operation.
+     *
+     * @return child operations; an empty list for a leaf operation
+     */
+    public java.util.List<BaseOp> children() {
+        return java.util.List.of();
     }
 
     @Override

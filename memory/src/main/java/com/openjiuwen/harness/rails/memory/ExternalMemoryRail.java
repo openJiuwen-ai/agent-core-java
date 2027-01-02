@@ -6,10 +6,12 @@ package com.openjiuwen.harness.rails.memory;
 
 import com.openjiuwen.core.memory.external.MemoryProvider;
 import com.openjiuwen.core.singleagent.rail.RunKind;
-import com.openjiuwen.harness.prompts.sections.ExternalMemorySection;
 import com.openjiuwen.harness.deep_agent.DeepAgent;
 import com.openjiuwen.harness.rails.CallbackContext;
 import com.openjiuwen.harness.rails.DeepAgentRail;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -20,6 +22,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * External-memory provider adapter rail.
@@ -34,6 +39,7 @@ public class ExternalMemoryRail extends DeepAgentRail {
 
     public static final String EXTERNAL_MEMORY_PREFETCH_SECTION = "external_memory_prefetch";
     public static final double PREFETCH_TIMEOUT = 5.0;
+    private static final Logger LOG = LoggerFactory.getLogger(ExternalMemoryRail.class);
 
     private final MemoryProvider provider;
     private final String userId;
@@ -41,10 +47,12 @@ public class ExternalMemoryRail extends DeepAgentRail {
     private final String sessionId;
     private final Set<String> ownedToolNames = new LinkedHashSet<>();
     private final Set<String> ownedToolIds = new LinkedHashSet<>();
-    private boolean initialized;
-    private String prefetchCache;
-    private int syncConsecutiveFailures;
-    private CompletableFuture<Void> syncTask;
+    private volatile boolean isInitialized;
+    private volatile int syncConsecutiveFailures;
+    private volatile CompletableFuture<Void> syncTask;
+    private final Object syncLock = new Object();
+    private final Map<CallbackContext, String> prefetchByInvoke =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public ExternalMemoryRail(MemoryProvider provider) {
         this(provider, "__default__", "__default__", "__default__");
@@ -62,7 +70,7 @@ public class ExternalMemoryRail extends DeepAgentRail {
     public void init(DeepAgent agent) {
         super.init(agent);
         if (provider != null) {
-            initialized = true;
+            isInitialized = true;
         }
     }
 
@@ -70,41 +78,48 @@ public class ExternalMemoryRail extends DeepAgentRail {
     public void uninit(DeepAgent agent) {
         ownedToolNames.clear();
         ownedToolIds.clear();
-        initialized = false;
-        prefetchCache = null;
+        isInitialized = false;
+        prefetchByInvoke.clear();
     }
 
     @Override
     public void beforeInvoke(CallbackContext ctx) {
-        prefetchCache = null;
-        if (!initialized && provider != null) {
+        if (!isInitialized && provider != null) {
             provider.initialize(Map.of(
                     "user_id", userId,
                     "scope_id", scopeId,
                     "session_id", sessionId
             )).join();
-            initialized = true;
+            isInitialized = true;
         }
         if (ctx.get("external_memory_prefetch") != null) {
-            prefetchCache = String.valueOf(ctx.get("external_memory_prefetch"));
+            prefetchByInvoke.put(ctx, String.valueOf(ctx.get("external_memory_prefetch")));
         }
     }
 
     @Override
     public void beforeModelCall(CallbackContext ctx) {
-        if (!initialized || prefetchCache == null || prefetchCache.isBlank()) {
+        if (!isInitialized) {
             return;
         }
-        String language = String.valueOf(ctx.getValues().getOrDefault("language", "cn"));
-        ctx.put(EXTERNAL_MEMORY_PREFETCH_SECTION, ExternalMemorySection.buildExternalMemorySection(
-                buildMemoryContextBlock(prefetchCache),
-                language
-        ));
+        String rawContext = prefetchByInvoke.get(ctx);
+        if (rawContext == null) {
+            String query = resolveUserTextForMemory(ctx);
+            if (query.isBlank()) {
+                return;
+            }
+            rawContext = prefetchWithTimeout(query);
+            prefetchByInvoke.put(ctx, rawContext == null ? "" : rawContext);
+        }
+        if (rawContext == null || rawContext.isBlank()) {
+            return;
+        }
+        ctx.put(EXTERNAL_MEMORY_PREFETCH_SECTION, buildMemoryContextBlock(rawContext));
     }
 
     @Override
     public void afterInvoke(CallbackContext ctx) {
-        if (!initialized || provider == null || isBackgroundRun(ctx)) {
+        if (!isInitialized || provider == null || isBackgroundRun(ctx)) {
             return;
         }
 
@@ -114,21 +129,35 @@ public class ExternalMemoryRail extends DeepAgentRail {
             return;
         }
 
-        if (syncTask != null && !syncTask.isDone()) {
-            syncTask.join();
-        }
-        syncTask = provider.syncTurn(query, output, Map.of(
-                "user_id", userId,
-                "scope_id", scopeId,
-                "session_id", sessionId
-        ));
-        syncTask.whenComplete((ignored, error) -> {
-            if (error == null) {
-                syncConsecutiveFailures = 0;
-            } else {
-                syncConsecutiveFailures += 1;
+        synchronized (syncLock) {
+            if (syncTask != null && !syncTask.isDone()) {
+                try {
+                    syncTask.get(timeoutMillis(), TimeUnit.MILLISECONDS);
+                } catch (TimeoutException timeout) {
+                    LOG.warn("[ExternalMemoryRail] previous sync timeout");
+                } catch (InterruptedException interrupted) {
+                    LOG.warn("[ExternalMemoryRail] previous sync interrupted");
+                    return;
+                } catch (ExecutionException failure) {
+                    LOG.debug("[ExternalMemoryRail] previous sync failed: {}",
+                            failure.getCause() == null ? failure.getMessage() : failure.getCause().getMessage());
+                }
             }
-        });
+            syncTask = provider.syncTurn(query, output, Map.of(
+                    "user_id", userId,
+                    "scope_id", scopeId,
+                    "session_id", sessionId
+            ));
+            syncTask.whenComplete((ignored, error) -> {
+                synchronized (syncLock) {
+                    if (error == null) {
+                        syncConsecutiveFailures = 0;
+                    } else {
+                        syncConsecutiveFailures += 1;
+                    }
+                }
+            });
+        }
     }
 
     public MemoryProvider getProvider() {
@@ -162,6 +191,33 @@ public class ExternalMemoryRail extends DeepAgentRail {
         }
         String value = Objects.toString(runKind, "").toLowerCase(Locale.ROOT);
         return RunKind.HEARTBEAT.getValue().equals(value) || RunKind.CRON.getValue().equals(value);
+    }
+
+    private String prefetchWithTimeout(String query) {
+        CompletableFuture<String> future = null;
+        try {
+            future = provider.prefetch(query, Map.of(
+                    "user_id", userId,
+                    "scope_id", scopeId
+            ));
+            long timeoutMillis = timeoutMillis();
+            String result = future.get(timeoutMillis, TimeUnit.MILLISECONDS);
+            return result == null ? "" : result;
+        } catch (TimeoutException timeout) {
+            if (future != null) {
+                future.cancel(true);
+            }
+            LOG.warn("[ExternalMemoryRail] prefetch timeout");
+            return "";
+        } catch (InterruptedException interrupted) {
+            LOG.warn("[ExternalMemoryRail] prefetch interrupted");
+            return "";
+        } catch (ExecutionException | RuntimeException error) {
+            Throwable cause = error instanceof ExecutionException execution && execution.getCause() != null
+                    ? execution.getCause() : error;
+            LOG.error("[ExternalMemoryRail] prefetch failed: {}", cause.getMessage());
+            return "";
+        }
     }
 
     public static String resolveUserTextForMemory(CallbackContext ctx) {
@@ -232,6 +288,10 @@ public class ExternalMemoryRail extends DeepAgentRail {
 
     private static String defaultId(String value) {
         return value == null || value.isBlank() ? "__default__" : value;
+    }
+
+    private static long timeoutMillis() {
+        return TimeUnit.SECONDS.toMillis((long) PREFETCH_TIMEOUT);
     }
 
     private static List<?> toList(Object value) {

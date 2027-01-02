@@ -184,6 +184,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     /** Cancellation state for background streams, keyed weakly by session identity. */
     private static final Map<Object, StreamCancellation> CANCEL_STREAMS =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Set<Object> PENDING_STREAM_CANCELS =
+            Collections.newSetFromMap(Collections.synchronizedMap(new WeakHashMap<>()));
 
     /** Stateless normalizer shared by all structured multimodal entry inputs. */
     private static final MultimodalContentNormalizer MULTIMODAL_NORMALIZER = new DefaultMultimodalContentNormalizer();
@@ -3139,8 +3141,14 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
     private Iterator<Object> startBackgroundStream(Object inputs, AgentSessionApi session) {
         String streamThreadName = resolveStreamWorkerThreadName(inputs);
         Object cancelKey = cancelFlagKey(session);
-        StreamCancellation cancellation = new StreamCancellation();
-        CANCEL_STREAMS.put(cancelKey, cancellation);
+        StreamCancellation cancellation;
+        synchronized (cancelKey) {
+            cancellation = new StreamCancellation();
+            CANCEL_STREAMS.put(cancelKey, cancellation);
+            if (PENDING_STREAM_CANCELS.remove(cancelKey)) {
+                cancellation.cancel();
+            }
+        }
         CancellationFuture streamFuture = new CancellationFuture(
                 () -> runNamedStreamingInvoke(inputs, session, streamThreadName, cancellation),
                 () -> {
@@ -3185,8 +3193,8 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
      *
      * <p>The background worker is cancelled and the current model iterator is
      * closed so a blocked streaming read can terminate. Cancellation is
-     * idempotent. Calling this method before a background stream starts is a
-     * no-op.</p>
+     * idempotent. A request made before a background stream starts is retained
+     * and consumed when that stream registers its cancellation state.</p>
      *
      * @param session invocation session whose background stream should stop
      */
@@ -3194,9 +3202,14 @@ public class ReActAgent extends BaseAgent implements AutoCloseable {
         if (session == null) {
             return;
         }
-        StreamCancellation cancellation = CANCEL_STREAMS.get(cancelFlagKey(session));
-        if (cancellation != null) {
-            cancellation.cancel();
+        Object cancelKey = cancelFlagKey(session);
+        synchronized (cancelKey) {
+            StreamCancellation cancellation = CANCEL_STREAMS.get(cancelKey);
+            if (cancellation != null) {
+                cancellation.cancel();
+            } else {
+                PENDING_STREAM_CANCELS.add(cancelKey);
+            }
         }
     }
 

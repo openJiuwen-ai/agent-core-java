@@ -37,8 +37,14 @@ public final class EmbeddingProviders {
         }
 
         if (embeddingConfig == null) {
+            if ("mock".equals(fallbackName)) {
+                Loggers.MEMORY.warning("Embedding provider not configured; using mock provider");
+                return CompletableFuture.completedFuture(new MockEmbeddingProvider());
+            }
             Loggers.MEMORY.error("Embedding provider not configured.");
-            return CompletableFuture.completedFuture(null);
+            return CompletableFuture.failedFuture(new IllegalArgumentException(
+                    "Embedding provider not configured and no fallback is enabled."
+            ));
         }
 
         String apiKey = embeddingConfig.getApiKey();

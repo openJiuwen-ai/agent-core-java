@@ -5,7 +5,10 @@
 package com.openjiuwen.extensions.context_evolver;
 
 import com.openjiuwen.extensions.context_evolver.core.config.Config;
+import com.openjiuwen.extensions.context_evolver.core.context.ServiceContext;
+import com.openjiuwen.extensions.context_evolver.core.context.RuntimeContext;
 import com.openjiuwen.extensions.context_evolver.service.TaskMemoryService;
+import com.openjiuwen.harness.rails.evolution.ContextEvolutionRail;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
@@ -13,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -132,6 +136,59 @@ class TaskMemoryServiceRetrieveFlowTest {
             TaskMemoryService service = service("ACE", algorithm);
             assertNotNull(service.getSummaryFlow(), "summary_flow is null for " + algorithm);
         }
+    }
+
+    @Test
+    void explicitApiBaseBuildsAnInstanceScopedServiceWithoutMutatingGlobalConfig() {
+        Map<String, Object> snapshot = Config.snapshot();
+        try {
+            Config.restore(new LinkedHashMap<>());
+            Config.setValue("API_BASE", "https://global.example.invalid/v1");
+            TaskMemoryService service = new TaskMemoryService(
+                    "llm-model",
+                    "embedding-model",
+                    "task-key",
+                    "ACE",
+                    "ACE",
+                    null,
+                    null,
+                    null,
+                    null,
+                    19530,
+                    null,
+                    "https://instance.example.invalid/v1");
+
+            assertEquals("https://instance.example.invalid/v1", service.getApiBase());
+            assertEquals("https://global.example.invalid/v1", Config.get("API_BASE"));
+            ContextEvolutionRail rail = new ContextEvolutionRail(
+                    "user-a",
+                    service,
+                    true,
+                    true,
+                    "none");
+            assertNotNull(rail.getMemoryService());
+        } finally {
+            Config.restore(snapshot);
+        }
+    }
+
+    @Test
+    void servicesAreRegisteredOnNestedFlowOperationsAndInstancesDoNotShareThem() {
+        TaskMemoryService first = new TaskMemoryService(
+                "first-model", "first-embed", "first-key", "ACE", "ACE");
+        TaskMemoryService second = new TaskMemoryService(
+                "second-model", "second-embed", "second-key", "ACE", "ACE");
+
+        RuntimeContext firstContext = new RuntimeContext();
+        RuntimeContext secondContext = new RuntimeContext();
+        assertNotNull(first.getSummaryFlow().call(firstContext).join());
+        assertNotNull(second.getSummaryFlow().call(secondContext).join());
+        ServiceContext firstFlowContext = first.getSummaryFlow().getServiceContext();
+        ServiceContext secondFlowContext = second.getSummaryFlow().getServiceContext();
+        assertNotNull(firstFlowContext.getLlm());
+        assertNotNull(secondFlowContext.getLlm());
+        assertNotEquals(firstFlowContext, secondFlowContext);
+        assertNotEquals(firstFlowContext.getLlm(), secondFlowContext.getLlm());
     }
 
     private static TaskMemoryService service(String retrievalAlgo, String summaryAlgo) {

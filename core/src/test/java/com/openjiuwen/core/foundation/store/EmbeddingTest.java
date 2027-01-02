@@ -1,6 +1,10 @@
 package com.openjiuwen.core.foundation.store;
 
+import com.openjiuwen.core.retrieval.embedding.APIEmbedding;
+
 import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Field;
 
 import java.util.List;
 import java.util.Map;
@@ -34,6 +38,33 @@ class EmbeddingTest {
         assertThat(config.getModelName()).isEqualTo("demo");
         assertThat(config.getBaseUrl()).isEqualTo("https://example.test");
         assertThat(config.getApiKey()).isEqualTo("secret");
+    }
+
+    @Test
+    void apiEmbeddingAppendsTheEmbeddingsEndpointOnlyOnce() throws Exception {
+        APIEmbedding embedding = new APIEmbedding(EmbeddingConfig.builder()
+                .modelName("demo")
+                .baseUrl("https://example.test/v1")
+                .apiKey("secret")
+                .build());
+
+        Field apiUrl = APIEmbedding.class.getDeclaredField("apiUrl");
+        apiUrl.setAccessible(true);
+        assertThat(apiUrl.get(embedding)).isEqualTo("https://example.test/v1/embeddings");
+
+        APIEmbedding alreadyComplete = new APIEmbedding(EmbeddingConfig.builder()
+                .modelName("demo")
+                .baseUrl("https://example.test/v1/embeddings")
+                .apiKey("secret")
+                .build());
+        assertThat(apiUrl.get(alreadyComplete)).isEqualTo("https://example.test/v1/embeddings");
+
+        APIEmbedding trailingSlash = new APIEmbedding(EmbeddingConfig.builder()
+                .modelName("demo")
+                .baseUrl("https://example.test/v1/embeddings/")
+                .apiKey("secret")
+                .build());
+        assertThat(apiUrl.get(trailingSlash)).isEqualTo("https://example.test/v1/embeddings");
     }
 
     private static final class RecordingEmbedding extends Embedding {

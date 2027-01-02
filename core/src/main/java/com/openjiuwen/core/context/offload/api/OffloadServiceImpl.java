@@ -172,13 +172,13 @@ public class OffloadServiceImpl implements OffloadService {
     private OffloadRecord resolveReadyRecord(OffloadNamespace ns, String handle) {
         // Step 1: ownership — unknown handle → MISSING; foreign namespace → FORBIDDEN;
         // same-namespace PENDING (write-ahead, not published) → MISSING (AC-2-04).
-        Optional<OffloadRecord> anyHandle = catalog.findByHandle(handle);
-        if (anyHandle.isEmpty()) {
-            throw new OffloadException(OffloadErrorCode.OFFLOAD_MISSING,
-                    "offload handle not found: " + handle);
-        }
         Optional<OffloadRecord> owned = catalog.find(ns, handle);
         if (owned.isEmpty()) {
+            Optional<OffloadRecord> anyHandle = catalog.findByHandle(handle);
+            if (anyHandle.isEmpty()) {
+                throw new OffloadException(OffloadErrorCode.OFFLOAD_MISSING,
+                        "offload handle not found: " + handle);
+            }
             boolean isSameNamespacePending = anyHandle.get().namespace().matches(ns)
                     && anyHandle.get().status() == OffloadStatus.PENDING;
             throw new OffloadException(

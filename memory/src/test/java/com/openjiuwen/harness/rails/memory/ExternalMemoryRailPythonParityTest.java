@@ -149,8 +149,60 @@ class ExternalMemoryRailPythonParityTest {
         assertTrue(provider.syncTurnCalls.isEmpty());
     }
 
+    @Test
+    void beforeModelCallPrefetchesWithRailScopeAndInjectsFencedContext() {
+        RecordingProvider provider = new RecordingProvider();
+        ExternalMemoryRail rail = initializedRail(provider, "user-1", "scope-1", "session-1");
+        CallbackContext ctx = ctx(Map.of("query", "remember coffee"));
+
+        rail.beforeInvoke(ctx);
+        rail.beforeModelCall(ctx);
+
+        assertEquals("remember coffee", provider.prefetchQueries.get(0));
+        assertEquals("user-1", provider.prefetchCalls.get(0).get("user_id"));
+        assertEquals("scope-1", provider.prefetchCalls.get(0).get("scope_id"));
+        String section = String.valueOf(ctx.get(ExternalMemoryRail.EXTERNAL_MEMORY_PREFETCH_SECTION));
+        assertTrue(section.contains("<memory-context>"));
+        assertTrue(section.contains("Memory context for: remember coffee"));
+        assertTrue(section.contains("NOT new user input"));
+    }
+
+    @Test
+    void beforeModelCallPrefetchIsCachedForOneInvokeOnly() {
+        RecordingProvider provider = new RecordingProvider();
+        ExternalMemoryRail rail = initializedRail(provider);
+        CallbackContext first = ctx(Map.of("query", "same query"));
+        CallbackContext second = ctx(Map.of("query", "same query"));
+
+        rail.beforeInvoke(first);
+        rail.beforeModelCall(first);
+        rail.beforeModelCall(first);
+        rail.beforeInvoke(second);
+        rail.beforeModelCall(second);
+
+        assertEquals(2, provider.prefetchQueries.size());
+    }
+
+    @Test
+    void beforeModelCallSkipsPrefetchWhenProviderFails() {
+        RecordingProvider provider = new RecordingProvider();
+        provider.prefetchFailure = new IllegalStateException("unavailable");
+        ExternalMemoryRail rail = initializedRail(provider);
+        CallbackContext ctx = ctx(Map.of("query", "query"));
+
+        rail.beforeInvoke(ctx);
+        rail.beforeModelCall(ctx);
+
+        assertTrue(!ctx.getValues().containsKey(ExternalMemoryRail.EXTERNAL_MEMORY_PREFETCH_SECTION));
+    }
+
     private static ExternalMemoryRail initializedRail(RecordingProvider provider) {
-        ExternalMemoryRail rail = new ExternalMemoryRail(provider);
+        return initializedRail(provider, "__default__", "__default__", "__default__");
+    }
+
+    private static ExternalMemoryRail initializedRail(RecordingProvider provider, String userId,
+                                                      String scopeId, String sessionId) {
+        ExternalMemoryRail rail = new ExternalMemoryRail(provider, userId, scopeId, sessionId);
         rail.init((DeepAgent) null);
         return rail;
     }
@@ -161,6 +213,9 @@ class ExternalMemoryRailPythonParityTest {
 
     private static final class RecordingProvider extends MemoryProvider {
         private final List<Map<String, Object>> syncTurnCalls = new ArrayList<>();
+        private final List<String> prefetchQueries = new ArrayList<>();
+        private final List<Map<String, Object>> prefetchCalls = new ArrayList<>();
+        private RuntimeException prefetchFailure;
 
         @Override
         public String getName() {
@@ -192,6 +247,11 @@ class ExternalMemoryRailPythonParityTest {
 
         @Override
         public CompletableFuture<String> prefetch(String query, Map<String, Object> kwargs) {
+            prefetchQueries.add(query);
+            prefetchCalls.add(Map.copyOf(kwargs));
+            if (prefetchFailure != null) {
+                return CompletableFuture.failedFuture(prefetchFailure);
+            }
             return CompletableFuture.completedFuture("Memory context for: " + query);
         }
 
