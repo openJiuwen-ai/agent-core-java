@@ -61,7 +61,7 @@ public class CallbackMetrics {
      *
      * @return average execution time, or {@code 0.0} when no calls were recorded
      */
-    public double getAvgTime() {
+    public synchronized double getAvgTime() {
         return callCount > 0 ? totalTime / callCount : 0.0;
     }
 
@@ -70,7 +70,7 @@ public class CallbackMetrics {
      *
      * @return map containing the Python-style metric keys
      */
-    public Map<String, Object> toMap() {
+    public synchronized Map<String, Object> toMap() {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("call_count", callCount);
         result.put("avg_time", getAvgTime());
