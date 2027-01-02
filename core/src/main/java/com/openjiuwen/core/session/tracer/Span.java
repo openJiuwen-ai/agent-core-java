@@ -245,14 +245,31 @@ public class Span {
             return deepCopyList(list);
         }
         if (value.getClass().isArray()) {
-            int length = Array.getLength(value);
-            Object copy = Array.newInstance(value.getClass().getComponentType(), length);
-            for (int index = 0; index < length; index++) {
-                Array.set(copy, index, deepCopyValue(Array.get(value, index)));
-            }
-            return copy;
+            return deepCopyArray(value);
         }
         return value;
+    }
+
+    private static Object deepCopyArray(Object source) {
+        int length = Array.getLength(source);
+        Class<?> component = source.getClass().getComponentType();
+        Object copy = Array.newInstance(component, length);
+        if (component.isPrimitive()) {
+            System.arraycopy(source, 0, copy, 0, length);
+            return copy;
+        }
+        for (int index = 0; index < length; index++) {
+            Object item = deepCopyValue(Array.get(source, index));
+            if (item != null && !component.isInstance(item)) {
+                // A detached collection may use a different implementation than the original.
+                component = Object.class;
+                Object wider = Array.newInstance(component, length);
+                System.arraycopy(copy, 0, wider, 0, index);
+                copy = wider;
+            }
+            Array.set(copy, index, item);
+        }
+        return copy;
     }
 
     public String getTraceId() {
